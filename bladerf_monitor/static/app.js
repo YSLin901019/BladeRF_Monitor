@@ -10,8 +10,9 @@ const el = (tag, attrs = {}, ...children) => {
 };
 
 const settings = Object.assign(
-  { interval: 200, colormap: "blue", dbmin: -110, dbmax: -30, ymin: -120, ymax: -10 },
+  { interval: 200, colormap: "rainbow", dbmin: -110, dbmax: -30, ymin: -120, ymax: -10 },
   readStorage("settings"));
+if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
 const state = {
   serial: null, info: null, chain: null, defaultChain: null,
@@ -49,6 +50,8 @@ const guard = (fn) => async (...args) => {
 
 // ── 色階 ────────────────────────────────────────────────
 const COLORMAPS = {
+  // 弱 → 強：藍、綠、黃、橙、紅
+  rainbow: ["#0b1f80", "#1f63e6", "#17b04b", "#f2dc1a", "#f5891a", "#e01e1e"],
   blue: ["#0d0d0d", "#0d366b", "#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4", "#cde2fb", "#ffffff"],
   inferno: ["#000004", "#1f0c48", "#550f6d", "#88226a", "#ba3655", "#e35933", "#f98c0a", "#f9c932", "#fcffa4"],
   gray: ["#000000", "#ffffff"],
