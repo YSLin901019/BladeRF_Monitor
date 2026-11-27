@@ -1,0 +1,420 @@
+"""單一 bladeRF 的操作層（只做接收，不寫 flash、不載入 FPGA）。
+
+呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``。
+IQ 擷取與 sweep 的步驟順序比照主系統 ``packages/receiver/sa``，量到的時間才有可比性。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+
+import numpy as np
+
+logger = logging.getLogger("bladerf_monitor.device")
+
+try:
+    from bladerf import _bladerf
+except (ImportError, OSError) as exc:  # 沒有 libbladeRF 的環境仍可跑測試
+    _bladerf = None
+    IMPORT_ERROR = str(exc)
+else:
+    IMPORT_ERROR = None
+
+SYNC_NUM_BUFFERS = 16
+SYNC_BUFFER_SIZE = 8192
+SYNC_NUM_TRANSFERS = 8
+SYNC_TIMEOUT_MS = 3500
+RETUNE_SETTLE_MS = 10.0
+SWEEP_TIMEOUT_MS = 2000
+
+# 主系統的 quick tune 格點：75、125 … 5975 MHz，每個 LO 涵蓋 ±25 MHz。
+GRID_STEP_HZ = 50_000_000
+GRID_HZ = tuple(75_000_000 + i * GRID_STEP_HZ for i in range(119))
+QUICK_SWEEP_RATE = 61_440_000
+QUICK_SWEEP_BW = 50_000_000
+PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
+
+
+class DeviceError(RuntimeError):
+    """給使用者看的裝置錯誤訊息。"""
+
+
+def grid_los_for(start_hz: float, stop_hz: float) -> list[int]:
+    """涵蓋 [start_hz, stop_hz) 的連續格點 LO。
+
+    Raises:
+        ValueError: 範圍為空或超出 50–6000 MHz。
+    """
+    half = GRID_STEP_HZ // 2
+    if not GRID_HZ[0] - half <= start_hz < stop_hz <= GRID_HZ[-1] + half:
+        raise ValueError("quick tune sweep 範圍需在 50–6000 MHz 內且起點小於終點")
+    return [lo for lo in GRID_HZ if lo + half > start_hz and lo - half < stop_hz]
+
+
+def drain_samples(sample_rate: int) -> int:
+    """參數變更後要丟棄的樣本數：host ring backlog + settling，對齊 buffer。"""
+    required = SYNC_NUM_BUFFERS * SYNC_BUFFER_SIZE + math.ceil(sample_rate * RETUNE_SETTLE_MS / 1000.0)
+    return -(-required // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
+
+
+def capture_samples(sample_rate: int, duration_ms: float) -> int:
+    """擷取樣本數，對齊到 sync buffer 的整數倍（至少一個）。"""
+    raw = int(sample_rate * duration_ms / 1000.0)
+    return max(1, raw // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
+
+
+def library_version() -> str:
+    if _bladerf is None:
+        return "unavailable"
+    return _bladerf.version().describe
+
+
+def list_devices() -> list[dict]:
+    """列舉目前接上的 bladeRF（不開啟裝置，被別的程式占用也列得出來）。"""
+    if _bladerf is None:
+        raise DeviceError(f"無法載入 libbladeRF Python binding：{IMPORT_ERROR}")
+    try:
+        found = _bladerf.get_device_list()
+    except _bladerf.NoDevError:
+        return []
+    return [
+        {"serial": info.serial_str, "usb_bus": info.usb_bus, "usb_addr": info.usb_addr,
+         "instance": info.instance, "backend": str(info.backend)}
+        for info in found
+    ]
+
+
+class BladeDevice:
+    """一片已開啟的 bladeRF 2.0。"""
+
+    def __init__(self, serial: str):
+        if _bladerf is None:
+            raise DeviceError(f"無法載入 libbladeRF Python binding：{IMPORT_ERROR}")
+        match = [d for d in _bladerf.get_device_list() if d.serial_str == serial]
+        if not match:
+            raise DeviceError("找不到這片 bladeRF，可能已拔除")
+        try:
+            self.handle = _bladerf.BladeRF(devinfo=match[0])
+        except _bladerf.BladeRFError as exc:
+            raise DeviceError(
+                f"開啟失敗（{type(exc).__name__}）。裝置可能正被其他程式占用，"
+                "例如主系統 ismartwave 或 bladeRF-cli。") from exc
+        try:
+            if self.handle.board_name != "bladerf2":
+                raise DeviceError(f"只支援 bladeRF 2.0 micro，這片是 {self.handle.board_name}")
+            self.handle.set_tuning_mode(_bladerf.TuningMode.Host)
+            self._reset_rx_mux()
+        except Exception:
+            self.handle.close()
+            raise
+        self.serial = serial
+        self._forget_rf_state()
+        self._stream_channel: int | None = None
+        self._quick_tunes: dict[tuple[int, int], object] = {}
+        self._grid_channels: set[int] = set()
+        self._plan = None
+        self._plan_key = None
+        self._rx_buffer = bytearray(0)
+        self._drain_buffer = bytearray(0)
+
+    # ── 基本 ────────────────────────────────────────────────
+    def _forget_rf_state(self) -> None:
+        self._rf: dict[tuple[int, str], int] = {}
+        self._needs_drain = True
+
+    def _forget_rf(self, *names: str) -> None:
+        """只讓指定項目的快取失效（兩個通道）。
+
+        重寫取樣率與頻寬要數十 ms，沒被硬體改過就不要作廢。
+        """
+        for channel in range(2):
+            for name in names:
+                self._rf.pop((channel, name), None)
+        self._needs_drain = True
+
+    def _reset_rx_mux(self) -> None:
+        """前一個程式在 sweep 中被強制結束時，RX mux 會停在 FFT 模式。"""
+        lib = _bladerf.libbladeRF
+        _bladerf._check_error(lib.bladerf_set_rx_mux(self.handle.dev[0], lib.BLADERF_RX_MUX_BASEBAND))
+
+    def close(self) -> None:
+        try:
+            self.release_rx()
+        except Exception as exc:  # 拔除後停用通道會失敗，仍要關 handle
+            logger.warning("release before close failed: %s", exc)
+        self.handle.close()
+
+    def release_rx(self) -> None:
+        """停用 RX 通道（會 sync_deinit），下次擷取時重建。"""
+        if self._stream_channel is None:
+            return
+        channel, self._stream_channel = self._stream_channel, None
+        self.handle.enable_module(_bladerf.CHANNEL_RX(channel), False)
+
+    def _apply(self, channel: int, name: str, value: int) -> None:
+        """只在值改變時寫入硬體。"""
+        if self._rf.get((channel, name)) == value:
+            return
+        ch = _bladerf.CHANNEL_RX(channel)
+        if name == "sample_rate":
+            self.handle.set_sample_rate(ch, value)
+        elif name == "bandwidth":
+            self.handle.set_bandwidth(ch, value)
+        elif name == "frequency":
+            self.handle.set_frequency(ch, value)
+        else:
+            self.handle.set_gain_mode(ch, _bladerf.GainMode.Manual)
+            self.handle.set_gain(ch, value)
+        # RX1/RX2 共用取樣率、頻寬與 LO，寫一邊另一邊的快取也失效
+        if name != "gain":
+            self._rf.pop((1 - channel, name), None)
+        self._rf[(channel, name)] = value
+        self._needs_drain = True
+
+    # ── 資訊 ────────────────────────────────────────────────
+    def static_info(self) -> dict:
+        handle = self.handle
+        flash_bytes, flash_guess = handle.get_flash_size()
+        info = {
+            "serial": handle.get_serial(),
+            "board": handle.board_name,
+            "usb_speed": handle.get_device_speed().name,
+            "firmware": handle.get_fw_version().describe,
+            "fpga": handle.get_fpga_version().describe,
+            "fpga_size_kle": int(handle.get_fpga_size()),
+            "fpga_source": self._fpga_source(),
+            "flash_mbit": flash_bytes * 8 // (1 << 20),
+            "flash_size_guessed": bool(flash_guess),
+            "libbladerf": library_version(),
+            "rx_channels": handle.rx_channel_count,
+            "tx_channels": handle.tx_channel_count,
+        }
+        ranges = {}
+        for name, getter in (("rx_frequency_hz", "bladerf_get_frequency_range"),
+                             ("rx_sample_rate", "bladerf_get_sample_rate_range"),
+                             ("rx_bandwidth_hz", "bladerf_get_bandwidth_range"),
+                             ("rx_gain_db", "bladerf_get_gain_range")):
+            ranges[name] = self._range(getter)
+        info["ranges"] = ranges
+        try:
+            cal = handle.sweep_spur_cal_info()
+            info["spur_cal"] = {
+                "present": cal["present"], "timestamp": cal["timestamp"],
+                "rates_hz": cal["rates_hz"], "gains_db": cal["gains_db"],
+                "channel_mask": cal["channel_mask"], "entries": cal["entries"],
+            }
+        except (AttributeError, _bladerf.BladeRFError):
+            info["spur_cal"] = None
+        return info
+
+    def _range(self, getter: str) -> list[float] | None:
+        out = _bladerf.ffi.new("struct bladerf_range **")
+        ret = getattr(_bladerf.libbladeRF, getter)(self.handle.dev[0], _bladerf.CHANNEL_RX(0), out)
+        if ret != 0:
+            return None
+        r = out[0]
+        return [r.min * r.scale, r.max * r.scale]
+
+    def _fpga_source(self) -> str:
+        try:
+            source = _bladerf.ffi.new("bladerf_fpga_source *")
+            if _bladerf.libbladeRF.bladerf_get_fpga_source(self.handle.dev[0], source) != 0:
+                return "unknown"
+            lib = _bladerf.libbladeRF
+            return {lib.BLADERF_FPGA_SOURCE_FLASH: "SPI flash",
+                    lib.BLADERF_FPGA_SOURCE_HOST: "USB host (RAM)"}.get(source[0], "unknown")
+        except AttributeError:
+            return "unknown"
+
+    def telemetry(self) -> dict:
+        """目前的溫度與 RX 設定值（會讀硬體）。"""
+        data: dict = {"rfic_temp_c": self.handle.get_rfic_temperature(), "rx": []}
+        for channel in range(2):
+            ch = _bladerf.CHANNEL_RX(channel)
+            data["rx"].append({
+                "frequency_hz": self.handle.get_frequency(ch),
+                "sample_rate": self.handle.get_sample_rate(ch),
+                "bandwidth_hz": self.handle.get_bandwidth(ch),
+                "gain_db": self.handle.get_gain(ch),
+            })
+        return data
+
+    # ── quick tune ─────────────────────────────────────────
+    def _clear_quick_tunes(self) -> None:
+        self._quick_tunes.clear()
+        self._grid_channels.clear()
+
+    def _capture_quick_tune(self, channel: int, frequency: int) -> None:
+        self.handle.set_frequency(_bladerf.CHANNEL_RX(channel), frequency)
+        self._quick_tunes[(channel, frequency)] = self.handle.get_quick_tune(_bladerf.CHANNEL_RX(channel))
+
+    def ensure_quick_tunes(self, channel: int, extra_hz: list[int], timer) -> None:
+        """確保格點（必須連續排在前面）與 extra_hz 都有 quick tune。"""
+        missing = [f for f in extra_hz if (channel, f) not in self._quick_tunes]
+        if channel in self._grid_channels and not missing:
+            return
+        needed = len(missing) + (0 if channel in self._grid_channels else len(GRID_HZ))
+        if len(self._quick_tunes) + needed > PROFILE_SLOTS:
+            self._clear_quick_tunes()
+            missing = list(extra_hz)
+        self.release_rx()
+        with timer("quick tune 預載"):
+            # 預載本身會讓裝置上的一般 sweep plan 過期
+            self._plan = self._plan_key = None
+            if channel not in self._grid_channels:
+                for frequency in GRID_HZ:
+                    self._capture_quick_tune(channel, frequency)
+                self._grid_channels.add(channel)
+            for frequency in missing:
+                if (channel, frequency) not in self._quick_tunes:
+                    self._capture_quick_tune(channel, frequency)
+        self._forget_rf("frequency")
+
+    # ── IQ ─────────────────────────────────────────────────
+    def capture_iq(self, channel: int, frequency: int, sample_rate: int, bandwidth: int,
+                   gain: int, num_samples: int, quick: bool, timer) -> np.ndarray:
+        """擷取一段 IQ，回傳 int16 交錯 I/Q 的 view（下次擷取前有效）。"""
+        if self._stream_channel not in (None, channel):
+            self.release_rx()
+        with timer("設定 RF 參數"):
+            self._apply(channel, "sample_rate", sample_rate)
+            self._apply(channel, "bandwidth", bandwidth)
+            self._apply(channel, "gain", gain)
+        if quick:
+            self.ensure_quick_tunes(channel, [frequency], timer)
+            # 預載可能清掉了 RF 快取；這些值硬體上沒變時重寫成本很低
+            self._apply(channel, "sample_rate", sample_rate)
+            self._apply(channel, "bandwidth", bandwidth)
+            self._apply(channel, "gain", gain)
+        if self._rf.get((channel, "frequency")) != frequency:
+            with timer("換頻 (quick tune)" if quick else "換頻 (一般)"):
+                if quick:
+                    self.handle.schedule_retune(_bladerf.CHANNEL_RX(channel), 0, frequency,
+                                                self._quick_tunes[(channel, frequency)])
+                    self._rf.pop((1 - channel, "frequency"), None)
+                    self._rf[(channel, "frequency")] = frequency
+                    self._needs_drain = True
+                else:
+                    self._apply(channel, "frequency", frequency)
+        if self._stream_channel is None:
+            with timer("建立串流"):
+                self.handle.sync_config(
+                    layout=_bladerf.ChannelLayout.RX_X1, fmt=_bladerf.Format.SC16_Q11,
+                    num_buffers=SYNC_NUM_BUFFERS, buffer_size=SYNC_BUFFER_SIZE,
+                    num_transfers=SYNC_NUM_TRANSFERS, stream_timeout=SYNC_TIMEOUT_MS)
+                self.handle.enable_module(_bladerf.CHANNEL_RX(channel), True)
+                self._stream_channel = channel
+                self._needs_drain = True
+        if self._needs_drain:
+            with timer("丟棄舊樣本"):
+                count = drain_samples(sample_rate)
+                if len(self._drain_buffer) < count * 4:
+                    self._drain_buffer = bytearray(count * 4)
+                self.handle.sync_rx(self._drain_buffer, count, SYNC_TIMEOUT_MS)
+                self._needs_drain = False
+        if len(self._rx_buffer) < num_samples * 4:
+            self._rx_buffer = bytearray(num_samples * 4)
+        with timer("IQ 擷取"):
+            self.handle.sync_rx(self._rx_buffer, num_samples, SYNC_TIMEOUT_MS)
+        return np.frombuffer(self._rx_buffer, dtype=np.int16, count=num_samples * 2)
+
+    # ── Sweep ──────────────────────────────────────────────
+    def sweep(self, params: dict, timer, should_stop):
+        """執行一個 sweep 步驟，每掃完一次 yield 一筆結果。
+
+        yield 的 ``avg`` / ``max`` 是下次掃描會被覆寫的 view。
+        """
+        channel = params["channel"]
+        gain = int(params["gain_db"])
+        quick = params["mode"] == "quick"
+        start_hz = int(round(params["start_mhz"] * 1e6))
+        stop_hz = int(round(params["stop_mhz"] * 1e6))
+        ch = _bladerf.CHANNEL_RX(channel)
+        self.release_rx()
+        succeeded = False
+        try:
+            if quick:
+                plan = self._plan_quick(channel, start_hz, stop_hz, gain, params["dwell_us"], timer)
+            else:
+                with timer("設定 RF 參數"):
+                    self._apply(channel, "gain", gain)
+                key = (channel, start_hz, stop_hz, params["dwell_us"], params["usable_bw_mhz"])
+                if self._plan is None or self._plan_key != key:
+                    self._plan_general(ch, key, timer)
+                plan = self._plan
+            result, buffer = self.handle.sweep_alloc_result(plan)
+            replanned = False
+            done = 0
+            while done < params["sweeps"] and not should_stop():
+                try:
+                    with timer("sweep 接收" if done else "sweep 首次接收"):
+                        self.handle.sweep_run(ch, plan, result, SWEEP_TIMEOUT_MS)
+                except _bladerf.InvalError:
+                    # 取樣率、頻寬或 quick tune 被其他步驟改過，plan 已過期
+                    if quick or replanned:
+                        raise
+                    replanned = True
+                    self._plan_general(ch, self._plan_key, timer)
+                    plan = self._plan
+                    result, buffer = self.handle.sweep_alloc_result(plan)
+                    continue
+                done += 1
+                values = np.frombuffer(buffer, dtype=np.float32)
+                bins = plan.output_bin_count
+                flags = result.status_flags & ~_bladerf.BladeRF.SWEEP_STATUS_SPUR_CAL_APPLIED
+                yield {
+                    "avg": values[:bins],
+                    "max": values[bins:2 * bins],
+                    "start_hz": float(plan.output_start_freq_hz),
+                    "bin_hz": float(plan.bin_width_hz),
+                    "flags": int(flags),
+                    "steps": int(plan.step_count),
+                    "completed_steps": int(result.completed_steps),
+                    "ok": not flags and result.completed_steps == plan.step_count,
+                }
+            succeeded = True
+        except _bladerf.UnsupportedError as exc:
+            raise DeviceError("目前的 FPGA 影像不支援 sweep，需要載入 sweep revision") from exc
+        finally:
+            with timer("sweep 結束"):
+                self.handle.sweep_stop()
+            if succeeded:
+                # LO 停在最後一步；取樣率與頻寬只有一般 plan 會改，_plan_general 已處理。
+                # 增益的 dB 換算和頻率有關，下次重寫。
+                self._forget_rf("frequency", "gain")
+            else:
+                self._forget_rf_state()  # 中途失敗，硬體狀態不明
+
+    def _plan_general(self, ch: int, key: tuple, timer) -> None:
+        _, start_hz, stop_hz, dwell_us, usable_bw_mhz = key
+        with timer("sweep 規劃"):
+            # 一般 plan 會占用 fastlock profile，先前的 quick tune 不能再用
+            self._clear_quick_tunes()
+            self._plan = self._plan_key = None
+            self._forget_rf_state()
+            self._plan = self.handle.sweep_plan(
+                ch, start_hz, stop_hz, usable_bandwidth_hz=int(usable_bw_mhz * 1e6),
+                dwell_time_ns=int(dwell_us * 1000))
+            self._plan_key = key
+
+    def _plan_quick(self, channel: int, start_hz: int, stop_hz: int, gain: int,
+                    dwell_us: float, timer):
+        los = grid_los_for(start_hz, stop_hz)
+        with timer("設定 RF 參數"):
+            self._apply(channel, "sample_rate", QUICK_SWEEP_RATE)
+            self._apply(channel, "bandwidth", QUICK_SWEEP_BW)
+        self.ensure_quick_tunes(channel, [], timer)
+        with timer("設定 RF 參數"):
+            self._apply(channel, "sample_rate", QUICK_SWEEP_RATE)
+            self._apply(channel, "bandwidth", QUICK_SWEEP_BW)
+            self._apply(channel, "gain", gain)
+        half = GRID_STEP_HZ // 2
+        with timer("sweep 規劃"):
+            self._plan = self._plan_key = None
+            return self.handle.sweep_plan_profiles(
+                _bladerf.CHANNEL_RX(channel), los,
+                [self._quick_tunes[(channel, f)] for f in los],
+                los[0] - half, los[-1] + half,
+                sample_rate_hz=QUICK_SWEEP_RATE, usable_bandwidth_hz=QUICK_SWEEP_BW,
+                dwell_time_ns=int(dwell_us * 1000))

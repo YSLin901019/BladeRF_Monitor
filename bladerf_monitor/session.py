@@ -1,0 +1,338 @@
+"""一片裝置的控制工作階段：任務鏈執行緒、顯示資料與統計。"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections import deque
+
+import numpy as np
+
+from . import dsp
+from .device import BladeDevice, capture_samples
+from .stats import Stats
+
+logger = logging.getLogger("bladerf_monitor.session")
+
+SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
+MAX_CONSECUTIVE_ERRORS = 5
+
+
+class SpectrogramWorker:
+    """在獨立執行緒算時頻圖，避免拖慢擷取時序；忙不過來就丟掉舊的。"""
+
+    def __init__(self, stats: Stats):
+        self._stats = stats
+        self._cond = threading.Condition()
+        self._pending: dict[str, tuple] = {}
+        self._submitted: dict[str, float] = {}
+        self._frames: dict[str, dict] = {}
+        self._seq = 0
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="spectrogram", daemon=True)
+        self._thread.start()
+
+    def submit(self, key: str, raw: np.ndarray, meta: dict) -> None:
+        now = time.monotonic()
+        with self._cond:
+            if key in self._pending or now - self._submitted.get(key, 0.0) < SPECTROGRAM_MIN_INTERVAL:
+                return
+            self._submitted[key] = now
+        copy = raw.copy()  # 擷取緩衝區下一次會被覆寫
+        with self._cond:
+            self._pending[key] = (copy, meta)
+            self._cond.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._pending and not self._closed:
+                    self._cond.wait()
+                if self._closed:
+                    return
+                key = next(iter(self._pending))
+                raw, meta = self._pending.pop(key)
+            try:
+                with self._stats.timed(meta["step"], "時頻圖運算 (背景)", timeline=False):
+                    frame = dsp.spectrogram(raw)
+            except Exception:
+                logger.exception("spectrogram failed")
+                continue
+            with self._cond:
+                self._seq += 1
+                self._frames[key] = {**meta, **frame, "key": key, "seq": self._seq}
+
+    def frames_since(self, seq: int) -> tuple[list[dict], list[str]]:
+        with self._cond:
+            new = [f for f in self._frames.values() if f["seq"] > seq]
+            return new, list(self._frames)
+
+    def clear(self) -> None:
+        with self._cond:
+            self._pending.clear()
+            self._frames.clear()
+            self._submitted.clear()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            self._cond.notify()
+        self._thread.join(timeout=2)
+
+
+class Session:
+    """擁有一個 ``BladeDevice``；硬體只由持有 ``_device_lock`` 的執行緒存取。"""
+
+    def __init__(self, serial: str, device_factory=BladeDevice):
+        self.serial = serial
+        self.device = device_factory(serial)
+        self._device_lock = threading.Lock()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.stats = Stats()
+        self.spectrograms = SpectrogramWorker(self.stats)
+        self._sweeps: dict[int, dict] = {}
+        self._sweep_seq = 0
+        self._log: deque[dict] = deque(maxlen=200)
+        self._progress = {"cycle": 0, "step": -1, "loops": 0}
+        self._error: str | None = None
+        self.chain: dict | None = None
+        self._telemetry_at = 0.0
+        try:
+            self.info = self.device.static_info()
+            self.telemetry = self.device.telemetry()
+        except Exception:
+            self.spectrograms.close()
+            self.device.close()
+            raise
+        self.log("info", "已連接裝置")
+
+    # ── 狀態 ──────────────────────────────────────────────
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def log(self, level: str, message: str) -> None:
+        with self._lock:
+            self._log.append({"t": time.time(), "level": level, "message": message})
+
+    def status(self) -> dict:
+        with self._lock:
+            return {
+                "serial": self.serial,
+                "running": self.running,
+                "stopping": self.running and self._stop.is_set(),
+                "progress": dict(self._progress),
+                "error": self._error,
+                "telemetry": self.telemetry,
+                "chain": self.chain,
+            }
+
+    def refresh_telemetry(self) -> None:
+        """閒置時更新溫度與 RF 設定（最多每 2 秒）；執行中由任務執行緒更新。"""
+        if time.monotonic() - self._telemetry_at < 2.0:
+            return
+        if not self._device_lock.acquire(blocking=False):
+            return
+        try:
+            self._telemetry_at = time.monotonic()
+            self.telemetry = self.device.telemetry()
+        except Exception as exc:  # 拔除裝置時仍要能顯示狀態並按「釋放」
+            self._error = f"讀取裝置狀態失敗：{exc}"
+        finally:
+            self._device_lock.release()
+
+    # ── 控制 ──────────────────────────────────────────────
+    def start(self, chain: dict) -> None:
+        """啟動任務鏈（chain 需已通過 ``validate_chain``）。"""
+        with self._lock:
+            if self.running:
+                raise ValueError("任務鏈執行中，請先停止")
+            self.chain = chain
+            self._error = None
+            self._progress = {"cycle": 0, "step": -1, "loops": chain["loops"]}
+            self._sweeps.clear()
+            self._stop.clear()
+            self.stats.reset()
+            self.spectrograms.clear()
+            self._thread = threading.Thread(target=self._run, args=(chain,),
+                                            name=f"chain-{self.serial[:8]}", daemon=True)
+            self._thread.start()
+
+    def stop(self, wait: float = 0.0) -> None:
+        self._stop.set()
+        if wait and self._thread is not None:
+            self._thread.join(timeout=wait)
+
+    def close(self) -> None:
+        self.stop(wait=15)
+        if self.running:
+            raise ValueError("任務鏈尚未停下，請稍後再試")
+        self.spectrograms.close()
+        with self._device_lock:
+            try:
+                self.device.close()
+            except Exception as exc:  # 已拔除的裝置關閉失敗仍要能移除
+                logger.warning("close failed: %s", exc)
+
+    def reset_stats(self) -> None:
+        self.stats.reset()
+
+    def reset_hold(self) -> None:
+        with self._lock:
+            for entry in self._sweeps.values():
+                entry["hold"] = entry["max"].copy()
+
+    # ── 執行 ──────────────────────────────────────────────
+    def _run(self, chain: dict) -> None:
+        self.log("info", "任務鏈開始")
+        errors = 0
+        cycle = 0
+        try:
+            while not self._stop.is_set() and (not chain["loops"] or cycle < chain["loops"]):
+                cycle += 1
+                self.stats.start_cycle()
+                started = time.perf_counter()
+                for index, step in enumerate(chain["steps"]):
+                    if self._stop.is_set():
+                        break
+                    if not step["enabled"]:
+                        continue
+                    with self._lock:
+                        self._progress.update(cycle=cycle, step=index)
+                    try:
+                        with self._device_lock:
+                            self._run_step(index, step)
+                            self.telemetry = self.device.telemetry()
+                        errors = 0
+                    except Exception as exc:
+                        errors += 1
+                        message = f"步驟 {index + 1} 失敗：{type(exc).__name__}: {exc}"
+                        logger.exception("step failed")
+                        self.log("error", message)
+                        self._error = message
+                        if not chain["continue_on_error"] or errors >= MAX_CONSECUTIVE_ERRORS:
+                            return
+                        self._stop.wait(0.5)
+                if not self._stop.is_set():
+                    self.stats.record(-1, "整個循環", time.perf_counter() - started)
+                    self.stats.end_cycle()
+        finally:
+            try:
+                with self._device_lock:
+                    self.device.release_rx()
+            except Exception as exc:
+                self.log("error", f"停用 RX 失敗：{exc}")
+            with self._lock:
+                self._progress["step"] = -1
+            self.log("info", f"任務鏈結束（完成 {cycle} 個循環）")
+
+    def _run_step(self, index: int, step: dict) -> None:
+        def timer(stage: str):
+            return self.stats.timed(index, stage)
+
+        started = time.perf_counter()
+        if step["type"] == "iq":
+            amounts = self._run_iq(index, step, timer)
+        elif step["type"] == "sweep":
+            amounts = self._run_sweep(index, step, timer)
+        else:
+            with timer("等待"):
+                self._stop.wait(step["duration_ms"] / 1000.0)
+            amounts = {}
+        wall = time.perf_counter() - started
+        self.stats.record(index, "步驟合計", wall)
+        self.stats.add_step_run(index, wall, **amounts)
+
+    def _run_iq(self, index: int, step: dict, timer) -> dict:
+        rate = int(round(step["sample_rate_msps"] * 1e6))
+        count = capture_samples(rate, step["duration_ms"])
+        samples = 0
+        for _ in range(step["repeats"]):
+            for freq_mhz in step["freqs_mhz"]:
+                if self._stop.is_set():
+                    break
+                raw = self.device.capture_iq(
+                    step["channel"], int(round(freq_mhz * 1e6)), rate,
+                    int(round(step["bandwidth_mhz"] * 1e6)), step["gain_db"], count,
+                    step["tune"] == "quick", timer)
+                samples += count
+                self.spectrograms.submit(f"{index}:{freq_mhz:g}", raw, {
+                    "step": index, "freq_mhz": freq_mhz, "sample_rate": rate,
+                    "duration_ms": count / rate * 1e3, "channel": step["channel"],
+                    "time": time.time(),
+                })
+        return {"samples": samples, "bytes": samples * 4, "air_s": samples / rate}
+
+    def _run_sweep(self, index: int, step: dict, timer) -> dict:
+        done = bad = 0
+        run_s = span = 0.0
+        last = time.perf_counter()
+        for result in self.device.sweep(step, timer, self._stop.is_set):
+            now = time.perf_counter()
+            done += 1
+            if done > 1:          # 首次含串流啟動，不算進穩態掃描速率
+                run_s += now - last
+            last = now
+            span += result["bin_hz"] * len(result["avg"])
+            if not result["ok"]:
+                bad += 1
+                self.log("warning", f"步驟 {index + 1} sweep 異常：flags=0x{result['flags']:x} "
+                                    f"steps={result['completed_steps']}/{result['steps']}")
+            self._store_sweep(index, step, result)
+        amounts = {"sweeps": done, "span_hz": span, "bad": bad}
+        if done > 1:
+            # run_sweeps_per_s 用穩態部分換算回全部次數
+            amounts["sweep_run_s"] = run_s * done / (done - 1)
+        return amounts
+
+    def _store_sweep(self, index: int, step: dict, result: dict) -> None:
+        avg = result["avg"].copy()
+        peak = result["max"].copy()
+        with self._lock:
+            previous = self._sweeps.get(index)
+            if previous is not None and len(previous["hold"]) == len(peak):
+                hold = np.fmax(previous["hold"], peak)
+            else:
+                hold = peak.copy()
+            self._sweep_seq += 1
+            self._sweeps[index] = {
+                "seq": self._sweep_seq, "avg": avg, "max": peak, "hold": hold,
+                "start_hz": result["start_hz"], "bin_hz": result["bin_hz"],
+                "flags": result["flags"], "ok": result["ok"], "mode": step["mode"],
+                "channel": step["channel"], "time": time.time(),
+            }
+
+    # ── 顯示資料 ───────────────────────────────────────────
+    def live(self, iq_since: int, sweep_since: int, sweep_step: int | None,
+             view_lo: float | None, view_hi: float | None, points: int) -> dict:
+        """瀏覽器輪詢用：狀態、統計、log，以及比 since 新的影像與頻譜。"""
+        frames, keys = self.spectrograms.frames_since(iq_since)
+        out = {**self.status(), "stats": self.stats.snapshot(), "iq": frames, "iq_keys": keys}
+        with self._lock:
+            out["log"] = list(self._log)[-50:]
+            out["sweep_steps"] = sorted(self._sweeps)
+            entry = None
+            if self._sweeps:
+                if sweep_step in self._sweeps:
+                    chosen = sweep_step
+                else:  # 自動跟隨最新掃描的步驟
+                    chosen = max(self._sweeps, key=lambda k: self._sweeps[k]["seq"])
+                entry = self._sweeps[chosen]
+        out["sweep"] = None
+        if entry is not None and entry["seq"] > sweep_since:
+            traces = {}
+            for name in ("avg", "max", "hold"):
+                data, left, width = dsp.reduce_spectrum(
+                    entry[name], entry["start_hz"], entry["bin_hz"], view_lo, view_hi, points)
+                traces[name] = dsp.quantize_db(data)
+            out["sweep"] = {
+                **traces, "step": chosen, "seq": entry["seq"], "left_hz": left, "width_hz": width,
+                "points": len(data), "full_lo_hz": entry["start_hz"] - entry["bin_hz"] / 2,
+                "full_hi_hz": entry["start_hz"] + (len(entry["avg"]) - 0.5) * entry["bin_hz"],
+                "ok": entry["ok"], "flags": entry["flags"], "mode": entry["mode"],
+                "channel": entry["channel"], "time": entry["time"],
+            }
+        return out

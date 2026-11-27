@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BladeRF Monitor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <nav>
+    <button class="brand" id="home">BladeRF Monitor</button>
+    <details class="menu" id="menu-device"><summary>裝置</summary><div id="device-list"></div></details>
+    <details class="menu" id="menu-chain"><summary>任務</summary><div>
+      <button data-act="save-preset">儲存目前任務鏈…</button>
+      <button data-act="load-default">載入預設任務鏈</button>
+      <button data-act="export">匯出 JSON</button>
+      <button data-act="import">匯入 JSON…</button>
+      <hr><div id="preset-list"></div>
+    </div></details>
+    <details class="menu" id="menu-settings"><summary>設定</summary><div class="form">
+      <label>畫面更新間隔<select id="set-interval">
+        <option value="100">100 ms</option><option value="200">200 ms</option>
+        <option value="500">500 ms</option><option value="1000">1 s</option></select></label>
+      <label>時頻圖／瀑布圖色階<select id="set-colormap">
+        <option value="blue">單色藍</option><option value="inferno">Inferno</option>
+        <option value="gray">灰階</option></select></label>
+      <label>色階下限 (dBFS)<input type="number" id="set-dbmin" step="5"></label>
+      <label>色階上限 (dBFS)<input type="number" id="set-dbmax" step="5"></label>
+      <label>頻譜縱軸下限<input type="number" id="set-ymin" step="5"></label>
+      <label>頻譜縱軸上限<input type="number" id="set-ymax" step="5"></label>
+    </div></details>
+  </nav>
+  <span id="header-status"></span>
+</header>
+
+<div id="banner" hidden></div>
+
+<main id="view-home">
+  <h1>裝置</h1>
+  <p class="muted">點選一片 bladeRF 進入控制畫面。連接後本軟體會占用該裝置，主系統要使用前請先按「釋放裝置」。</p>
+  <div id="cards"></div>
+</main>
+
+<main id="view-device" hidden>
+  <div class="toolbar">
+    <strong id="dev-title"></strong>
+    <span class="badge" id="dev-state"></span>
+    <span id="dev-progress" class="muted"></span>
+    <span class="spacer"></span>
+    <button id="btn-start" class="primary">▶ 開始</button>
+    <button id="btn-stop">■ 停止</button>
+    <button id="btn-release">釋放裝置</button>
+  </div>
+  <div class="tabs">
+    <button data-tab="monitor" class="active">監測</button>
+    <button data-tab="info">裝置資訊</button>
+  </div>
+
+  <section id="tab-monitor" class="monitor">
+    <aside>
+      <div class="panel">
+        <h2>任務鏈</h2>
+        <div class="row">
+          <label>循環次數 (0 = 無限)<input type="number" id="chain-loops" min="0"></label>
+          <label class="check"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
+        </div>
+        <div id="steps"></div>
+        <div class="row">
+          <button data-add="iq">＋ IQ</button>
+          <button data-add="sweep">＋ Sweep</button>
+          <button data-add="wait">＋ 等待</button>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>訊息</h2>
+        <div id="log"></div>
+      </div>
+    </aside>
+
+    <div class="plots">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Sweep 即時接收</h2>
+          <select id="sweep-step"></select>
+          <span id="sweep-meta" class="muted"></span>
+          <span class="spacer"></span>
+          <label class="check"><input type="checkbox" data-trace="avg" checked><i class="key s1"></i>AVG</label>
+          <label class="check"><input type="checkbox" data-trace="max" checked><i class="key s2"></i>MAX</label>
+          <label class="check"><input type="checkbox" data-trace="hold" checked><i class="key s3"></i>Max hold</label>
+          <button id="btn-hold">清除 hold</button>
+          <button id="btn-zoom">全範圍</button>
+        </div>
+        <canvas id="spectrum" height="260"></canvas>
+        <canvas id="waterfall" height="160"></canvas>
+        <div class="muted hint">在頻譜上拖曳可放大；雙擊回全範圍。瀑布圖顯示 AVG，最新的在最上方。</div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>IQ 時頻圖</h2>
+          <span class="muted">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span>
+          <span class="spacer"></span>
+          <span class="scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span>
+        </div>
+        <div id="iq-grid"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>階段耗時與速度</h2><span class="spacer"></span>
+          <button id="btn-reset-stats">重置統計</button>
+        </div>
+        <div id="speed-tiles"></div>
+        <h3>最近一個完整循環的時間軸</h3>
+        <div id="timeline"></div>
+        <div class="table-wrap"><table id="stats">
+          <thead><tr><th>步驟</th><th>階段</th><th>次數</th><th>最近</th><th>平均</th><th>最小</th><th>p95</th><th>最大</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <div class="muted hint">時間單位 ms。「背景」階段在另一個執行緒運算，不計入步驟時間。</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-info" hidden>
+    <div class="info-grid">
+      <div class="panel"><h2>韌體與硬體</h2><table id="info-hw"></table></div>
+      <div class="panel"><h2>RX 能力範圍</h2><table id="info-range"></table></div>
+      <div class="panel"><h2>目前狀態</h2><table id="info-now"></table></div>
+      <div class="panel"><h2>Spur 校正（flash）</h2><table id="info-cal"></table></div>
+    </div>
+  </section>
+</main>
+
+<div id="tooltip" hidden></div>
+<input type="file" id="import-file" accept=".json,application/json" hidden>
+<script src="app.js"></script>
+</body>
+</html>

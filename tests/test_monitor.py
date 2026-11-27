@@ -1,0 +1,252 @@
+"""不需要硬體的測試：python3 -m unittest -v"""
+
+import base64
+import json
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+from bladerf_monitor import device as device_module
+from bladerf_monitor import dsp
+from bladerf_monitor.chain import DEFAULT_CHAIN, validate_chain
+from bladerf_monitor.device import capture_samples, drain_samples, grid_los_for
+from bladerf_monitor.server import Monitor, make_server
+from bladerf_monitor.session import Session
+from bladerf_monitor.stats import Stats
+
+
+def db(encoded):
+    return np.frombuffer(base64.b64decode(encoded), np.uint8) * dsp.DB_STEP + dsp.DB_FLOOR
+
+
+class FakeDevice:
+    fail = False
+
+    def __init__(self, serial):
+        self.closed = False
+
+    def static_info(self):
+        return {"serial": "abc"}
+
+    def telemetry(self):
+        return {"rfic_temp_c": 30.0, "rx": []}
+
+    def capture_iq(self, channel, freq, rate, bw, gain, count, quick, timer):
+        if self.fail:
+            raise RuntimeError("boom")
+        with timer("IQ 擷取"):
+            time.sleep(0.002)
+        return np.zeros(count * 2, np.int16)
+
+    def sweep(self, params, timer, should_stop):
+        for _ in range(params["sweeps"]):
+            with timer("sweep 接收"):
+                time.sleep(0.002)
+            yield {"avg": np.full(5000, -90.0, np.float32), "max": np.full(5000, -80.0, np.float32),
+                   "start_hz": 2.4e9, "bin_hz": 2e4, "flags": 0, "steps": 2,
+                   "completed_steps": 2, "ok": True}
+
+    def release_rx(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def wait_until(predicate, timeout=5):
+    end = time.time() + timeout
+    while not predicate():
+        if time.time() > end:
+            raise AssertionError("timeout")
+        time.sleep(0.01)
+
+
+class DspTest(unittest.TestCase):
+    def test_tone_lands_on_its_frequency_at_its_level(self):
+        n = 1024 * 300
+        tone = 0.5 * np.exp(2j * np.pi * 0.25 * np.arange(n))
+        raw = np.empty(n * 2, np.int16)
+        raw[0::2] = np.round(tone.real * 2048)
+        raw[1::2] = np.round(tone.imag * 2048)
+        out = dsp.spectrogram(raw)
+        self.assertEqual((out["rows"], out["cols"]), (256, 512))
+        spectrum = db(out["spectrum"])
+        self.assertAlmostEqual(int(spectrum.argmax()), 384, delta=1)  # +fs/4
+        self.assertAlmostEqual(float(spectrum.max()), -6.0, delta=1.0)
+
+    def test_reduce_keeps_peak_and_view(self):
+        data = np.full(10000, -100.0)
+        data[7000] = -10.0
+        reduced, left, width = dsp.reduce_spectrum(data, 1e9, 1e3, None, None, 500)
+        self.assertEqual(len(reduced), 500)
+        self.assertEqual(reduced.max(), -10.0)
+        zoom, left, width = dsp.reduce_spectrum(data, 1e9, 1e3, 1.0069e9, 1.0071e9, 500)
+        self.assertAlmostEqual(left + (int(zoom.argmax()) + 0.5) * width, 1.007e9, delta=1)
+
+
+class ChainTest(unittest.TestCase):
+    def test_default_is_valid(self):
+        self.assertEqual(len(validate_chain(DEFAULT_CHAIN)["steps"]), 2)
+
+    def test_rejects_bad_values(self):
+        for step in ({"type": "iq", "freqs_mhz": []},
+                     {"type": "iq", "freqs_mhz": [2440], "gain_db": float("nan")},
+                     {"type": "sweep", "mode": "quick", "start_mhz": 3000, "stop_mhz": 2000},
+                     {"type": "nope"},
+                     {"type": "wait", "enabled": False}):
+            with self.assertRaises(ValueError, msg=step):
+                validate_chain({"steps": [step]})
+
+
+class HelperTest(unittest.TestCase):
+    def test_sample_counts(self):
+        self.assertEqual(capture_samples(61_440_000, 15) % 8192, 0)
+        self.assertEqual(capture_samples(1_000_000, 0.2), 8192)
+        self.assertGreaterEqual(drain_samples(61_440_000), 16 * 8192 + 614_400)
+
+    def test_grid(self):
+        self.assertEqual(grid_los_for(2.4e9, 2.5e9), [2_425_000_000, 2_475_000_000])
+        self.assertEqual(len(grid_los_for(50e6, 6000e6)), 119)
+
+    def test_stats(self):
+        stats = Stats()
+        for value in (0.001, 0.003):
+            stats.record(0, "x", value)
+        stats.add_step_run(0, 0.5, samples=1e6, bytes=4e6, air_s=0.1)
+        snap = stats.snapshot()
+        self.assertAlmostEqual(snap["stages"][0]["avg_ms"], 2.0)
+        self.assertAlmostEqual(snap["steps"]["0"]["effective_msps"], 2.0)
+        self.assertAlmostEqual(snap["steps"]["0"]["duty_pct"], 20.0)
+
+
+class RfCacheTest(unittest.TestCase):
+    """sweep 之後哪些 RF 設定需要重寫（用假的 handle，不碰硬體）。"""
+
+    def setUp(self):
+        fake = mock.MagicMock()
+        for name in ("InvalError", "UnsupportedError"):
+            setattr(fake, name, type(name, (Exception,), {}))
+        fake.BladeRF.SWEEP_STATUS_SPUR_CAL_APPLIED = 128
+        fake.CHANNEL_RX = lambda channel: channel * 2
+        patcher = mock.patch.object(device_module, "_bladerf", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with mock.patch.object(fake, "get_device_list",
+                               return_value=[mock.Mock(serial_str="abc")]):
+            fake.BladeRF.return_value.board_name = "bladerf2"
+            self.dev = device_module.BladeDevice("abc")
+        self.handle = self.dev.handle
+        plan = mock.Mock(output_bin_count=4, step_count=1, result_value_count=8,
+                         output_start_freq_hz=2.4e9, bin_width_hz=6e4)
+        result = mock.Mock(status_flags=0, completed_steps=1)
+        self.handle.sweep_plan.return_value = plan
+        self.handle.sweep_plan_profiles.return_value = plan
+        self.handle.sweep_alloc_result.return_value = (result, bytearray(32))
+
+    def run_sweep(self, mode):
+        params = {"mode": mode, "channel": 0, "start_mhz": 2400, "stop_mhz": 2500,
+                  "gain_db": 40, "dwell_us": 100, "sweeps": 1, "usable_bw_mhz": 40}
+        list(self.dev.sweep(params, lambda name: mock.MagicMock(), lambda: False))
+
+    def writes(self):
+        return (self.handle.set_sample_rate.call_count, self.handle.set_bandwidth.call_count)
+
+    def test_repeated_quick_sweep_keeps_rate_and_bandwidth(self):
+        self.run_sweep("quick")
+        self.run_sweep("quick")
+        self.assertEqual(self.writes(), (1, 1))
+        self.assertEqual(self.handle.set_gain.call_count, 2)
+
+    def test_general_plan_makes_quick_sweep_rewrite_them(self):
+        self.run_sweep("quick")
+        self.run_sweep("plan")
+        self.run_sweep("quick")
+        self.assertEqual(self.writes(), (2, 2))
+
+    def test_failed_sweep_forgets_everything(self):
+        self.run_sweep("quick")
+        self.handle.sweep_run.side_effect = RuntimeError("usb")
+        with self.assertRaises(RuntimeError):
+            self.run_sweep("quick")
+        self.handle.sweep_run.side_effect = None
+        self.run_sweep("quick")
+        self.assertEqual(self.writes(), (2, 2))
+
+
+class SessionTest(unittest.TestCase):
+    def test_chain_runs_and_reports(self):
+        session = Session("abc", FakeDevice)
+        self.addCleanup(session.close)
+        chain = validate_chain({**DEFAULT_CHAIN, "loops": 2})
+        session.start(chain)
+        wait_until(lambda: not session.running)
+        wait_until(lambda: session.live(0, 0, None, None, None, 800)["iq"])
+        live = session.live(0, 0, None, None, None, 800)
+        self.assertIsNone(live["error"])
+        self.assertEqual(live["stats"]["steps"]["1"]["runs"], 2)
+        self.assertEqual(live["sweep"]["points"], 800)
+        self.assertIsNone(session.live(0, live["sweep"]["seq"], None, None, None, 800)["sweep"])
+        self.assertTrue(live["stats"]["timeline"])
+        json.dumps(live, allow_nan=False)
+
+    def test_error_stops_chain_and_stop_works(self):
+        session = Session("abc", FakeDevice)
+        self.addCleanup(session.close)
+        session.device.fail = True
+        session.start(validate_chain(DEFAULT_CHAIN))
+        wait_until(lambda: not session.running)
+        self.assertIn("boom", session.status()["error"])
+        session.device.fail = False
+        session.start(validate_chain(DEFAULT_CHAIN))  # 無限循環
+        with self.assertRaises(ValueError):
+            session.start(validate_chain(DEFAULT_CHAIN))
+        session.stop(wait=5)
+        self.assertFalse(session.running)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.monitor = Monitor(Path(folder.name) / "presets.json",
+                               lambda serial: Session(serial, FakeDevice), lambda: [{"serial": "abc"}])
+        server = make_server("127.0.0.1", 0, self.monitor)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(self.monitor.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def call(self, path, body=None, content_type="application/json"):
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.base + path, data, {"Content-Type": content_type})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read()
+
+    def test_flow(self):
+        for path in ("/", "/app.js", "/style.css", "/api/devices"):
+            self.assertEqual(self.call(path)[0], 200, path)
+        self.assertEqual(self.call("/../README.md")[0], 404)
+        self.assertEqual(self.call("/api/devices/abc/live")[0], 404)
+        self.assertEqual(self.call("/api/devices/abc/connect", {}, "text/plain")[0], 400)
+        self.assertEqual(self.call("/api/devices/abc/connect", {})[0], 200)
+        self.assertEqual(self.call("/api/devices/abc/start", {"chain": {"steps": []}})[0], 400)
+        self.assertEqual(self.call("/api/devices/abc/start", {"chain": DEFAULT_CHAIN})[0], 200)
+        self.assertEqual(self.call("/api/devices/abc/live?points=500")[0], 200)
+        self.assertEqual(self.call("/api/devices/abc/disconnect", {})[0], 200)
+        self.assertEqual(self.call("/api/presets", {"name": "a", "chain": DEFAULT_CHAIN})[0], 200)
+        self.assertIn("a", json.loads(self.call("/api/presets")[1])["presets"])
+
+
+if __name__ == "__main__":
+    unittest.main()

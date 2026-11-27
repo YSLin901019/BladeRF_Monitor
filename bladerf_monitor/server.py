@@ -1,0 +1,219 @@
+"""HTTP 伺服器：靜態網頁與 JSON API（只用標準函式庫）。"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__, device
+from .chain import DEFAULT_CHAIN, validate_chain
+from .session import Session
+
+logger = logging.getLogger("bladerf_monitor.server")
+
+STATIC_DIR = Path(__file__).parent / "static"
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+MAX_BODY = 256 * 1024
+DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
+
+
+class NotFound(Exception):
+    pass
+
+
+class Monitor:
+    """所有裝置的工作階段與已儲存的任務鏈。"""
+
+    def __init__(self, presets_path: Path, session_factory=Session, list_devices=device.list_devices):
+        self._presets_path = presets_path
+        self._session_factory = session_factory
+        self._list_devices = list_devices
+        self._sessions: dict[str, Session] = {}
+        self._lock = threading.Lock()  # 開關裝置與列舉不可同時進行
+
+    def devices(self) -> list[dict]:
+        with self._lock:
+            found = {d["serial"]: {**d, "present": True} for d in self._list_devices()}
+            for serial, session in self._sessions.items():
+                entry = found.setdefault(serial, {"serial": serial, "present": False})
+                entry["connected"] = True
+                entry["running"] = session.running
+                entry["info"] = session.info
+        return sorted(found.values(), key=lambda d: d["serial"])
+
+    def session(self, serial: str) -> Session:
+        with self._lock:
+            session = self._sessions.get(serial)
+        if session is None:
+            raise NotFound("裝置尚未連接")
+        return session
+
+    def connect(self, serial: str) -> Session:
+        with self._lock:
+            if serial not in self._sessions:
+                self._sessions[serial] = self._session_factory(serial)
+            return self._sessions[serial]
+
+    def disconnect(self, serial: str) -> None:
+        session = self.session(serial)
+        session.close()
+        with self._lock:
+            self._sessions.pop(serial, None)
+
+    def close(self) -> None:
+        for serial in list(self._sessions):
+            try:
+                self.disconnect(serial)
+            except Exception:
+                logger.exception("failed to close %s", serial)
+
+    # 任務鏈範本
+    def presets(self) -> dict:
+        try:
+            return json.loads(self._presets_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+
+    def save_preset(self, name: str, chain: dict | None) -> dict:
+        """chain 為 None 代表刪除。"""
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
+            raise ValueError("名稱需為 1 到 60 個字")
+        with self._lock:
+            presets = self.presets()
+            if chain is None:
+                presets.pop(name.strip(), None)
+            else:
+                presets[name.strip()] = validate_chain(chain)
+            self._presets_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self._presets_path.with_suffix(".tmp")
+            temp.write_text(json.dumps(presets, ensure_ascii=False, indent=2), encoding="utf-8")
+            temp.replace(self._presets_path)
+        return presets
+
+
+def _first(query: dict, key: str, cast, default=None):
+    try:
+        return cast(query[key][0])
+    except (KeyError, ValueError):
+        return default
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = f"BladeRFMonitor/{__version__}"
+    monitor: Monitor  # 由 make_server 設定
+
+    def log_message(self, fmt, *args):
+        logger.debug("%s %s", self.address_string(), fmt % args)
+
+    def _send(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data, status: int = HTTPStatus.OK) -> None:
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8")
+
+    def _dispatch(self, route) -> None:
+        try:
+            self._json(route())
+        except NotFound as exc:
+            self._json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+        except (ValueError, device.DeviceError) as exc:
+            self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            logger.exception("request failed: %s", self.path)
+            self._json({"error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path in STATIC_FILES:
+            name, content_type = STATIC_FILES[url.path]
+            self._send(HTTPStatus.OK, (STATIC_DIR / name).read_bytes(), content_type)
+            return
+        self._dispatch(lambda: self._get(url.path, parse_qs(url.query)))
+
+    def _get(self, path: str, query: dict):
+        monitor = self.monitor
+        if path == "/api/devices":
+            return {"devices": monitor.devices(), "libbladerf": device.library_version(),
+                    "version": __version__}
+        if path == "/api/presets":
+            return {"presets": monitor.presets(), "default": DEFAULT_CHAIN}
+        match = DEVICE_PATH.match(path)
+        if match and match.group(2) == "live":
+            session = monitor.session(match.group(1))
+            if not session.running:
+                session.refresh_telemetry()
+            return session.live(
+                _first(query, "iq_since", int, 0), _first(query, "sweep_since", int, 0),
+                _first(query, "step", int), _first(query, "lo", float), _first(query, "hi", float),
+                min(max(_first(query, "points", int, 1200), 100), 4000))
+        if match and match.group(2) == "info":
+            return monitor.session(match.group(1)).info
+        raise NotFound("沒有這個 API")
+
+    def do_POST(self):
+        self._dispatch(self._post)
+
+    def _post(self):
+        # 只收 application/json：其他網站的表單無法在不經 CORS 預檢下送出
+        if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            self.close_connection = True
+            raise ValueError("Content-Type 必須是 application/json")
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= length <= MAX_BODY:
+            self.close_connection = True
+            raise ValueError("請求內容過大")
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError("請求內容格式錯誤")
+        path = urlparse(self.path).path
+        monitor = self.monitor
+        if path == "/api/presets":
+            return {"presets": monitor.save_preset(body.get("name"), body.get("chain"))}
+        match = DEVICE_PATH.match(path)
+        if not match:
+            raise NotFound("沒有這個 API")
+        serial, action = match.groups()
+        if action == "connect":
+            return monitor.connect(serial).status()
+        if action == "disconnect":
+            monitor.disconnect(serial)
+            return {"ok": True}
+        session = monitor.session(serial)
+        if action == "start":
+            session.start(validate_chain(body.get("chain")))
+        elif action == "stop":
+            session.stop()
+        elif action == "reset_stats":
+            session.reset_stats()
+        elif action == "reset_hold":
+            session.reset_hold()
+        else:
+            raise NotFound("沒有這個 API")
+        return session.status()
+
+
+def make_server(host: str, port: int, monitor: Monitor) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"monitor": monitor})
+    server = ThreadingHTTPServer((host, port), handler)
+    server.daemon_threads = True
+    return server
