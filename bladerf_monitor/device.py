@@ -34,6 +34,17 @@ GRID_HZ = tuple(75_000_000 + i * GRID_STEP_HZ for i in range(119))
 QUICK_SWEEP_RATE = 61_440_000
 QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
+GENERAL_SWEEP_RATE = 61_440_000
+RX_BW_RANGE_HZ = (200_000, 56_000_000)
+
+
+def general_sweep_bandwidth(usable_bw_mhz: float) -> int:
+    """一般 sweep_plan 會把 RF 頻寬設成多少（libbladeRF 的規則：可用頻寬 × 1.25）。
+
+    IQ 步驟用這個頻寬與 61.44 MS/s 時，plan 不會過期。
+    """
+    usable = int(usable_bw_mhz * 1e6)
+    return min(max(usable + usable // 4, RX_BW_RANGE_HZ[0]), RX_BW_RANGE_HZ[1])
 
 
 class DeviceError(RuntimeError):
@@ -352,11 +363,17 @@ class BladeDevice:
                         self.handle.sweep_run(ch, plan, result, SWEEP_TIMEOUT_MS)
                 except _bladerf.InvalError:
                     # 取樣率、頻寬或 quick tune 被其他步驟改過，plan 已過期
-                    if quick or replanned:
+                    if replanned:
                         raise
                     replanned = True
-                    self._plan_general(ch, self._plan_key, timer)
-                    plan = self._plan
+                    stage = "sweep 重新規劃 (plan 過期)"
+                    if quick:
+                        self._plan = self._plan_key = None
+                        plan = self._plan_quick(channel, start_hz, stop_hz, gain,
+                                                params["dwell_us"], timer, stage)
+                    else:
+                        self._plan_general(ch, self._plan_key, timer, stage)
+                        plan = self._plan
                     result, buffer = self.handle.sweep_alloc_result(plan)
                     continue
                 done += 1
@@ -386,20 +403,28 @@ class BladeDevice:
             else:
                 self._forget_rf_state()  # 中途失敗，硬體狀態不明
 
-    def _plan_general(self, ch: int, key: tuple, timer) -> None:
+    def _plan_general(self, ch: int, key: tuple, timer, stage: str = "sweep 規劃") -> None:
         _, start_hz, stop_hz, dwell_us, usable_bw_mhz = key
-        with timer("sweep 規劃"):
+        with timer(stage):
             # 一般 plan 會占用 fastlock profile，先前的 quick tune 不能再用
             self._clear_quick_tunes()
             self._plan = self._plan_key = None
             self._forget_rf_state()
             self._plan = self.handle.sweep_plan(
-                ch, start_hz, stop_hz, usable_bandwidth_hz=int(usable_bw_mhz * 1e6),
+                ch, start_hz, stop_hz, sample_rate_hz=GENERAL_SWEEP_RATE,
+                usable_bandwidth_hz=int(usable_bw_mhz * 1e6),
                 dwell_time_ns=int(dwell_us * 1000))
             self._plan_key = key
+            # 規劃時 libbladeRF 寫入的取樣率與頻寬記進快取。之後任何一次重寫
+            # （即使同值）都會讓這個 plan 過期、下次 sweep 要重新規劃約 3 秒，
+            # 所以 IQ 用相同設定時必須能跳過寫入。
+            bandwidth = general_sweep_bandwidth(usable_bw_mhz)
+            for channel in range(2):  # RX1/RX2 共用
+                self._rf[(channel, "sample_rate")] = GENERAL_SWEEP_RATE
+                self._rf[(channel, "bandwidth")] = bandwidth
 
     def _plan_quick(self, channel: int, start_hz: int, stop_hz: int, gain: int,
-                    dwell_us: float, timer):
+                    dwell_us: float, timer, stage: str = "sweep 規劃"):
         los = grid_los_for(start_hz, stop_hz)
         with timer("設定 RF 參數"):
             self._apply(channel, "sample_rate", QUICK_SWEEP_RATE)
@@ -409,12 +434,20 @@ class BladeDevice:
             self._apply(channel, "sample_rate", QUICK_SWEEP_RATE)
             self._apply(channel, "bandwidth", QUICK_SWEEP_BW)
             self._apply(channel, "gain", gain)
+        # 沿用同一個 plan：新 plan 第一次 sweep_run 要把每個 LO 的 profile 對應
+        # 逐筆寫進 Nios（每筆一次 USB 往返，119 個 LO 約 18 ms）。
+        # 取樣率、頻寬或 quick tune 被改過時 sweep_run 會回 InvalError，呼叫端重新規劃。
+        key = ("quick", channel, los[0], los[-1], dwell_us)
+        if self._plan is not None and self._plan_key == key:
+            return self._plan
         half = GRID_STEP_HZ // 2
-        with timer("sweep 規劃"):
+        with timer(stage):
             self._plan = self._plan_key = None
-            return self.handle.sweep_plan_profiles(
+            self._plan = self.handle.sweep_plan_profiles(
                 _bladerf.CHANNEL_RX(channel), los,
                 [self._quick_tunes[(channel, f)] for f in los],
                 los[0] - half, los[-1] + half,
                 sample_rate_hz=QUICK_SWEEP_RATE, usable_bandwidth_hz=QUICK_SWEEP_BW,
                 dwell_time_ns=int(dwell_us * 1000))
+            self._plan_key = key
+        return self._plan

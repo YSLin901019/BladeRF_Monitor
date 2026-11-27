@@ -164,11 +164,44 @@ class RfCacheTest(unittest.TestCase):
         self.assertEqual(self.writes(), (1, 1))
         self.assertEqual(self.handle.set_gain.call_count, 2)
 
-    def test_general_plan_makes_quick_sweep_rewrite_them(self):
+    def test_general_plan_settings_are_remembered(self):
+        # 可用 40 MHz 的一般 plan 留下 61.44 MS/s、50 MHz，正好是 quick sweep 要的
         self.run_sweep("quick")
         self.run_sweep("plan")
         self.run_sweep("quick")
-        self.assertEqual(self.writes(), (2, 2))
+        self.assertEqual(self.writes(), (1, 1))
+
+    def test_quick_plan_is_reused_between_steps(self):
+        self.run_sweep("quick")
+        self.capture(device_module.QUICK_SWEEP_BW)
+        self.run_sweep("quick")
+        self.assertEqual(self.handle.sweep_plan_profiles.call_count, 1)
+
+    def test_stale_quick_plan_is_replanned_once(self):
+        self.run_sweep("quick")
+        self.handle.sweep_run.side_effect = [device_module._bladerf.InvalError("stale"), None]
+        self.run_sweep("quick")
+        self.assertEqual(self.handle.sweep_plan_profiles.call_count, 2)
+
+    def capture(self, bandwidth):
+        self.dev.capture_iq(0, 2_440_000_000, 61_440_000, bandwidth, 40, 8192, False,
+                            lambda name: mock.MagicMock())
+
+    def test_iq_matching_general_plan_keeps_plan_valid(self):
+        self.run_sweep("plan")
+        self.capture(device_module.general_sweep_bandwidth(40))
+        self.run_sweep("plan")
+        self.assertEqual(self.writes(), (0, 0))
+        self.assertEqual(self.handle.sweep_plan.call_count, 1)
+
+    def test_iq_with_other_bandwidth_rewrites_only_bandwidth(self):
+        self.run_sweep("plan")
+        self.capture(56_000_000)
+        self.assertEqual(self.writes(), (0, 1))
+
+    def test_general_sweep_bandwidth_policy(self):
+        self.assertEqual(device_module.general_sweep_bandwidth(40), 50_000_000)
+        self.assertEqual(device_module.general_sweep_bandwidth(50), 56_000_000)
 
     def test_failed_sweep_forgets_everything(self):
         self.run_sweep("quick")

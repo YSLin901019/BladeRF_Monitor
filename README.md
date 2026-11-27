@@ -55,6 +55,13 @@ sudo systemctl start ismartwave.target
 「quick tune 預載」每次約 2.5 秒。這是避免掃到錯誤 LO 的必要代價；要量穩態速度，
 整條任務鏈請只用其中一種。
 
+一般 `sweep_plan` 和 IQ 交替時，只要寫入一次取樣率或頻寬（即使數值相同），plan 就會過期，
+下一次 sweep 得重新規劃約 3 秒，耗時表會出現「sweep 重新規劃 (plan 過期)」。避免方式擇一：
+
+- IQ 改用 **61.44 MS/s、頻寬 = sweep 可用頻寬 × 1.25**（可用 40 MHz → 50 MHz），plan 就能沿用。
+- sweep 改用 **quick tune**：規劃只是複製已預載的 profile，每次幾乎不花時間；
+  IQ 也選 quick tune 換頻，可省掉一般換頻約 110 ms。
+
 ## 耗時表怎麼讀
 
 | 階段 | 內容 |
