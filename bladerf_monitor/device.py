@@ -103,6 +103,12 @@ def library_version() -> str:
     return _bladerf.version().describe
 
 
+def _general_key(params: dict) -> tuple:
+    """一般 sweep plan 的快取鍵；相同鍵可沿用同一個 plan。"""
+    return (params["channel"], int(round(params["start_mhz"] * 1e6)),
+            int(round(params["stop_mhz"] * 1e6)), params["dwell_us"], params["usable_bw_mhz"])
+
+
 def library_path() -> str | None:
     """實際載入的 libbladeRF 檔案路徑（自編版與安裝版的版本字串可能相同）。"""
     try:
@@ -327,6 +333,49 @@ class BladeDevice:
                     self._capture_quick_tune(channel, frequency)
         self._forget_rf("frequency")
 
+    def prepare(self, steps: list[dict], timer) -> None:
+        """任務鏈開始前先做一次性的準備（quick tune 預載或一般 sweep 規劃）。
+
+        不做的話這些工作會落在第一個循環，讓它比穩態慢好幾秒。
+        """
+        enabled = [s for s in steps if s["enabled"]]
+        general = {_general_key(s) for s in enabled if s["type"] == "sweep" and s["mode"] == "plan"}
+        quick: dict[int, list[int]] = {}
+        for step in enabled:
+            if step["type"] == "sweep" and step["mode"] == "quick":
+                quick.setdefault(step["channel"], [])
+            elif step["type"] == "iq" and step["tune"] == "quick":
+                quick.setdefault(step["channel"], []).extend(
+                    int(round(f * 1e6)) for f in step["freqs_mhz"])
+        if general and quick:
+            return  # 兩者共用 fastlock profile，每個循環都得重做，事先準備沒有用
+        if len(general) == 1:
+            key = next(iter(general))
+            if self._plan is None or self._plan_key != key:
+                self.release_rx()
+                self._plan_general(_bladerf.CHANNEL_RX(key[0]), key, timer)
+            return
+        sweeps = [s for s in enabled if s["type"] == "sweep" and s["mode"] == "quick"]
+        for channel, frequencies in quick.items():
+            # 先套用第一個步驟的取樣率與頻寬：之後再寫會讓 plan 過期，而剛開啟的裝置
+            # 不是 61.44 MS/s / 50 MHz，留給第一個循環要多花約 100 ms
+            first = next(s for s in enabled if s["channel"] == channel and s in sweeps
+                         or s["channel"] == channel and s["type"] == "iq" and s["tune"] == "quick")
+            if first["type"] == "sweep":
+                rate, bandwidth = QUICK_SWEEP_RATE, QUICK_SWEEP_BW
+            else:
+                rate = int(round(first["sample_rate_msps"] * 1e6))
+                bandwidth = int(round(first["bandwidth_mhz"] * 1e6))
+            with timer("設定 RF 參數"):
+                self._apply(channel, "sample_rate", rate)
+                self._apply(channel, "bandwidth", bandwidth)
+            self.ensure_quick_tunes(channel, frequencies, timer)
+        if len(sweeps) == 1:  # 多個 quick sweep 會輪流取代 plan，預先規劃沒有用
+            step = sweeps[0]
+            self._plan_quick(step["channel"], int(round(step["start_mhz"] * 1e6)),
+                             int(round(step["stop_mhz"] * 1e6)), int(step["gain_db"]),
+                             step["dwell_us"], timer)
+
     # ── IQ ─────────────────────────────────────────────────
     def capture_iq(self, channel: int, frequency: int, sample_rate: int, bandwidth: int,
                    gain: int, num_samples: int, quick: bool, timer) -> np.ndarray:
@@ -395,7 +444,7 @@ class BladeDevice:
             else:
                 with timer("設定 RF 參數"):
                     self._apply(channel, "gain", gain)
-                key = (channel, start_hz, stop_hz, params["dwell_us"], params["usable_bw_mhz"])
+                key = _general_key(params)
                 if self._plan is None or self._plan_key != key:
                     self._plan_general(ch, key, timer)
                 plan = self._plan

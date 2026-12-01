@@ -195,6 +195,8 @@ class Session:
         errors = 0
         cycle = 0
         try:
+            if not self._prepare(chain):
+                return
             while not self._stop.is_set() and (not chain["loops"] or cycle < chain["loops"]):
                 cycle += 1
                 self.stats.start_cycle()
@@ -232,6 +234,25 @@ class Session:
             with self._lock:
                 self._progress["step"] = -1
             self.log("info", f"任務鏈結束（完成 {cycle} 個循環）")
+
+    def _prepare(self, chain: dict) -> bool:
+        """一次性的準備放在第一個循環之前，耗時另列在「整體」，不算進任何循環。"""
+        prepare = getattr(self.device, "prepare", None)
+        if prepare is None:
+            return True
+        with self._lock:
+            self._progress.update(step=-1)
+        try:
+            with self._device_lock:
+                prepare(chain["steps"], lambda stage: self.stats.timed(-1, f"啟動準備：{stage}",
+                                                                       timeline=False))
+        except Exception as exc:
+            logger.exception("prepare failed")
+            message = f"啟動準備失敗：{type(exc).__name__}: {exc}"
+            self.log("error", message)
+            self._error = message
+            return False
+        return True
 
     def _run_step(self, index: int, step: dict) -> None:
         def timer(stage: str):

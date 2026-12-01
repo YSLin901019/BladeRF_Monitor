@@ -186,6 +186,35 @@ class RfCacheTest(unittest.TestCase):
         self.assertEqual(self.dev.last_stream_errors,
                          {f: (2 if f == "resyncs" else 0) for f in fields})
 
+    def chain_steps(self, sweep_mode, iq_tune="quick"):
+        sweep = {"type": "sweep", "enabled": True, "mode": sweep_mode, "channel": 0,
+                 "start_mhz": 2400, "stop_mhz": 2500, "gain_db": 40, "dwell_us": 100,
+                 "sweeps": 1, "usable_bw_mhz": 40}
+        iq = {"type": "iq", "enabled": True, "channel": 0, "freqs_mhz": [2455.0],
+              "tune": iq_tune, "sample_rate_msps": 61.44, "bandwidth_mhz": 50.0}
+        return [sweep, iq]
+
+    def test_prepare_preloads_everything_the_first_cycle_needs(self):
+        self.dev.prepare(self.chain_steps("quick"), lambda name: mock.MagicMock())
+        tuned = [c.args[1] for c in self.handle.set_frequency.call_args_list]
+        self.assertEqual(tuned, [*device_module.GRID_HZ, *device_module.IQ_PRELOAD_HZ,
+                                 2_455_000_000])
+        writes = self.writes()
+        self.run_sweep("quick")
+        self.assertEqual(self.handle.set_frequency.call_count, len(tuned))
+        self.assertEqual(self.writes(), writes)  # 取樣率與頻寬已在準備時寫好
+        self.assertEqual(self.handle.sweep_plan_profiles.call_count, 1)
+
+    def test_prepare_plans_a_general_only_chain(self):
+        self.dev.prepare(self.chain_steps("plan", iq_tune="normal"), lambda name: mock.MagicMock())
+        self.run_sweep("plan")
+        self.assertEqual(self.handle.sweep_plan.call_count, 1)
+
+    def test_prepare_skips_mixed_chains(self):
+        self.dev.prepare(self.chain_steps("plan"), lambda name: mock.MagicMock())
+        self.handle.set_frequency.assert_not_called()
+        self.handle.sweep_plan.assert_not_called()
+
     def test_quick_plan_is_reused_between_steps(self):
         self.run_sweep("quick")
         self.capture(device_module.QUICK_SWEEP_BW)

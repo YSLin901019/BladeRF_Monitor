@@ -546,7 +546,8 @@ function updateStats(stats) {
       .map((v) => el("td", {}, String(v))))));
 
   const tiles = [];
-  const cycle = stats.stages.find((r) => r.step === -1);
+  // 「整體」還有「啟動準備：…」等列，要用名稱找，不能取第一筆
+  const cycle = stats.stages.find((r) => r.step === -1 && r.stage === "整個循環");
   if (cycle) tiles.push(tile("整個循環（平均）", `${ms(cycle.avg_ms)} ms`,
     [["最近", `${ms(cycle.last_ms)} ms`], ["完成次數", cycle.count]]));
   for (const [step, s] of Object.entries(stats.steps)) {
