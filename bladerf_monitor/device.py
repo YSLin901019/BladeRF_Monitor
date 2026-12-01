@@ -26,6 +26,11 @@ SYNC_BUFFER_SIZE = 8192
 SYNC_NUM_TRANSFERS = 8
 SYNC_TIMEOUT_MS = 3500
 RETUNE_SETTLE_MS = 10.0
+# quick tune 換頻後的穩定時間。實測（2026-12-01，61.44 MS/s、增益 40 dB）：呼叫後約 0.25 ms
+# 才生效，頻譜在 0.1–0.3 ms 內就正確；只有 2.4↔5 GHz 這類大跳躍有直流偏移暫態，
+# 0.5 ms 約 7 LSB、1 ms 約 3 LSB、2 ms 回到量測底限（雜訊 σ 約 9 LSB）。取 2 ms 再加 1 ms 餘裕。
+# 一般換頻、改取樣率／頻寬／增益與新建串流仍用 RETUNE_SETTLE_MS（未量測，比照主系統）。
+QUICK_RETUNE_SETTLE_MS = 3.0
 SWEEP_TIMEOUT_MS = 2000
 
 GRID_STEP_HZ = 50_000_000
@@ -85,9 +90,9 @@ def grid_los_for(start_hz: float, stop_hz: float) -> list[int]:
     return [lo for lo in GRID_HZ if lo + half > start_hz and lo - half < stop_hz]
 
 
-def drain_samples(sample_rate: int) -> int:
+def drain_samples(sample_rate: int, settle_ms: float = RETUNE_SETTLE_MS) -> int:
     """參數變更後要丟棄的樣本數：host ring backlog + settling，對齊 buffer。"""
-    required = SYNC_NUM_BUFFERS * SYNC_BUFFER_SIZE + math.ceil(sample_rate * RETUNE_SETTLE_MS / 1000.0)
+    required = SYNC_NUM_BUFFERS * SYNC_BUFFER_SIZE + math.ceil(sample_rate * settle_ms / 1000.0)
     return -(-required // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
 
 
@@ -180,6 +185,12 @@ class BladeDevice:
     def _forget_rf_state(self) -> None:
         self._rf: dict[tuple[int, str], int] = {}
         self._needs_drain = True
+        self._settle_ms = RETUNE_SETTLE_MS
+
+    def _need_drain(self, settle_ms: float = RETUNE_SETTLE_MS) -> None:
+        """下次擷取前要丟棄舊樣本；穩定時間取所有待處理變更中最長的。"""
+        self._needs_drain = True
+        self._settle_ms = max(self._settle_ms, settle_ms)
 
     def _forget_rf(self, *names: str) -> None:
         """只讓指定項目的快取失效（兩個通道）。
@@ -189,7 +200,7 @@ class BladeDevice:
         for channel in range(2):
             for name in names:
                 self._rf.pop((channel, name), None)
-        self._needs_drain = True
+        self._need_drain()
 
     def _reset_rx_mux(self) -> None:
         """前一個程式在 sweep 中被強制結束時，RX mux 會停在 FFT 模式。"""
@@ -228,7 +239,7 @@ class BladeDevice:
         if name != "gain":
             self._rf.pop((1 - channel, name), None)
         self._rf[(channel, name)] = value
-        self._needs_drain = True
+        self._need_drain()
 
     # ── 資訊 ────────────────────────────────────────────────
     def static_info(self) -> dict:
@@ -399,7 +410,7 @@ class BladeDevice:
                                                 self._quick_tunes[(channel, frequency)])
                     self._rf.pop((1 - channel, "frequency"), None)
                     self._rf[(channel, "frequency")] = frequency
-                    self._needs_drain = True
+                    self._need_drain(QUICK_RETUNE_SETTLE_MS)
                 else:
                     self._apply(channel, "frequency", frequency)
         if self._stream_channel is None:
@@ -410,14 +421,15 @@ class BladeDevice:
                     num_transfers=SYNC_NUM_TRANSFERS, stream_timeout=SYNC_TIMEOUT_MS)
                 self.handle.enable_module(_bladerf.CHANNEL_RX(channel), True)
                 self._stream_channel = channel
-                self._needs_drain = True
+                self._need_drain()
         if self._needs_drain:
             with timer("丟棄舊樣本"):
-                count = drain_samples(sample_rate)
+                count = drain_samples(sample_rate, self._settle_ms)
                 if len(self._drain_buffer) < count * 4:
                     self._drain_buffer = bytearray(count * 4)
                 self.handle.sync_rx(self._drain_buffer, count, SYNC_TIMEOUT_MS)
                 self._needs_drain = False
+                self._settle_ms = 0.0
         if len(self._rx_buffer) < num_samples * 4:
             self._rx_buffer = bytearray(num_samples * 4)
         with timer("IQ 擷取"):

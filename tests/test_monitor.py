@@ -215,6 +215,21 @@ class RfCacheTest(unittest.TestCase):
         self.handle.set_frequency.assert_not_called()
         self.handle.sweep_plan.assert_not_called()
 
+    def test_quick_retune_drains_shorter_settle_than_other_changes(self):
+        rate = 61_440_000
+
+        def capture(freq, gain=40):
+            self.handle.sync_rx.reset_mock()
+            self.dev.capture_iq(0, freq, rate, 50_000_000, gain, 8192, True,
+                                lambda name: mock.MagicMock())
+            return [c.args[1] for c in self.handle.sync_rx.call_args_list][:-1]  # 最後一筆是正式擷取
+
+        capture(2_425_000_000)  # 第一次：預載、建立串流
+        self.assertEqual(capture(2_475_000_000),
+                         [drain_samples(rate, device_module.QUICK_RETUNE_SETTLE_MS)])
+        self.assertEqual(capture(2_425_000_000, gain=30), [drain_samples(rate)])
+        self.assertEqual(capture(2_425_000_000, gain=30), [])  # 沒有變更就不丟
+
     def test_quick_plan_is_reused_between_steps(self):
         self.run_sweep("quick")
         self.capture(device_module.QUICK_SWEEP_BW)

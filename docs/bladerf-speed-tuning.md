@@ -130,6 +130,29 @@ IQ 各階段兩版相同；sweep 後的 IQ 開頭沒有 FLUSH 殘留的零值。
 IQ 開頭全零樣本的警告（FLUSH 留在 FIFO 的零值若漏到 IQ 會被抓到）。
 主系統的 IQ 在 sweep 後也會先丟棄舊樣本（`_needs_drain`），與 BladeRF_Monitor 相同。
 
+## LO 中心每 50 MHz 一根 spike（2026-12-01 修正於 libbladeRF，尚未安裝）
+
+現象：quick sweep 在每個 LO 中心（x25 / x75 MHz）有約 +3 dB、寬約 1 MHz 的突起，偏向正頻率一側。
+
+原因：AD9361 是零中頻，LO 落在每段頻譜正中央；dwell 只有幾百 µs，直流偏移與 1/f 雜訊在 DC 附近留下
+不對稱的突起。`sweep.c` 的 `_sweep_flatten_tiles` 會扣掉各段共同的形狀，但在 LO 前後
+`lo_guard = lo_spur_bins + 8 + 1` 個 bin（預設約 ±0.6 MHz）完全不修正，突起就留了下來。
+加大 `lo_spur_bins` 無效：不修正的範圍會跟著變大（實測 16 時反而出現斜坡）。
+
+修法：LO 附近改用「未平滑」的各段中位數修正；LO 濾波器內插的 bin 也一起修正（它們是從突起內插出來的）。
+LO 濾波器關閉時，原始 LO 線與其 Hann 主瓣（±2 bin）仍保持不動。只扣各段共有的形狀，真實訊號不受影響。
+
+實測（50–6000 MHz、119 個 LO、dwell 200 µs、增益 20 dB、30 次平均）：
+
+| | LO ±10 bin 中位數（AVG） | LO 中心 bin | 每次 sweep_run |
+|---|---|---|---|
+| 修正前 | +2.83 dB | +2.5 dB | 101.9 ms |
+| 修正後 | **+0.03 dB** | +0.3 dB | 101.9 ms |
+
+2625 MHz LO 旁 13–16 dB 的真實訊號修正前後差異中位數 0.0 dB；串流錯誤 0。
+編好的函式庫在 `build-host/output/`，修改前的 `sweep.c`、`bladeRF2.h`、`libbladeRF.so.2` 備份在
+`BladeRF2_sweep_FPGA/backup-pre-lo-flatten-20261201/`。
+
 ## 改法 1：主系統沿用 sweep plan
 
 目標檔案：`packages/receiver/sa/bladeRF_sweep.py`（`run_band_sweep`），必要時配合
@@ -170,9 +193,40 @@ except _bladerf.InvalError:
 估算每次平均：(首次約 165 + (N−1) × 92 + 結束約 33) / N ms（119 個 LO、dwell 50 µs）。
 N=5 約 120 ms，N=20 約 101 ms，N=50 約 97 ms。
 
+## 改法 3：quick tune 換頻後的穩定時間從 10 ms 縮到 3 ms（2026-12-01 實測）
+
+主系統 `packages/receiver/sa/bladeRF.py` 的 `calc_drain_num_samples()` 一律丟棄
+「16×8192 + 10 ms」，BladeRF_Monitor 原本也照做。10 ms 是一般換頻（要重新校正 VCO）的標準；
+quick tune 直接套用預存的 fastlock profile。
+
+量測方式：讀裝置時間戳後立刻 `schedule_retune(NOW)`，再用 `SC16_Q11_META` 從該時間戳開始讀，
+以 50 µs 為單位與 40 ms 後的穩定狀態比較（61.44 MS/s、50 MHz、增益 40 dB、每組 12 次取中位數）。
+
+| 項目 | 結果 |
+|---|---|
+| 換頻實際生效 | 呼叫後約 0.2–0.25 ms |
+| 頻譜（PLL）正確 | 生效後 0.1–0.3 ms（以 2625 MHz 上的連續訊號比對） |
+| 直流偏移暫態 | 只有大跳躍（2.4↔5 GHz、5230→5750 MHz）才有；0.5 ms 約 7 LSB、1 ms 約 3 LSB、**2 ms 回到量測底限**（雜訊 σ 約 9 LSB）。25–30 MHz 的小跳躍沒有暫態 |
+
+採用 3 ms（2 ms + 1 ms 餘裕），只用在「上次擷取後唯一的變更是 quick tune 換頻」的情況；
+改取樣率／頻寬／增益、一般換頻、新建串流仍用 10 ms（未量測）。
+驗證：以實際程式路徑循環 9 個頻率 30 輪，擷取開頭 1 ms 與最後 5 ms 的直流差，3 ms 與 10 ms 的分布相同（中位數約 0.2 LSB）。
+
+BladeRF_Monitor 使用者任務鏈（sweep + 9 個 IQ 步驟，quick tune）：
+
+| | 10 ms | 3 ms |
+|---|---|---|
+| IQ 步驟的丟棄舊樣本 | 11.6 ms | 約 4.5 ms（sweep 後第一個 IQ 仍 11.6 ms：新串流 + 改增益） |
+| IQ 步驟有效接收比例 | 約 51% | 68–71% |
+| 整個循環 | 約 841 ms | **約 788 ms** |
+
+主系統照做：在 `set_parameters()` 記下這次觸發 drain 的原因，只有 quick tune 命中、其他參數未變時
+把 `calc_drain_num_samples()` 的 settle 改用 3 ms。
+
 ## 不建議為了速度去動的
 
-- 丟棄舊樣本（16×8192 + 10 ms settle）：換頻後 PLL／濾波器的穩定時間，去掉會收到錯誤資料。
+- 丟棄舊樣本的「16×8192」部分：換頻前收進主機緩衝的舊頻率資料，一定要讀掉。
+  穩定時間則見「改法 3」，quick tune 換頻可從 10 ms 縮到 3 ms。
 - sweep 的 settle（預設 400 µs）與 dwell：縮短會犧牲靈敏度或穩定度。
 - sweep 後重寫增益（約 6 ms）：bladeRF2 的增益 dB 換算和頻率有關，BladeRF_Monitor 保守地重寫。
   主系統的 `enter_sweep` 之後沒有作廢增益快取，若 IQ 增益與 sweep 相同就不會重寫；是否需要重寫未驗證。

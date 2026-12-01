@@ -78,7 +78,7 @@ sudo systemctl start ismartwave.target
 | 設定 RF 參數 | 取樣率、頻寬、增益（只寫入有變動的值） |
 | 換頻 | 一般調頻或 quick tune |
 | 建立串流 | `sync_config` + 啟用 RX |
-| 丟棄舊樣本 | 參數變更後清掉 ring buffer 並等 10 ms 穩定（比照主系統） |
+| 丟棄舊樣本 | 參數變更後清掉 ring buffer 再等穩定。只有 quick tune 換頻時等 3 ms（實測 2 ms 內穩定），改取樣率／頻寬／增益、一般換頻或新建串流仍等 10 ms（比照主系統） |
 | IQ 擷取 | 正式的 `sync_rx` |
 | sweep 規劃 / 首次接收 / 接收 / 結束 | 「首次接收」含串流啟動 |
 | 啟動準備：… | 按「開始」後、第一個循環前的一次性工作：套用第一個步驟的取樣率與頻寬、預載 quick tune、規劃 sweep。列在「整體」，不算進任何循環，所以第一個循環就接近穩態 |
