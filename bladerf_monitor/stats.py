@@ -86,7 +86,8 @@ class Stats:
         """累加一次步驟執行。
 
         amounts 可含 ``samples``、``air_s``（樣本涵蓋的時間）、``bytes``、
-        ``sweeps``、``sweep_run_s``、``span_hz``（已掃過的頻寬總和）、``bad``。
+        ``sweeps``、``sweep_run_s``、``span_hz``（已掃過的頻寬總和）、``bad``、
+        ``stream_errors``（sweep 串流統計的錯誤計數）。
         """
         with self._lock:
             total = self._steps.setdefault(step, {"runs": 0, "wall_s": 0.0})
@@ -139,4 +140,6 @@ def _speeds(total: dict) -> dict:
             out["run_sweeps_per_s"] = total["sweeps"] / total["sweep_run_s"]
         out["ghz_per_s"] = total.get("span_hz", 0.0) / wall / 1e9
         out["bad_sweeps"] = int(total.get("bad", 0))
+        if "stream_errors" in total:
+            out["stream_errors"] = int(total["stream_errors"])
     return out

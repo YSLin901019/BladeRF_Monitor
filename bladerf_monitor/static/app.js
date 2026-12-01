@@ -93,6 +93,7 @@ function paintImage(canvas, rows, cols, codes) {
 async function refreshDevices() {
   const data = await api("/api/devices");
   $("#header-status").textContent = `libbladeRF ${data.libbladerf}`;
+  $("#header-status").title = data.libbladerf_path || "";
   const menu = $("#device-list"), cards = $("#cards");
   menu.replaceChildren();
   cards.replaceChildren();
@@ -280,7 +281,7 @@ function renderInfo(telemetry) {
     ["FX3 韌體", info.firmware], ["FPGA 版本", info.fpga], ["FPGA 載入來源", info.fpga_source],
     ["FPGA 容量", `${info.fpga_size_kle} KLE`],
     ["Flash", `${info.flash_mbit} Mbit${info.flash_size_guessed ? "（推測值）" : ""}`],
-    ["libbladeRF", info.libbladerf], ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}`],
+    ["libbladeRF", info.libbladerf], ["libbladeRF 檔案", info.libbladerf_path], ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}`],
   ]);
   const range = (r, scale, unit) => r ? `${(r[0] / scale).toLocaleString()} – ${(r[1] / scale).toLocaleString()} ${unit}` : null;
   fillTable("#info-range", [
@@ -559,7 +560,8 @@ function updateStats(stats) {
       headline = `${s.sweeps_per_s.toFixed(2)} sweeps/s`;
       rows.unshift(["平均耗時", `${ms(s.avg_wall_ms)} ms`],
         ["穩態掃描速率", s.run_sweeps_per_s == null ? "—" : `${s.run_sweeps_per_s.toFixed(1)} /s`],
-        ["掃描頻寬速率", `${s.ghz_per_s.toFixed(2)} GHz/s`], ["異常次數", s.bad_sweeps]);
+        ["掃描頻寬速率", `${s.ghz_per_s.toFixed(2)} GHz/s`], ["異常次數", s.bad_sweeps],
+        ["串流錯誤", s.stream_errors ?? "—"]);
     }
     tiles.push(tile(name(Number(step)), headline, rows));
   }

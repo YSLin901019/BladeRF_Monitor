@@ -171,6 +171,21 @@ class RfCacheTest(unittest.TestCase):
         self.run_sweep("quick")
         self.assertEqual(self.writes(), (1, 1))
 
+    def test_first_preload_puts_grid_first_then_iq_frequencies(self):
+        self.run_sweep("quick")
+        tuned = [c.args[1] for c in self.handle.set_frequency.call_args_list]
+        grid = list(device_module.GRID_HZ)
+        self.assertEqual(tuned, grid + list(device_module.IQ_PRELOAD_HZ))
+
+    def test_sweep_reports_stream_errors_of_this_step_only(self):
+        fields = device_module.STREAM_ERROR_FIELDS
+        before = mock.Mock(**{f: 5 for f in fields})
+        after = mock.Mock(**{**{f: 5 for f in fields}, "resyncs": 7})
+        self.handle.sweep_get_stream_stats.side_effect = [before, after]
+        self.run_sweep("quick")
+        self.assertEqual(self.dev.last_stream_errors,
+                         {f: (2 if f == "resyncs" else 0) for f in fields})
+
     def test_quick_plan_is_reused_between_steps(self):
         self.run_sweep("quick")
         self.capture(device_module.QUICK_SWEEP_BW)

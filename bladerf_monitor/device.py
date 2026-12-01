@@ -28,9 +28,31 @@ SYNC_TIMEOUT_MS = 3500
 RETUNE_SETTLE_MS = 10.0
 SWEEP_TIMEOUT_MS = 2000
 
-# 主系統的 quick tune 格點：75、125 … 5975 MHz，每個 LO 涵蓋 ±25 MHz。
 GRID_STEP_HZ = 50_000_000
-GRID_HZ = tuple(75_000_000 + i * GRID_STEP_HZ for i in range(119))
+# quick tune 預載的格點 (MHz)，每個 LO 涵蓋 ±25 MHz；與主系統
+# SaProcess.BLADERF_PRELOAD_FREQUENCIES_MHZ 前段相同。
+# sweep 依序讀取這些 quick tune 槽位，順序與連續性不可改動。
+GRID_MHZ: tuple[int, ...] = (
+    75, 125, 175, 225, 275, 325, 375, 425, 475, 525,
+    575, 625, 675, 725, 775, 825, 875, 925, 975, 1025,
+    1075, 1125, 1175, 1225, 1275, 1325, 1375, 1425, 1475, 1525,
+    1575, 1625, 1675, 1725, 1775, 1825, 1875, 1925, 1975, 2025,
+    2075, 2125, 2175, 2225, 2275, 2325, 2375, 2425, 2475, 2525,
+    2575, 2625, 2675, 2725, 2775, 2825, 2875, 2925, 2975, 3025,
+    3075, 3125, 3175, 3225, 3275, 3325, 3375, 3425, 3475, 3525,
+    3575, 3625, 3675, 3725, 3775, 3825, 3875, 3925, 3975, 4025,
+    4075, 4125, 4175, 4225, 4275, 4325, 4375, 4425, 4475, 4525,
+    4575, 4625, 4675, 4725, 4775, 4825, 4875, 4925, 4975, 5025,
+    5075, 5125, 5175, 5225, 5275, 5325, 5375, 5425, 5475, 5525,
+    5575, 5625, 5675, 5725, 5775, 5825, 5875, 5925, 5975,
+)
+GRID_HZ = tuple(mhz * 1_000_000 for mhz in GRID_MHZ)
+# IQ 專用的 quick tune 頻率 (MHz)，預載時接在格點後面（比照主系統）。
+# 不在格點上的 IQ 頻率要加在這裡；加進 GRID_MHZ 會打亂 sweep 的 LO 順序與範圍。
+IQ_PRELOAD_MHZ: tuple[float, ...] = (
+    5750, 5800, 5850,
+)
+IQ_PRELOAD_HZ = tuple(int(round(mhz * 1e6)) for mhz in IQ_PRELOAD_MHZ)
 QUICK_SWEEP_RATE = 61_440_000
 QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
@@ -81,6 +103,24 @@ def library_version() -> str:
     return _bladerf.version().describe
 
 
+def library_path() -> str | None:
+    """實際載入的 libbladeRF 檔案路徑（自編版與安裝版的版本字串可能相同）。"""
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            for line in maps:
+                path = line.split()[-1]
+                if "libbladeRF.so" in path:
+                    return path
+    except OSError:
+        pass
+    return None
+
+
+# sweep 串流統計中代表資料出錯的欄位（frames_foreign 是停止後殘留的舊 frame，不算錯誤）
+STREAM_ERROR_FIELDS = ("frames_corrupt", "resyncs", "steps_missing", "steps_duplicate",
+                       "fft_overflows", "sync_timeouts")
+
+
 def list_devices() -> list[dict]:
     """列舉目前接上的 bladeRF（不開啟裝置，被別的程式占用也列得出來）。"""
     if _bladerf is None:
@@ -128,6 +168,7 @@ class BladeDevice:
         self._plan_key = None
         self._rx_buffer = bytearray(0)
         self._drain_buffer = bytearray(0)
+        self.last_stream_errors: dict[str, int] | None = None
 
     # ── 基本 ────────────────────────────────────────────────
     def _forget_rf_state(self) -> None:
@@ -198,6 +239,7 @@ class BladeDevice:
             "flash_mbit": flash_bytes * 8 // (1 << 20),
             "flash_size_guessed": bool(flash_guess),
             "libbladerf": library_version(),
+            "libbladerf_path": library_path(),
             "rx_channels": handle.rx_channel_count,
             "tx_channels": handle.tx_channel_count,
         }
@@ -262,13 +304,16 @@ class BladeDevice:
 
     def ensure_quick_tunes(self, channel: int, extra_hz: list[int], timer) -> None:
         """確保格點（必須連續排在前面）與 extra_hz 都有 quick tune。"""
-        missing = [f for f in extra_hz if (channel, f) not in self._quick_tunes]
+        if channel not in self._grid_channels:
+            extra_hz = [*IQ_PRELOAD_HZ, *extra_hz]  # 第一次預載時一併載入 IQ 專用頻率
+        missing = [f for f in dict.fromkeys(extra_hz)
+                   if f not in GRID_HZ and (channel, f) not in self._quick_tunes]
         if channel in self._grid_channels and not missing:
             return
         needed = len(missing) + (0 if channel in self._grid_channels else len(GRID_HZ))
         if len(self._quick_tunes) + needed > PROFILE_SLOTS:
             self._clear_quick_tunes()
-            missing = list(extra_hz)
+            missing = [f for f in dict.fromkeys([*IQ_PRELOAD_HZ, *extra_hz]) if f not in GRID_HZ]
         self.release_rx()
         with timer("quick tune 預載"):
             # 預載本身會讓裝置上的一般 sweep plan 過期
@@ -355,6 +400,8 @@ class BladeDevice:
                     self._plan_general(ch, key, timer)
                 plan = self._plan
             result, buffer = self.handle.sweep_alloc_result(plan)
+            self.last_stream_errors = None
+            baseline = self._stream_stats()
             replanned = False
             done = 0
             while done < params["sweeps"] and not should_stop():
@@ -375,6 +422,7 @@ class BladeDevice:
                         self._plan_general(ch, self._plan_key, timer, stage)
                         plan = self._plan
                     result, buffer = self.handle.sweep_alloc_result(plan)
+                    baseline = self._stream_stats()  # 新 plan 的統計從零開始
                     continue
                 done += 1
                 values = np.frombuffer(buffer, dtype=np.float32)
@@ -390,6 +438,9 @@ class BladeDevice:
                     "completed_steps": int(result.completed_steps),
                     "ok": not flags and result.completed_steps == plan.step_count,
                 }
+            end = self._stream_stats()
+            if baseline is not None and end is not None:
+                self.last_stream_errors = {f: end[f] - baseline[f] for f in STREAM_ERROR_FIELDS}
             succeeded = True
         except _bladerf.UnsupportedError as exc:
             raise DeviceError("目前的 FPGA 影像不支援 sweep，需要載入 sweep revision") from exc
@@ -402,6 +453,14 @@ class BladeDevice:
                 self._forget_rf("frequency", "gain")
             else:
                 self._forget_rf_state()  # 中途失敗，硬體狀態不明
+
+    def _stream_stats(self) -> dict[str, int] | None:
+        """目前 sweep plan 的累計串流統計；舊版 binding 沒有此介面時回傳 None。"""
+        try:
+            stats = self.handle.sweep_get_stream_stats()
+            return {f: int(getattr(stats, f)) for f in STREAM_ERROR_FIELDS}
+        except (AttributeError, TypeError, _bladerf.BladeRFError):
+            return None
 
     def _plan_general(self, ch: int, key: tuple, timer, stage: str = "sweep 規劃") -> None:
         _, start_hz, stop_hz, dwell_us, usable_bw_mhz = key

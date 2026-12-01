@@ -12,6 +12,15 @@
 瀏覽器開 `http://localhost:8090/`，區網其他電腦用啟動時印出的網址。
 參數：`--port`、`--host 127.0.0.1`（只給本機用）、`-v`。
 
+用自編、未安裝的 libbladeRF（例如比較修改前後）：
+
+```bash
+./run.sh --lib ~/git_repo/BladeRF2_sweep_FPGA/bladeRF2_sweep_ext-0.16.0-S.2/bladeRF/host/build-host/output
+```
+
+`--lib` 必須是第一個參數。實際載入的檔案會印在啟動訊息，也列在「裝置資訊」分頁；
+自編版與安裝版的版本字串相同，要看檔案路徑才分得出來。
+
 > 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置。
 
 需求（本機皆已具備）：Python 3.13、numpy、libbladeRF 與 `bladerf` Python binding。
@@ -76,6 +85,9 @@ sudo systemctl start ismartwave.target
 
 速度卡片：IQ 的「MS/s」「MB/s」「有效接收比例」以步驟實際耗時計算（含換頻等所有開銷）；
 sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
+「串流錯誤」是 libbladeRF sweep 串流統計中 `frames_corrupt`、`resyncs`、`steps_missing`、
+`steps_duplicate`、`fft_overflows`、`sync_timeouts` 在每個步驟內的增量總和，正常應為 0；
+不為 0 時「訊息」區會列出是哪一項。IQ 擷取開頭連續 16 個以上樣本全為 0 時，也會在「訊息」區警告（雜訊很弱時零星的 0 是正常的）。
 
 量到的數字是本軟體單獨執行時的結果。主系統同時還在做辨識、傳輸等工作，
 不能直接當成主系統內的耗時。

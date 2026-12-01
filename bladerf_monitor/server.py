@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         monitor = self.monitor
         if path == "/api/devices":
             return {"devices": monitor.devices(), "libbladerf": device.library_version(),
-                    "version": __version__}
+                    "libbladerf_path": device.library_path(), "version": __version__}
         if path == "/api/presets":
             return {"presets": monitor.presets(), "default": DEFAULT_CHAIN}
         match = DEVICE_PATH.match(path)

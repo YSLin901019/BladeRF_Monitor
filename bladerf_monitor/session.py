@@ -81,6 +81,10 @@ class SpectrogramWorker:
         self._thread.join(timeout=2)
 
 
+# IQ 擷取開頭連續幾個全零樣本以上才警告
+ZERO_RUN_WARN = 16
+
+
 class Session:
     """擁有一個 ``BladeDevice``；硬體只由持有 ``_device_lock`` 的執行緒存取。"""
 
@@ -259,6 +263,13 @@ class Session:
                     int(round(step["bandwidth_mhz"] * 1e6)), step["gain_db"], count,
                     step["tune"] == "quick", timer)
                 samples += count
+                if not raw[:2 * ZERO_RUN_WARN].any():
+                    # 雜訊很弱時 I、Q 偶爾會同時為 0（5 GHz、增益 40 dB 實測約 0.2%，最長連續 2 個），
+                    # 開頭連續一長串的零才代表收到殘留的空資料（例如 sweep FLUSH 留在 FIFO 的值）
+                    nonzero = np.flatnonzero(raw.view(np.int32))
+                    lead = int(nonzero[0]) if len(nonzero) else count
+                    self.log("warning", f"步驟 {index + 1} IQ {freq_mhz:g} MHz 開頭有 "
+                                        f"{lead} 個全零樣本")
                 self.spectrograms.submit(f"{index}:{freq_mhz:g}", raw, {
                     "step": index, "freq_mhz": freq_mhz, "sample_rate": rate,
                     "duration_ms": count / rate * 1e3, "channel": step["channel"],
@@ -283,6 +294,12 @@ class Session:
                                     f"steps={result['completed_steps']}/{result['steps']}")
             self._store_sweep(index, step, result)
         amounts = {"sweeps": done, "span_hz": span, "bad": bad}
+        errors = getattr(self.device, "last_stream_errors", None)
+        if errors is not None:
+            amounts["stream_errors"] = sum(errors.values())
+            if amounts["stream_errors"]:
+                detail = "、".join(f"{k}={v}" for k, v in errors.items() if v)
+                self.log("warning", f"步驟 {index + 1} sweep 串流錯誤：{detail}")
         if done > 1:
             # run_sweeps_per_s 用穩態部分換算回全部次數
             amounts["sweep_run_s"] = run_s * done / (done - 1)

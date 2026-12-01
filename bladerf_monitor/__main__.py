@@ -35,7 +35,7 @@ def main() -> None:
 
     monitor = Monitor(args.presets)
     server = make_server(args.host, args.port, monitor)
-    print(f"libbladeRF {device.library_version()}")
+    print(f"libbladeRF {device.library_version()} ({device.library_path() or '未載入'})")
     print(f"BladeRF Monitor: http://localhost:{args.port}/")
     if args.host == "0.0.0.0" and _lan_address():
         print(f"區網其他電腦：   http://{_lan_address()}:{args.port}/  （沒有登入保護）")
