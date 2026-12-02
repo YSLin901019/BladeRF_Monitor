@@ -31,6 +31,9 @@ RETUNE_SETTLE_MS = 10.0
 # 0.5 ms 約 7 LSB、1 ms 約 3 LSB、2 ms 回到量測底限（雜訊 σ 約 9 LSB）。取 2 ms 再加 1 ms 餘裕。
 # 一般換頻、改取樣率／頻寬／增益與新建串流仍用 RETUNE_SETTLE_MS（未量測，比照主系統）。
 QUICK_RETUNE_SETTLE_MS = 3.0
+# 只改增益後的穩定時間。實測（2026-12-02）：set_gain 約 2.3 ms，新增益在呼叫返回時生效，
+# 直流暫態最壞（2455 MHz、40→55 dB）約 2 ms 內回到量測底限，一般 1.5 ms 內。同樣取 2 ms + 1 ms 餘裕。
+GAIN_SETTLE_MS = 3.0
 SWEEP_TIMEOUT_MS = 2000
 
 GRID_STEP_HZ = 50_000_000
@@ -179,6 +182,7 @@ class BladeDevice:
         self._plan_key = None
         self._rx_buffer = bytearray(0)
         self._drain_buffer = bytearray(0)
+        self._manual_gain: set[int] = set()  # 已設成手動增益的通道（每次都設要多 4 ms）
         self.last_stream_errors: dict[str, int] | None = None
 
     # ── 基本 ────────────────────────────────────────────────
@@ -233,13 +237,15 @@ class BladeDevice:
         elif name == "frequency":
             self.handle.set_frequency(ch, value)
         else:
-            self.handle.set_gain_mode(ch, _bladerf.GainMode.Manual)
+            if channel not in self._manual_gain:
+                self.handle.set_gain_mode(ch, _bladerf.GainMode.Manual)
+                self._manual_gain.add(channel)
             self.handle.set_gain(ch, value)
         # RX1/RX2 共用取樣率、頻寬與 LO，寫一邊另一邊的快取也失效
         if name != "gain":
             self._rf.pop((1 - channel, name), None)
         self._rf[(channel, name)] = value
-        self._need_drain()
+        self._need_drain(GAIN_SETTLE_MS if name == "gain" else RETUNE_SETTLE_MS)
 
     # ── 資訊 ────────────────────────────────────────────────
     def static_info(self) -> dict:

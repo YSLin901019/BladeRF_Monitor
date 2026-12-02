@@ -23,6 +23,9 @@ DEFAULT_CHAIN = {
 }
 
 
+GENERAL_LO_MIN_MHZ = 70  # bladeRF 2.0 RX LO 下限
+
+
 def _number(step: dict, key: str, low: float, high: float, default: float, label: str) -> float:
     value = step.get(key, default)
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -61,7 +64,7 @@ def _iq_step(step: dict) -> dict:
 
 def _sweep_step(step: dict) -> dict:
     mode = _choice(step, "mode", ("plan", "quick"), "plan", "sweep 方式")
-    low = 50 if mode == "quick" else 70
+    low = 50  # quick tune 格點與一般 plan 都能從 50 MHz 起（LO 最低 70 MHz，往下涵蓋半個可用頻寬）
     out = {
         "mode": mode,
         "channel": _choice(step, "channel", (0, 1), 0, "RX 通道"),
@@ -76,6 +79,12 @@ def _sweep_step(step: dict) -> dict:
         raise ValueError("起始頻率必須小於終止頻率")
     if mode == "quick":
         grid_los_for(out["start_mhz"] * 1e6, out["stop_mhz"] * 1e6)
+    else:
+        # 第一個 LO 約在「起點 + 可用頻寬/2」，必須 ≥ 70 MHz（實測 50 MHz 起點需 ≥ 41 MHz）
+        need = 2 * (GENERAL_LO_MIN_MHZ - out["start_mhz"]) + 1
+        if out["usable_bw_mhz"] < need:
+            raise ValueError(f"一般 sweep 從 {out['start_mhz']:g} MHz 起，每步可用頻寬至少需 {need:g} MHz"
+                             f"（或把起始頻率提高到 {GENERAL_LO_MIN_MHZ - (out['usable_bw_mhz'] - 1) / 2:g} MHz）")
     return out
 
 

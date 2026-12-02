@@ -34,6 +34,8 @@ input[type=checkbox] { margin: 0 4px 0 0; }
 .muted { color: var(--muted); }
 .spacer { flex: 1; }
 .hint { font-size: 11px; margin-top: 4px; }
+.hint.warning { color: var(--warn); margin: 6px 0; }
+.hint.warning::before { content: "▲ "; }
 
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding: 4px 12px; background: var(--surface); border-bottom: 1px solid var(--border);

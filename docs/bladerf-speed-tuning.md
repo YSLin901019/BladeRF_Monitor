@@ -193,7 +193,7 @@ except _bladerf.InvalError:
 估算每次平均：(首次約 165 + (N−1) × 92 + 結束約 33) / N ms（119 個 LO、dwell 50 µs）。
 N=5 約 120 ms，N=20 約 101 ms，N=50 約 97 ms。
 
-## 改法 3：quick tune 換頻後的穩定時間從 10 ms 縮到 3 ms（2026-12-01 實測）
+## 改法 3：quick tune 換頻與改增益後的穩定時間從 10 ms 縮到 3 ms（2026-12-01／02 實測）
 
 主系統 `packages/receiver/sa/bladeRF.py` 的 `calc_drain_num_samples()` 一律丟棄
 「16×8192 + 10 ms」，BladeRF_Monitor 原本也照做。10 ms 是一般換頻（要重新校正 VCO）的標準；
@@ -222,6 +222,32 @@ BladeRF_Monitor 使用者任務鏈（sweep + 9 個 IQ 步驟，quick tune）：
 
 主系統照做：在 `set_parameters()` 記下這次觸發 drain 的原因，只有 quick tune 命中、其他參數未變時
 把 `calc_drain_num_samples()` 的 settle 改用 3 ms。
+
+### 改增益（AGC）也適用（2026-12-02 實測）
+
+主系統有 AGC，IQ 增益會持續變動。BladeRF_Monitor 原本每次改增益要 7.3 ms 設定 + 10 ms 丟棄：
+
+| 項目 | 結果 |
+|---|---|
+| `set_gain_mode(Manual)` | 4.05 ms，BladeRF_Monitor 原本每次改增益都呼叫（主系統只在初始化時設一次，沒有這個問題） |
+| `set_gain` | 約 2.0–2.3 ms（內含讀 LO 頻率 0.36 ms 選增益表） |
+| 新增益生效 | 呼叫返回時（呼叫開始後 2.25–2.5 ms） |
+| 直流暫態 | 最壞 2455 MHz 40→55 dB：生效時約 71 LSB，呼叫開始後 4.5 ms 回到量測底限，即**返回後約 2 ms**；一般 1.5 ms 內 |
+
+改為：手動增益模式只設一次；只改增益時丟棄的穩定時間用 3 ms（`GAIN_SETTLE_MS`）。
+擷取開頭直流差 3 ms 與 10 ms 分布相同（中位數 0.16 / 0.15 LSB，p95 0.87 / 0.80）；
+5175 MHz 偶發的大值來自 5 GHz Wi-Fi，10 ms 時也一樣出現。
+
+使用者任務鏈、每個 IQ 步驟都換增益（40/30/45/35/40/55/30/45/35 dB）：
+
+| 每個改增益的 IQ 步驟 | 修改前 | 修改後 |
+|---|---|---|
+| 設定 RF 參數 | 7.33 ms | 約 2.3 ms |
+| 丟棄舊樣本 | 11.6 ms | 約 4.5 ms |
+| 步驟合計 | 約 36 ms | 約 24 ms |
+| 整個循環 | — | 799 ms（不換增益約 788 ms） |
+
+主系統照做：`set_parameters()` 只有增益或 quick tune 變更時，`calc_drain_num_samples()` 的 settle 用 3 ms。
 
 ## 不建議為了速度去動的
 

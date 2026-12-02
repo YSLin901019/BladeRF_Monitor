@@ -126,6 +126,22 @@ class HelperTest(unittest.TestCase):
         self.assertAlmostEqual(snap["steps"]["0"]["duty_pct"], 20.0)
 
 
+class SweepStartTest(unittest.TestCase):
+    def sweep(self, mode, start, usable=40):
+        return validate_chain({"steps": [{"type": "sweep", "mode": mode, "start_mhz": start,
+                                          "stop_mhz": 300, "usable_bw_mhz": usable}]})
+
+    def test_both_modes_can_start_at_50_mhz(self):
+        self.sweep("quick", 50)
+        self.sweep("plan", 50, usable=41)          # 實測 41 MHz 可以、40 MHz 不行
+        self.sweep("plan", 60, usable=21)
+
+    def test_general_plan_rejects_a_first_lo_below_70_mhz(self):
+        for start, usable in ((50, 40), (60, 20), (49, 50)):
+            with self.assertRaises(ValueError):
+                self.sweep("plan", start, usable)
+
+
 class RfCacheTest(unittest.TestCase):
     """sweep 之後哪些 RF 設定需要重寫（用假的 handle，不碰硬體）。"""
 
@@ -150,9 +166,9 @@ class RfCacheTest(unittest.TestCase):
         self.handle.sweep_plan_profiles.return_value = plan
         self.handle.sweep_alloc_result.return_value = (result, bytearray(32))
 
-    def run_sweep(self, mode):
+    def run_sweep(self, mode, gain=40):
         params = {"mode": mode, "channel": 0, "start_mhz": 2400, "stop_mhz": 2500,
-                  "gain_db": 40, "dwell_us": 100, "sweeps": 1, "usable_bw_mhz": 40}
+                  "gain_db": gain, "dwell_us": 100, "sweeps": 1, "usable_bw_mhz": 40}
         list(self.dev.sweep(params, lambda name: mock.MagicMock(), lambda: False))
 
     def writes(self):
@@ -227,14 +243,33 @@ class RfCacheTest(unittest.TestCase):
         capture(2_425_000_000)  # 第一次：預載、建立串流
         self.assertEqual(capture(2_475_000_000),
                          [drain_samples(rate, device_module.QUICK_RETUNE_SETTLE_MS)])
-        self.assertEqual(capture(2_425_000_000, gain=30), [drain_samples(rate)])
-        self.assertEqual(capture(2_425_000_000, gain=30), [])  # 沒有變更就不丟
+        self.assertEqual(capture(2_425_000_000, gain=30),
+                         [drain_samples(rate, device_module.GAIN_SETTLE_MS)])
+        self.assertEqual(capture(2_475_000_000, gain=40),  # 換頻 + 改增益：兩者都只要 3 ms
+                         [drain_samples(rate, device_module.QUICK_RETUNE_SETTLE_MS)])
+        self.assertEqual(self.handle.set_gain_mode.call_count, 1)  # 只在第一次設成手動模式
+        capture(2_425_000_000, gain=30)
+        self.handle.sync_rx.reset_mock()
+        self.dev.capture_iq(0, 2_425_000_000, rate, 40_000_000, 30, 8192, True,
+                            lambda name: mock.MagicMock())  # 改頻寬仍要 10 ms
+        self.assertEqual(self.handle.sync_rx.call_args_list[0].args[1], drain_samples(rate))
 
     def test_quick_plan_is_reused_between_steps(self):
         self.run_sweep("quick")
         self.capture(device_module.QUICK_SWEEP_BW)
         self.run_sweep("quick")
         self.assertEqual(self.handle.sweep_plan_profiles.call_count, 1)
+
+    def test_sweeps_differing_only_in_gain_share_one_plan(self):
+        for mode in ("quick", "plan"):
+            with self.subTest(mode=mode):
+                self.handle.reset_mock()
+                self.dev._plan = self.dev._plan_key = None
+                for gain in (40, 20, 40):
+                    self.run_sweep(mode, gain)
+                planner = self.handle.sweep_plan_profiles if mode == "quick" else self.handle.sweep_plan
+                self.assertEqual(planner.call_count, 1)
+                self.assertEqual([c.args[1] for c in self.handle.set_gain.call_args_list], [40, 20, 40])
 
     def test_stale_quick_plan_is_replanned_once(self):
         self.run_sweep("quick")

@@ -186,6 +186,34 @@ function stepLabel(index) {
 function chainChanged(rerender) {
   writeStorage("chain." + state.serial, { chain: state.chain });
   if (rerender) renderChain();
+  else renderChainWarning();
+}
+
+// 一般 sweep_plan 會占用 fastlock profile 並清掉 quick tune；quick tune 預載又讓 plan 過期。
+// 兩者混用（或有多組不同的一般 sweep），每個循環都要重做好幾秒的規劃／預載。
+function chainWarning(steps) {
+  const on = steps.filter((s) => s.enabled);
+  const general = on.filter((s) => s.type === "sweep" && s.mode !== "quick");
+  const quick = on.filter((s) => (s.type === "sweep" && s.mode === "quick") || (s.type === "iq" && s.tune === "quick"));
+  const names = (list) => list.map((s) => steps.indexOf(s) + 1).join("、");
+  if (general.length && quick.length) {
+    return `步驟 ${names(general)} 是一般 sweep_plan，與 quick tune 步驟 ${names(quick)} ` +
+      "共用 fastlock profile：每個循環都要重新規劃 sweep（約 2.5 s）並重新預載 quick tune（約 2.4 s）。" +
+      "把 sweep 方式都改成 quick tune 即可避免；quick sweep 只差增益時會沿用同一個 plan。";
+  }
+  const keys = new Set(general.map((s) => [s.channel, s.start_mhz, s.stop_mhz, s.dwell_us, s.usable_bw_mhz].join()));
+  if (keys.size > 1) {
+    return `一般 sweep_plan 步驟 ${names(general)} 的通道、頻率範圍、dwell 或可用頻寬不同，` +
+      "每次輪到都要重新規劃（約 2.5 s）。只差增益的步驟會沿用同一個 plan。";
+  }
+  return "";
+}
+
+function renderChainWarning() {
+  const text = state.chain ? chainWarning(state.chain.steps) : "";
+  const box = $("#chain-warning");
+  box.textContent = text;
+  box.hidden = !text;
 }
 
 function renderChain() {
@@ -236,6 +264,7 @@ function renderChain() {
       fields);
   }));
   $$("[data-add], #chain-loops, #chain-continue").forEach((n) => { n.disabled = state.running; });
+  renderChainWarning();
 }
 
 function useChain(chain) {
