@@ -125,6 +125,32 @@ class HelperTest(unittest.TestCase):
         self.assertAlmostEqual(snap["steps"]["0"]["effective_msps"], 2.0)
         self.assertAlmostEqual(snap["steps"]["0"]["duty_pct"], 20.0)
 
+    def test_run_log_and_kind_totals(self):
+        stats = Stats()
+        stats.add_step_run(0, 0.5, kind="iq", cycle=1, samples=1e6, bytes=4e6, air_s=0.1)
+        stats.add_step_run(1, 0.25, kind="sweep", cycle=1, sweeps=5, span_hz=5e8)
+        stats.add_step_run(2, 0.25, kind="sweep", cycle=1, sweeps=5, span_hz=5e8)
+        stats.add_cycle(1, 1.0)
+        runs = stats.runs_since(0)
+        self.assertEqual([r["kind"] for r in runs], ["iq", "sweep", "sweep", "cycle"])
+        self.assertAlmostEqual(runs[0]["effective_msps"], 2.0)
+        self.assertAlmostEqual(runs[1]["sweeps_per_s"], 20.0)
+        self.assertAlmostEqual(runs[3]["wall_ms"], 1000.0)
+        self.assertEqual(stats.runs_since(runs[2]["seq"]), runs[3:])
+        snap = stats.snapshot()
+        self.assertAlmostEqual(snap["kinds"]["sweep"]["sweeps_per_s"], 20.0)
+        self.assertEqual(snap["kinds"]["sweep"]["runs"], 2)
+        stats.reset()  # 重置只清合計，逐次紀錄保留給趨勢圖
+        self.assertEqual(stats.snapshot()["kinds"], {})
+        self.assertEqual(len(stats.runs_since(0)), 4)
+        # 重置後是新的一次任務（run 不同），被停止打斷的那次標記 partial
+        stats.add_step_run(0, 0.9, kind="iq", cycle=1, partial=True, samples=1e5, bytes=4e5, air_s=0.01)
+        last = stats.runs_since(0)[-1]
+        self.assertTrue(last["partial"])
+        self.assertEqual(last["run"], runs[0]["run"] + 1)
+        self.assertNotIn("partial", runs[0])
+        self.assertEqual(stats.snapshot()["kinds"]["iq"]["runs"], 1)   # 合計照樣累加
+
 
 class SweepStartTest(unittest.TestCase):
     def sweep(self, mode, start, usable=40):
@@ -321,7 +347,29 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(live["sweep"]["points"], 800)
         self.assertIsNone(session.live(0, live["sweep"]["seq"], None, None, None, 800)["sweep"])
         self.assertTrue(live["stats"]["timeline"])
+        self.assertNotIn("runs", live)
         json.dumps(live, allow_nan=False)
+
+    def test_source_label_and_summary(self):
+        session = Session("abc", FakeDevice)
+        self.addCleanup(session.close)
+        summaries = []
+        session.on_finish = summaries.append
+        with self.assertRaises(ValueError):
+            session.start(validate_chain(DEFAULT_CHAIN), source="nope")
+        session.start(validate_chain({**DEFAULT_CHAIN, "loops": 3}), source="sweep", label="測試")
+        wait_until(lambda: not session.running)
+        status = session.status()
+        self.assertEqual((status["source"], status["label"], status["cycles_done"]), ("sweep", "測試", 3))
+        self.assertLessEqual(status["started_at"], status["ended_at"])
+        wait_until(lambda: summaries)
+        summary = summaries[0]
+        self.assertEqual(summary["cycles"], 3)
+        self.assertEqual(summary["steps"]["0"]["runs"], 3)
+        self.assertIn("iq", summary["kinds"])
+        runs = session.live(0, 0, None, None, None, 800, runs_since=0)["runs"]
+        self.assertEqual(sum(r["kind"] == "cycle" for r in runs), 3)
+        json.dumps(summary, allow_nan=False)
 
     def test_error_stops_chain_and_stop_works(self):
         session = Session("abc", FakeDevice)
@@ -373,6 +421,25 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/devices/abc/disconnect", {})[0], 200)
         self.assertEqual(self.call("/api/presets", {"name": "a", "chain": DEFAULT_CHAIN})[0], 200)
         self.assertIn("a", json.loads(self.call("/api/presets")[1])["presets"])
+
+    def test_system_and_history(self):
+        status, body = self.call("/api/system")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertIn("python", data["software"])
+        self.assertIn("cpu", data["load"])
+        self.call("/api/devices/abc/connect", {})
+        chain = {**DEFAULT_CHAIN, "loops": 1}
+        self.assertEqual(self.call("/api/devices/abc/start",
+                                   {"chain": chain, "source": "iq", "label": "x"})[0], 200)
+        wait_until(lambda: json.loads(self.call("/api/history")[1])["runs"])
+        runs = json.loads(self.call("/api/history")[1])["runs"]
+        self.assertEqual((runs[0]["source"], runs[0]["cycles"]), ("iq", 1))
+        live = json.loads(self.call("/api/devices/abc/live?runs_since=0")[1])
+        self.assertTrue(live["runs"])
+        self.assertEqual(self.call("/api/devices/abc/start", {"chain": chain, "source": "x"})[0], 400)
+        status, body = self.call("/api/history/delete", {"ids": [runs[0]["id"]]})
+        self.assertEqual((status, json.loads(body)["runs"]), (200, []))
 
 
 if __name__ == "__main__":

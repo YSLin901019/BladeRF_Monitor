@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 RECENT_WINDOW = 200   # p95 取最近這麼多筆
 TIMELINE_LIMIT = 400  # 單一循環最多保留的時間軸事件
+RUN_LOG_LIMIT = 2000  # 逐次執行紀錄（速度趨勢圖與執行明細）
 
 
 class _Stage:
@@ -52,12 +53,18 @@ class Stats:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # 逐次紀錄是時間序列，「重置統計」不清除；seq 一直遞增，瀏覽器據此只取新的
+        self._runs: deque[dict] = deque(maxlen=RUN_LOG_LIMIT)
+        self._run_seq = 0
+        self._run_id = 0      # 每次 reset（啟動任務、重置統計）加一，圖表據此斷開不同次任務
         self.reset()
 
     def reset(self) -> None:
         with self._lock:
+            self._run_id += 1
             self._stages: dict[tuple[int, str], _Stage] = {}
             self._steps: dict[int, dict] = {}
+            self._kinds: dict[str, dict] = {}
             self._timeline: list[dict] = []
             self._last_timeline: list[dict] = []
             self._cycle_started = time.perf_counter()
@@ -82,20 +89,50 @@ class Stats:
         self.record(step, stage, time.perf_counter() - started,
                     started if timeline else None)
 
-    def add_step_run(self, step: int, wall_s: float, **amounts: float) -> None:
-        """累加一次步驟執行。
+    def add_step_run(self, step: int, wall_s: float, kind: str | None = None, cycle: int = 0,
+                     partial: bool = False, **amounts: float) -> None:
+        """累加一次步驟執行，並記一筆逐次紀錄。
 
-        amounts 可含 ``samples``、``air_s``（樣本涵蓋的時間）、``bytes``、
-        ``sweeps``、``sweep_run_s``、``span_hz``（已掃過的頻寬總和）、``bad``、
-        ``stream_errors``（sweep 串流統計的錯誤計數）。
+        kind 是步驟類型（iq / sweep / wait），同類型另外合計。amounts 可含 ``samples``、
+        ``air_s``（樣本涵蓋的時間）、``bytes``、``sweeps``、``sweep_run_s``、
+        ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）。
+        partial 表示這次被停止打斷（只做了一部分）：照樣累加，逐次紀錄標記 partial，
+        趨勢圖不畫這點，免得最後一次的速度看起來掉下去。
         """
         with self._lock:
-            total = self._steps.setdefault(step, {"runs": 0, "wall_s": 0.0})
-            total["runs"] += 1
-            total["wall_s"] += wall_s
-            total["last_wall_s"] = wall_s
-            for key, value in amounts.items():
-                total[key] = total.get(key, 0.0) + value
+            totals = [self._steps.setdefault(step, {"runs": 0, "wall_s": 0.0})]
+            if kind:
+                totals.append(self._kinds.setdefault(kind, {"runs": 0, "wall_s": 0.0}))
+            for total in totals:
+                total["runs"] += 1
+                total["wall_s"] += wall_s
+                total["last_wall_s"] = wall_s
+                for key, value in amounts.items():
+                    total[key] = total.get(key, 0.0) + value
+            single = _speeds({"runs": 1, "wall_s": wall_s, "last_wall_s": wall_s, **amounts})
+            single.pop("runs")
+            single.pop("avg_wall_ms")
+            single["wall_ms"] = single.pop("last_wall_ms")
+            for key in ("samples", "sweeps"):
+                if key in amounts:
+                    single[key] = int(amounts[key])
+            if partial:
+                single["partial"] = True
+            self._log_run(step=step, kind=kind or "", cycle=cycle, **single)
+
+    def add_cycle(self, cycle: int, wall_s: float) -> None:
+        """記錄一個完整循環（統計列「整個循環」加上逐次紀錄）。"""
+        self.record(-1, "整個循環", wall_s)
+        with self._lock:
+            self._log_run(step=-1, kind="cycle", cycle=cycle, wall_ms=wall_s * 1e3)
+
+    def _log_run(self, **fields) -> None:
+        self._run_seq += 1
+        self._runs.append({"seq": self._run_seq, "run": self._run_id, "t": time.time(), **fields})
+
+    def runs_since(self, seq: int) -> list[dict]:
+        with self._lock:
+            return [r for r in self._runs if r["seq"] > seq]
 
     def start_cycle(self) -> None:
         with self._lock:
@@ -116,6 +153,7 @@ class Stats:
             return {
                 "stages": stages,
                 "steps": {str(k): _speeds(v) for k, v in self._steps.items()},
+                "kinds": {k: _speeds(v) for k, v in self._kinds.items()},
                 "timeline": list(self._last_timeline),
             }
 
@@ -131,10 +169,13 @@ def _speeds(total: dict) -> dict:
     if wall <= 0:
         return out
     if total.get("samples"):
+        out["samples"] = int(total["samples"])
+        out["mb"] = total.get("bytes", 0.0) / 1e6
         out["effective_msps"] = total["samples"] / wall / 1e6
         out["usb_mb_s"] = total.get("bytes", 0.0) / wall / 1e6
         out["duty_pct"] = total.get("air_s", 0.0) / wall * 100.0
     if total.get("sweeps"):
+        out["sweeps"] = int(total["sweeps"])
         out["sweeps_per_s"] = total["sweeps"] / wall
         if total.get("sweep_run_s"):
             out["run_sweeps_per_s"] = total["sweeps"] / total["sweep_run_s"]

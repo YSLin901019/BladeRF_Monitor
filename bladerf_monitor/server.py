@@ -6,12 +6,14 @@ import json
 import logging
 import re
 import threading
+import time
+import uuid
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, device
+from . import __version__, device, system
 from .chain import DEFAULT_CHAIN, validate_chain
 from .session import Session
 
@@ -24,6 +26,7 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 256 * 1024
+HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
 
 
@@ -34,12 +37,17 @@ class NotFound(Exception):
 class Monitor:
     """所有裝置的工作階段與已儲存的任務鏈。"""
 
-    def __init__(self, presets_path: Path, session_factory=Session, list_devices=device.list_devices):
+    def __init__(self, presets_path: Path, session_factory=Session, list_devices=device.list_devices,
+                 history_path: Path | None = None):
         self._presets_path = presets_path
+        self._history_path = history_path or presets_path.with_name("history.json")
         self._session_factory = session_factory
         self._list_devices = list_devices
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()  # 開關裝置與列舉不可同時進行
+        self._history_lock = threading.Lock()
+        self._sampler = system.SysSampler()
+        self._host = system.host_info()
 
     def devices(self) -> list[dict]:
         with self._lock:
@@ -61,7 +69,9 @@ class Monitor:
     def connect(self, serial: str) -> Session:
         with self._lock:
             if serial not in self._sessions:
-                self._sessions[serial] = self._session_factory(serial)
+                session = self._session_factory(serial)
+                session.on_finish = self.add_history
+                self._sessions[serial] = session
             return self._sessions[serial]
 
     def disconnect(self, serial: str) -> None:
@@ -76,6 +86,45 @@ class Monitor:
                 self.disconnect(serial)
             except Exception:
                 logger.exception("failed to close %s", serial)
+
+    def system(self) -> dict:
+        return {
+            "host": self._host,
+            "load": self._sampler.sample(),
+            "software": {**system.software_versions(), "monitor": __version__,
+                         "libbladerf": device.library_version(),
+                         "libbladerf_path": device.library_path()},
+            "time": time.time(),
+        }
+
+    # 執行歷史
+    def history(self) -> list[dict]:
+        try:
+            data = json.loads(self._history_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return []
+        return data if isinstance(data, list) else []
+
+    def _write_history(self, runs: list[dict]) -> None:
+        self._history_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self._history_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(runs, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        temp.replace(self._history_path)
+
+    def add_history(self, summary: dict) -> None:
+        with self._history_lock:
+            runs = self.history()
+            runs.append({"id": uuid.uuid4().hex[:12], **summary})
+            self._write_history(runs[-HISTORY_LIMIT:])
+
+    def delete_history(self, ids: list | None) -> list[dict]:
+        """ids 為 None 代表全部刪除。"""
+        if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+            raise ValueError("ids 格式錯誤")
+        with self._history_lock:
+            runs = [] if ids is None else [r for r in self.history() if r.get("id") not in ids]
+            self._write_history(runs)
+        return runs
 
     # 任務鏈範本
     def presets(self) -> dict:
@@ -157,6 +206,10 @@ class Handler(BaseHTTPRequestHandler):
                     "libbladerf_path": device.library_path(), "version": __version__}
         if path == "/api/presets":
             return {"presets": monitor.presets(), "default": DEFAULT_CHAIN}
+        if path == "/api/system":
+            return monitor.system()
+        if path == "/api/history":
+            return {"runs": monitor.history()}
         match = DEVICE_PATH.match(path)
         if match and match.group(2) == "live":
             session = monitor.session(match.group(1))
@@ -165,7 +218,8 @@ class Handler(BaseHTTPRequestHandler):
             return session.live(
                 _first(query, "iq_since", int, 0), _first(query, "sweep_since", int, 0),
                 _first(query, "step", int), _first(query, "lo", float), _first(query, "hi", float),
-                min(max(_first(query, "points", int, 1200), 100), 4000))
+                min(max(_first(query, "points", int, 1200), 100), 4000),
+                _first(query, "runs_since", int))
         if match and match.group(2) == "info":
             return monitor.session(match.group(1)).info
         raise NotFound("沒有這個 API")
@@ -189,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
         monitor = self.monitor
         if path == "/api/presets":
             return {"presets": monitor.save_preset(body.get("name"), body.get("chain"))}
+        if path == "/api/history/delete":
+            return {"runs": monitor.delete_history(None if body.get("all") else body.get("ids"))}
         match = DEVICE_PATH.match(path)
         if not match:
             raise NotFound("沒有這個 API")
@@ -200,7 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         session = monitor.session(serial)
         if action == "start":
-            session.start(validate_chain(body.get("chain")))
+            session.start(validate_chain(body.get("chain")), body.get("source", "chain"),
+                          body.get("label", ""))
         elif action == "stop":
             session.stop()
         elif action == "reset_stats":

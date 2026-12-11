@@ -17,6 +17,7 @@ logger = logging.getLogger("bladerf_monitor.session")
 
 SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
+SOURCES = ("chain", "sweep", "iq")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取
 
 
 class SpectrogramWorker:
@@ -103,6 +104,12 @@ class Session:
         self._progress = {"cycle": 0, "step": -1, "loops": 0}
         self._error: str | None = None
         self.chain: dict | None = None
+        self.source = "chain"
+        self.label = ""
+        self._started_at: float | None = None
+        self._ended_at: float | None = None
+        self._cycles_done = 0
+        self.on_finish = None  # 任務鏈結束時以執行摘要呼叫（由 Monitor 設定，用來存歷史紀錄）
         self._telemetry_at = 0.0
         try:
             self.info = self.device.static_info()
@@ -132,6 +139,11 @@ class Session:
                 "error": self._error,
                 "telemetry": self.telemetry,
                 "chain": self.chain,
+                "source": self.source,
+                "label": self.label,
+                "started_at": self._started_at,
+                "ended_at": self._ended_at,
+                "cycles_done": self._cycles_done,
             }
 
     def refresh_telemetry(self) -> None:
@@ -149,12 +161,22 @@ class Session:
             self._device_lock.release()
 
     # ── 控制 ──────────────────────────────────────────────
-    def start(self, chain: dict) -> None:
-        """啟動任務鏈（chain 需已通過 ``validate_chain``）。"""
+    def start(self, chain: dict, source: str = "chain", label: str = "") -> None:
+        """啟動任務鏈（chain 需已通過 ``validate_chain``）。
+
+        source 是啟動的頁面（見 ``SOURCES``），label 是顯示用的簡短說明。
+        """
+        if source not in SOURCES:
+            raise ValueError("來源錯誤")
         with self._lock:
             if self.running:
                 raise ValueError("任務鏈執行中，請先停止")
             self.chain = chain
+            self.source = source
+            self.label = str(label or "")[:120]
+            self._started_at = time.time()
+            self._ended_at = None
+            self._cycles_done = 0
             self._error = None
             self._progress = {"cycle": 0, "step": -1, "loops": chain["loops"]}
             self._sweeps.clear()
@@ -210,7 +232,7 @@ class Session:
                         self._progress.update(cycle=cycle, step=index)
                     try:
                         with self._device_lock:
-                            self._run_step(index, step)
+                            self._run_step(index, step, cycle)
                             self.telemetry = self.device.telemetry()
                         errors = 0
                     except Exception as exc:
@@ -223,8 +245,10 @@ class Session:
                             return
                         self._stop.wait(0.5)
                 if not self._stop.is_set():
-                    self.stats.record(-1, "整個循環", time.perf_counter() - started)
+                    self.stats.add_cycle(cycle, time.perf_counter() - started)
                     self.stats.end_cycle()
+                    with self._lock:
+                        self._cycles_done = cycle
         finally:
             try:
                 with self._device_lock:
@@ -233,7 +257,40 @@ class Session:
                 self.log("error", f"停用 RX 失敗：{exc}")
             with self._lock:
                 self._progress["step"] = -1
-            self.log("info", f"任務鏈結束（完成 {cycle} 個循環）")
+                self._ended_at = time.time()
+                done = self._cycles_done
+            self.log("info", f"任務鏈結束（完成 {done} 個循環）")
+            self._finish()
+
+    def _finish(self) -> None:
+        """把這次執行的設定與統計交給 ``on_finish``（沒有任何步驟執行過就不記）。"""
+        if self.on_finish is None:
+            return
+        snapshot = self.stats.snapshot()
+        if not snapshot["steps"]:
+            return
+        status = self.status()
+        info = self.info or {}
+        summary = {
+            "serial": self.serial,
+            "source": status["source"],
+            "label": status["label"],
+            "started_at": status["started_at"],
+            "ended_at": status["ended_at"],
+            "cycles": status["cycles_done"],
+            "error": status["error"],
+            "chain": status["chain"],
+            "device": {k: info.get(k) for k in ("firmware", "fpga", "libbladerf", "libbladerf_path",
+                                                 "usb_speed")},
+            "stages": snapshot["stages"],
+            "steps": snapshot["steps"],
+            "kinds": snapshot["kinds"],
+            "timeline": snapshot["timeline"],
+        }
+        try:
+            self.on_finish(summary)
+        except Exception:
+            logger.exception("saving run summary failed")
 
     def _prepare(self, chain: dict) -> bool:
         """一次性的準備放在第一個循環之前，耗時另列在「整體」，不算進任何循環。"""
@@ -254,7 +311,7 @@ class Session:
             return False
         return True
 
-    def _run_step(self, index: int, step: dict) -> None:
+    def _run_step(self, index: int, step: dict, cycle: int = 0) -> None:
         def timer(stage: str):
             return self.stats.timed(index, stage)
 
@@ -269,7 +326,8 @@ class Session:
             amounts = {}
         wall = time.perf_counter() - started
         self.stats.record(index, "步驟合計", wall)
-        self.stats.add_step_run(index, wall, **amounts)
+        self.stats.add_step_run(index, wall, kind=step["type"], cycle=cycle,
+                                partial=self._stop.is_set(), **amounts)
 
     def _run_iq(self, index: int, step: dict, timer) -> dict:
         rate = int(round(step["sample_rate_msps"] * 1e6))
@@ -345,10 +403,13 @@ class Session:
 
     # ── 顯示資料 ───────────────────────────────────────────
     def live(self, iq_since: int, sweep_since: int, sweep_step: int | None,
-             view_lo: float | None, view_hi: float | None, points: int) -> dict:
-        """瀏覽器輪詢用：狀態、統計、log，以及比 since 新的影像與頻譜。"""
+             view_lo: float | None, view_hi: float | None, points: int,
+             runs_since: int | None = None) -> dict:
+        """瀏覽器輪詢用：狀態、統計、log，以及比 since 新的影像、頻譜與逐次紀錄。"""
         frames, keys = self.spectrograms.frames_since(iq_since)
         out = {**self.status(), "stats": self.stats.snapshot(), "iq": frames, "iq_keys": keys}
+        if runs_since is not None:
+            out["runs"] = self.stats.runs_since(runs_since)
         with self._lock:
             out["log"] = list(self._log)[-50:]
             out["sweep_steps"] = sorted(self._sweeps)

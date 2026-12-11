@@ -5,20 +5,29 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 const el = (tag, attrs = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), attrs);
-  node.append(...children);
+  node.append(...children.filter((c) => c != null));
   return node;
 };
 
 const settings = Object.assign(
-  { interval: 200, colormap: "rainbow", dbmin: -110, dbmax: -30, ymin: -120, ymax: -10 },
+  { interval: 200, window: 300, colormap: "rainbow", dbmin: -110, dbmax: -30, ymin: -120, ymax: -10 },
   readStorage("settings"));
 if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
+const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取" };
+const PALETTE = ["#3fb6ff", "#ff8a3d", "#3ccf8e", "#7c5cff", "#ffb347", "#ff5d6c", "#e879f9", "#a3e635"];
+
 const state = {
-  serial: null, info: null, chain: null, defaultChain: null,
+  page: "dash", serial: null, info: null, devices: [], lib: null,
+  status: null, live: null, chain: null, defaultChain: null, presets: {},
   iqSince: 0, sweepSince: 0, sweepStep: null, view: null,
   sweep: null, waterfall: [], waterfallKey: "", iqCards: new Map(),
-  running: false, activeStep: -1, drag: null, hover: null,
+  running: false, activeStep: -1, source: null, drag: null, hover: null,
+  runs: [], runSeq: 0, system: null, sys: [], history: [], histSelected: new Set(), histView: null,
+  sweepForm: Object.assign({ quick: true, start_mhz: 2400, stop_mhz: 2500, gain_db: 40, dwell_us: 100,
+    usable_bw_mhz: 40, channel: 0, count: 0 }, readStorage("sweepForm")),
+  iqForm: Object.assign({ quick: false, freqs_mhz: [2440], sample_rate_msps: 61.44, bandwidth_mhz: 56,
+    gain_db: 40, duration_ms: 15, repeats: 1, channel: 0, loops: 0 }, readStorage("iqForm")),
 };
 
 function readStorage(key) {
@@ -36,23 +45,34 @@ async function api(path, body) {
   if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { status: response.status });
   return data;
 }
+const device = (action, body = {}) => api(`/api/devices/${state.serial}/${action}`, body);
 
-function showError(message) {
-  const banner = $("#banner");
-  banner.textContent = message;
-  banner.hidden = !message;
-  clearTimeout(showError.timer);
-  if (message) showError.timer = setTimeout(() => { banner.hidden = true; }, 8000);
+function toast(message, kind = "err") {
+  if (!message) return;
+  const node = el("div", { className: kind }, message);
+  $("#toast").append(node);
+  setTimeout(() => node.remove(), kind === "err" ? 8000 : 3500);
 }
 const guard = (fn) => async (...args) => {
-  try { await fn(...args); } catch (error) { showError(error.message); }
+  try { await fn(...args); } catch (error) { toast(error.message); }
 };
+
+// ── 數字格式 ────────────────────────────────────────────
+const ms = (v) => v == null ? "—" : v >= 1000 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+const fx = (v, d = 2) => v == null || !isFinite(v) ? "—" : Number(v).toFixed(d);
+const clock = (t) => new Date(t * 1000).toLocaleTimeString("zh-TW", { hour12: false });
+const stamp = (t) => {
+  const d = new Date(t * 1000);
+  return `${d.getMonth() + 1}/${d.getDate()} ${clock(t)}`;
+};
+const duration = (s) => s == null ? "—" : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m`
+  : s >= 60 ? `${Math.floor(s / 60)} m ${Math.floor(s % 60)} s` : `${s.toFixed(1)} s`;
 
 // ── 色階 ────────────────────────────────────────────────
 const COLORMAPS = {
   // 弱 → 強：藍、綠、黃、橙、紅
   rainbow: ["#0b1f80", "#1f63e6", "#17b04b", "#f2dc1a", "#f5891a", "#e01e1e"],
-  blue: ["#0d0d0d", "#0d366b", "#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4", "#cde2fb", "#ffffff"],
+  blue: ["#070a0f", "#0d366b", "#184f95", "#256abf", "#3987e5", "#6da7ec", "#9ec5f4", "#cde2fb", "#ffffff"],
   inferno: ["#000004", "#1f0c48", "#550f6d", "#88226a", "#ba3655", "#e35933", "#f98c0a", "#f9c932", "#fcffa4"],
   gray: ["#000000", "#ffffff"],
 };
@@ -89,102 +109,451 @@ function paintImage(canvas, rows, cols, codes) {
   ctx.putImageData(image, 0, 0);
 }
 
-// ── 裝置清單與首頁 ──────────────────────────────────────
+// ── 共用的表格、清單、數字方塊 ──────────────────────────
+function fillKv(selector, rows) {
+  $(selector).replaceChildren(...rows.flatMap(([k, v, cls]) => [
+    el("dt", {}, k), el("dd", { className: cls || "" }, v == null || v === "" ? "—" : String(v))]));
+}
+
+/** headers：字串或 [字串, "num"]；cells：字串、節點或 {v, cls, title}。 */
+function fillTable(table, headers, rows, empty = "尚無資料") {
+  const head = el("tr", {}, ...headers.map((h) => {
+    const [text, cls] = Array.isArray(h) ? h : [h, ""];
+    return el("th", { className: cls }, text);
+  }));
+  const body = rows.length ? rows.map((cells) => {
+    const tr = el("tr");
+    if (cells.rowClass) tr.className = cells.rowClass;
+    if (cells.onclick) tr.onclick = cells.onclick;
+    cells.forEach((cell, i) => {
+      const cls = Array.isArray(headers[i]) ? headers[i][1] : "";
+      if (cell instanceof Node) { tr.append(el("td", { className: cls }, cell)); return; }
+      const obj = cell != null && typeof cell === "object" ? cell : { v: cell };
+      tr.append(el("td", { className: [cls, obj.cls].filter(Boolean).join(" "), title: obj.title || "" },
+        obj.v == null ? "—" : String(obj.v)));
+    });
+    return tr;
+  }) : [el("tr", {}, el("td", { colSpan: headers.length, className: "empty" }, empty))];
+  table.replaceChildren(el("thead", {}, head), el("tbody", {}, ...body));
+}
+
+/** items：[標籤, 值, 單位, 選項]；值為 null 的略過。 */
+function fillTiles(container, items, empty = "尚無資料") {
+  const nodes = items.filter((t) => t && t[1] != null).map(([label, value, unit, opt = {}]) =>
+    el("div", { className: `tile${opt.big ? " big" : ""}${opt.bad ? " bad" : ""}`, title: opt.title || "" },
+      el("div", { className: "l" }, label),
+      el("div", { className: "v" }, String(value), unit ? el("small", {}, unit) : null),
+      opt.sub ? el("div", { className: "s" }, opt.sub) : null));
+  container.replaceChildren(...(nodes.length ? nodes : [el("div", { className: "empty" }, empty)]));
+}
+
+function tooltip(event, text) {
+  const tip = $("#tooltip");
+  tip.hidden = !event;
+  if (!event) return;
+  tip.textContent = text;
+  tip.style.left = Math.min(event.clientX + 12, innerWidth - 220) + "px";
+  tip.style.top = event.clientY + 12 + "px";
+}
+
+// ── 主機與系統負載 ──────────────────────────────────────
+async function refreshSystem() {
+  try {
+    const data = await api("/api/system");
+    state.system = data;
+    state.sys.push(data.load);
+    const keep = data.load.t - 1800;
+    while (state.sys.length && state.sys[0].t < keep) state.sys.shift();
+    setConn(true);
+  } catch {
+    setConn(false);
+    return;
+  }
+  const l = state.system.load;
+  $("#sys-cpu").textContent = l.cpu == null ? "-" : `${l.cpu.toFixed(0)}%`;
+  $("#sys-temp").textContent = l.temp == null ? "-" : `${l.temp.toFixed(1)}°C`;
+  $("#sys-mem").textContent = l.mem == null ? "-" : `${l.mem.toFixed(0)}%`;
+  $("#sys-load").textContent = l.load == null ? "-" : l.load.toFixed(2);
+  if (state.page === "dash") { renderHost(); renderVersions(); drawSysChart(); }
+}
+
+function setConn(ok) {
+  const pill = $("#conn-pill");
+  pill.className = "pill " + (ok ? "ok" : "err");
+  pill.querySelector(".t").textContent = ok ? "連線" : "連線中斷";
+}
+
+function renderHost() {
+  const h = state.system?.host;
+  if (!h) return;
+  fillKv("#host-info", [
+    ["機型", h.model], ["OS", h.os], ["Kernel", h.kernel], ["架構", h.machine], ["CPU 核心", h.cpus],
+    ["Python", h.python], ["主機名稱", h.hostname], ["查詢時間", stamp(state.system.time)],
+  ]);
+}
+
+function renderVersions() {
+  const sw = state.system?.software || {};
+  const info = state.info;
+  const need = (v) => info ? v : "（未連接裝置）";
+  fillKv("#ver-info", [
+    ["FX3 韌體", need(info?.firmware)], ["FPGA", need(info?.fpga)], ["FPGA 載入來源", need(info?.fpga_source)],
+    ["libbladeRF", sw.libbladerf || state.lib?.libbladerf],
+    ["libbladeRF 檔案", sw.libbladerf_path || state.lib?.libbladerf_path || "未載入"],
+    ["Python binding", sw.bladerf_binding ? `bladerf ${sw.bladerf_binding}` : null],
+    ["numpy", sw.numpy], ["Python", sw.python], ["BladeRF Monitor", sw.monitor || state.lib?.version],
+  ]);
+}
+
+// ── 裝置 ────────────────────────────────────────────────
 async function refreshDevices() {
   const data = await api("/api/devices");
-  $("#header-status").textContent = `libbladeRF ${data.libbladerf}`;
-  $("#header-status").title = data.libbladerf_path || "";
-  const menu = $("#device-list"), cards = $("#cards");
-  menu.replaceChildren();
-  cards.replaceChildren();
-  if (!data.devices.length) {
-    menu.append(el("div", { className: "muted" }, "沒有偵測到 bladeRF"));
-    cards.append(el("div", { className: "muted" }, "沒有偵測到 bladeRF，請檢查 USB 連線。"));
+  state.devices = data.devices;
+  state.lib = { libbladerf: data.libbladerf, libbladerf_path: data.libbladerf_path, version: data.version };
+  renderDevices();
+  // 其他分頁或瀏覽器已連接的裝置直接接上（不會主動搶走主系統的裝置）
+  if (!state.serial) {
+    const connected = data.devices.find((d) => d.connected && d.present);
+    if (connected) await openDevice(connected.serial);
   }
-  for (const dev of data.devices) {
-    const status = !dev.present ? "已拔除" : dev.running ? "執行中" : dev.connected ? "已連接" : "未連接";
-    const where = dev.present ? `USB ${dev.usb_bus}:${dev.usb_addr}` : "";
-    menu.append(el("button", { onclick: guard(() => openDevice(dev.serial)) },
-      `${dev.serial.slice(0, 12)}…  ${where}  [${status}]`));
-    const info = dev.info ? `FPGA ${dev.info.fpga} · FW ${dev.info.firmware} · ${dev.info.usb_speed} USB` : "點選以連接並讀取版本資訊";
-    cards.append(el("button", { className: "card", onclick: guard(() => openDevice(dev.serial)) },
-      el("b", {}, `bladeRF · ${status}`),
-      el("div", { className: "serial" }, dev.serial),
-      el("div", { className: "muted" }, where),
-      el("div", { className: "muted" }, info)));
+}
+
+function devStatus(dev) {
+  return !dev.present ? "已拔除" : dev.running ? "執行中" : dev.connected ? "已連接" : "未連接";
+}
+
+function renderDevices() {
+  const list = state.devices;
+  $("#device-list").replaceChildren(...(list.length ? list.map((dev) =>
+    el("button", { onclick: guard(() => openDevice(dev.serial)) },
+      `${dev.serial === state.serial ? "● " : ""}${dev.serial.slice(0, 16)}…  ` +
+      `${dev.present ? `USB ${dev.usb_bus}:${dev.usb_addr}` : ""}  [${devStatus(dev)}]`))
+    : [el("div", { className: "muted", style: "padding:6px" }, "沒有偵測到 bladeRF")]));
+  $("#menu-release").disabled = !state.serial;
+  $("#btn-release").disabled = !state.serial;
+
+  const pill = $("#dev-pill");
+  const text = pill.querySelector(".t");
+  if (state.serial) {
+    pill.className = "pill ok";
+    text.textContent = `bladeRF ${state.serial.slice(0, 8)}… · ${state.info?.usb_speed || ""} USB`;
+  } else if (list.some((d) => d.present)) {
+    pill.className = "pill warn";
+    text.textContent = `偵測到 ${list.filter((d) => d.present).length} 片 bladeRF · 未連接`;
+  } else {
+    pill.className = "pill err";
+    text.textContent = "沒有偵測到 bladeRF";
   }
+
+  $("#dev-cards").replaceChildren(...list.filter((d) => d.serial !== state.serial).map((dev) =>
+    el("div", { className: "devcard" },
+      el("div", {}, el("b", {}, `bladeRF · ${devStatus(dev)}`),
+        el("div", { className: "serial" }, dev.serial),
+        el("div", { className: "hint" }, dev.present ? `USB bus ${dev.usb_bus} addr ${dev.usb_addr}` : "")),
+      el("button", { className: "btn sm primary", disabled: !dev.present, onclick: guard(() => openDevice(dev.serial)) },
+        state.serial ? "切換" : "連接"))));
+  if (!list.length) {
+    $("#dev-cards").replaceChildren(el("div", { className: "empty" }, "沒有偵測到 bladeRF，請檢查 USB 連線。"));
+  }
+  renderDeviceInfo();
+  $$(".need-device").forEach((n) => {
+    n.textContent = state.serial ? "" : "尚未連接裝置：請到「總覽」連接一片 bladeRF。連接後主系統要使用前請先釋放。";
+  });
+}
+
+function renderDeviceInfo() {
+  const info = state.info;
+  if (!info) {
+    fillKv("#dev-info", [["狀態", "未連接", "muted"]]);
+    for (const id of ["#range-info", "#rx-info", "#cal-info"]) fillKv(id, [["狀態", "未連接裝置", "muted"]]);
+    return;
+  }
+  const dev = state.devices.find((d) => d.serial === state.serial);
+  const t = state.status?.telemetry;
+  const running = state.status?.running;
+  fillKv("#dev-info", [
+    ["狀態", running ? `執行中（${SOURCE_NAMES[state.status.source]}）` : state.status?.error ? "錯誤停止" : "正常 · 閒置",
+      running ? "good" : state.status?.error ? "bad" : "good"],
+    ["型號", info.board], ["序號", info.serial],
+    ["USB", `${info.usb_speed}${dev?.present ? ` · bus ${dev.usb_bus} addr ${dev.usb_addr}` : ""}`],
+    ["FPGA 容量", `${info.fpga_size_kle} KLE`],
+    ["Flash", `${info.flash_mbit} Mbit${info.flash_size_guessed ? "（推測值）" : ""}`],
+    ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}`],
+    ["RFIC 溫度", t?.rfic_temp_c == null ? null : `${t.rfic_temp_c.toFixed(1)} °C`],
+  ]);
+  const range = (r, scale, unit) => r ? `${(r[0] / scale).toLocaleString()} – ${(r[1] / scale).toLocaleString()} ${unit}` : null;
+  fillKv("#range-info", [
+    ["頻率", range(info.ranges.rx_frequency_hz, 1e6, "MHz")],
+    ["取樣率", range(info.ranges.rx_sample_rate, 1e6, "MS/s")],
+    ["頻寬", range(info.ranges.rx_bandwidth_hz, 1e6, "MHz")],
+    ["增益", range(info.ranges.rx_gain_db, 1, "dB")],
+  ]);
+  const cal = info.spur_cal;
+  fillKv("#cal-info", !cal ? [["狀態", "無法讀取"]] : !cal.present ? [["狀態", "尚未校正"]] : [
+    ["狀態", "已校正", "good"],
+    ["校正時間", new Date(cal.timestamp * 1000).toLocaleString()],
+    ["通道", [1, 2].filter((n) => cal.channel_mask & n).map((n) => "RX" + n).join(", ")],
+    ["取樣率", cal.rates_hz.map((r) => `${r / 1e6} MS/s`).join(", ")],
+    ["增益", cal.gains_db.join(", ") + " dB"], ["線數", cal.entries],
+  ]);
+  fillKv("#rx-info", !t ? [] : t.rx.flatMap((rx, i) => [
+    [`RX${i + 1} 中心頻率`, `${(rx.frequency_hz / 1e6).toFixed(3)} MHz`],
+    [`RX${i + 1} 取樣率／頻寬`, `${(rx.sample_rate / 1e6).toFixed(2)} MS/s ／ ${(rx.bandwidth_hz / 1e6).toFixed(2)} MHz`],
+    [`RX${i + 1} 增益`, `${rx.gain_db} dB`],
+  ]));
 }
 
 async function openDevice(serial) {
   $$(".menu").forEach((m) => { m.open = false; });
   const status = await api(`/api/devices/${serial}/connect`, {});
+  if (state.serial !== serial) { state.runs = []; state.runSeq = 0; }
   state.serial = serial;
+  state.status = status;
   state.info = await api(`/api/devices/${serial}/info`);
-  state.chain = structuredClone(status.chain || readStorage("chain." + serial).chain || state.defaultChain);
+  const saved = status.source === "chain" && status.chain ? status.chain : readStorage("chain." + serial).chain;
+  state.chain = structuredClone(saved || state.defaultChain);
+  state.running = status.running;
   resetPlots();
-  $("#view-home").hidden = true;
-  $("#view-device").hidden = false;
-  $("#dev-title").textContent = `bladeRF ${serial.slice(0, 16)}…`;
-  renderInfo(status.telemetry);
+  renderDevices();
+  renderVersions();
   renderChain();
+  renderForms();
 }
 
-function goHome() {
+function closeDevice(message) {
   state.serial = null;
-  $("#view-device").hidden = true;
-  $("#view-home").hidden = false;
-  refreshDevices().catch((e) => showError(e.message));
+  state.info = null;
+  state.status = null;
+  state.live = null;
+  state.running = false;
+  state.chain = null;
+  if (message) toast(message);
+  resetPlots();
+  renderHeader();
+  renderForms();
+  renderChain();
+  renderPage(true);
+  refreshDevices().catch((e) => toast(e.message));
 }
 
 function resetPlots() {
   Object.assign(state, { iqSince: 0, sweepSince: 0, sweepStep: null, view: null, sweep: null,
     waterfall: [], waterfallKey: "" });
   state.iqCards.clear();
-  $("#iq-grid").replaceChildren();
+  $("#iq-grid").replaceChildren(el("div", { className: "empty" }, "尚無 IQ 資料"));
   $("#sweep-step").replaceChildren();
-  $("#sweep-meta").textContent = "";
-  $("#stats tbody").replaceChildren();
-  $("#speed-tiles").replaceChildren();
-  $("#timeline").replaceChildren();
+  $("#sweep-meta").hidden = true;
+  $("#peak-list").textContent = "-";
   drawSpectrum();
   drawWaterfall();
 }
 
-// ── 任務鏈編輯器 ────────────────────────────────────────
+// ── 頁面 ────────────────────────────────────────────────
+function showPage(page) {
+  state.page = page;
+  $$("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
+  if (page === "history") refreshHistory().catch((e) => toast(e.message));
+  renderPage(true);
+}
+
+function renderPage(full = false) {
+  const page = state.page;
+  if (page === "dash") { renderHost(); renderVersions(); renderDeviceInfo(); renderDash(); drawSysChart(); renderRecent(); }
+  if (page === "sweep") {
+    renderSweepPage();
+    if (full) { drawSpectrum(); drawWaterfall(); }
+  }
+  if (page === "iq") renderIqPage();
+  if (page === "chain") renderChainPage();
+}
+
+// ── 欄位產生器（頁面表單與任務串步驟共用） ─────────────
+const CHANNELS = [[0, "RX1"], [1, "RX2"]];
+
+/** spec：{key, label, kind: number|list|select|switch|check, options, get, set, show, cls, on, off} */
+function buildField(spec, obj, changed, disabled) {
+  const get = () => spec.get ? spec.get(obj) : obj[spec.key];
+  const set = (v) => { if (spec.set) spec.set(obj, v); else obj[spec.key] = v; changed(spec); };
+  if (spec.kind === "switch") {
+    const input = el("input", { type: "checkbox", checked: get(), disabled });
+    input.onchange = () => set(input.checked);
+    return el("label", { className: `switch full${get() ? " on" : ""}` }, input, el("i"),
+      el("div", {}, el("b", {}, spec.label), el("small", {}, get() ? spec.on : spec.off)));
+  }
+  if (spec.kind === "check") {
+    const input = el("input", { type: "checkbox", checked: get(), disabled });
+    input.onchange = () => set(input.checked);
+    return el("div", { className: "chkfield " + (spec.cls || "") }, el("label", { className: "chk" }, input, spec.label));
+  }
+  let input;
+  if (spec.kind === "select") {
+    input = el("select", { disabled }, ...spec.options.map(([value, text]) => el("option", { value }, text)));
+    input.value = get();
+    input.onchange = () => set(typeof spec.options[0][0] === "number" ? Number(input.value) : input.value);
+  } else if (spec.kind === "list") {
+    input = el("input", { type: "text", value: get().join(", "), disabled });
+    input.onchange = () => set(input.value.split(/[,，\s]+/).filter(Boolean).map(Number));
+  } else {
+    input = el("input", { type: "number", step: "any", value: get(), disabled });
+    input.onchange = () => set(Number(input.value));
+  }
+  return el("label", { className: "field " + (spec.cls || "") }, el("span", {}, spec.label), input);
+}
+
+function renderFields(container, specs, obj, changed, disabled) {
+  container.replaceChildren(...specs.filter((s) => !s.show || s.show(obj))
+    .map((spec) => buildField(spec, obj, changed, disabled)));
+}
+
+// ── 即時 Sweep 頁 ───────────────────────────────────────
+const SWEEP_SPECS = [
+  { key: "quick", label: "Quick tune 模式", kind: "switch",
+    on: "比照主系統：75、125…5975 MHz 格點 + sweep_plan_profiles；第一次預載約 2.5 s",
+    off: "一般 sweep_plan：libbladeRF 自行規劃 LO；第一次規劃全頻段約 3 s" },
+  { key: "start_mhz", label: "起始頻率 (MHz)" }, { key: "stop_mhz", label: "終止頻率 (MHz)" },
+  { key: "gain_db", label: "增益 (dB)" }, { key: "dwell_us", label: "dwell (µs)" },
+  { key: "usable_bw_mhz", label: "每步可用頻寬 (MHz)", show: (f) => !f.quick },
+  { key: "channel", label: "RX 通道", kind: "select", options: CHANNELS },
+  { key: "count", label: "Sweep 次數 (0 = 持續)" },
+];
+const IQ_SPECS = [
+  { key: "quick", label: "Quick tune 換頻", kind: "switch",
+    on: "換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）；第一次預載約 2.5 s",
+    off: "一般調頻（每次約 110 ms，穩定時間 10 ms）" },
+  { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔多個）", kind: "list", cls: "full" },
+  { key: "sample_rate_msps", label: "取樣率 (MS/s)" }, { key: "bandwidth_mhz", label: "頻寬 (MHz)" },
+  { key: "duration_ms", label: "擷取長度 (ms)" }, { key: "repeats", label: "每頻率重複次數" },
+  { key: "gain_db", label: "增益 (dB)" }, { key: "channel", label: "RX 通道", kind: "select", options: CHANNELS },
+  { key: "loops", label: "循環次數 (0 = 持續)" },
+];
+const GRID_MHZ = Array.from({ length: 119 }, (_, i) => 75 + 50 * i);
+
+function sweepCalc(f) {
+  if (!(f.start_mhz < f.stop_mhz)) return "▲ 起始頻率必須小於終止頻率";
+  if (f.quick) {
+    const los = GRID_MHZ.filter((lo) => lo + 25 > f.start_mhz && lo - 25 < f.stop_mhz);
+    if (f.start_mhz < 50 || f.stop_mhz > 6000 || !los.length) return "▲ quick tune 範圍需在 50–6000 MHz";
+    return `quick tune · ${los.length} 個 LO（${los[0]}–${los.at(-1)} MHz）\n61.44 MS/s · RF 頻寬 50 MHz · 每點約 60 kHz`;
+  }
+  const steps = Math.ceil((f.stop_mhz - f.start_mhz) / f.usable_bw_mhz);
+  const need = 2 * (70 - f.start_mhz) + 1;
+  const warn = f.usable_bw_mhz < need ? `\n▲ 從 ${f.start_mhz} MHz 起，每步可用頻寬至少需 ${need} MHz` : "";
+  const bw = Math.min(56, f.usable_bw_mhz * 1.25);
+  return `一般 sweep_plan · 約 ${steps} 步 · 每步可用 ${f.usable_bw_mhz} MHz\n61.44 MS/s · RF 頻寬 ${fx(bw, 1)} MHz${warn}`;
+}
+
+function iqCalc(f) {
+  const rate = f.sample_rate_msps * 1e6;
+  const n = Math.max(1, Math.floor(rate * f.duration_ms / 1000 / 8192)) * 8192;
+  const k = f.freqs_mhz.length * f.repeats;
+  return `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * 4 / 1e6, 2)} MB\n` +
+    `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * 4 / 1e6, 1)} MB`;
+}
+
+function renderForms() {
+  const busy = state.running;
+  const rerender = (key, spec) => {
+    writeStorage(key, state[key]);
+    if (spec.kind === "switch") renderForms(); else updateCalc();
+  };
+  renderFields($("#sweep-form"), SWEEP_SPECS, state.sweepForm, (s) => rerender("sweepForm", s), busy);
+  renderFields($("#iq-form"), IQ_SPECS, state.iqForm, (s) => rerender("iqForm", s), busy);
+  updateCalc();
+  for (const id of ["#sweep-start", "#iq-start", "#chain-start"]) $(id).disabled = busy || !state.serial;
+  $$("[data-stop]").forEach((b) => { b.disabled = !busy || state.status?.stopping; });
+}
+
+function updateCalc() {
+  $("#sweep-calc").textContent = sweepCalc(state.sweepForm);
+  $("#iq-calc").textContent = iqCalc(state.iqForm);
+}
+
+function sweepChain() {
+  const f = state.sweepForm;
+  const count = Math.max(0, Math.round(f.count));
+  return {
+    chain: { loops: count ? 1 : 0, continue_on_error: false, steps: [{
+      type: "sweep", enabled: true, mode: f.quick ? "quick" : "plan", channel: f.channel,
+      start_mhz: f.start_mhz, stop_mhz: f.stop_mhz, gain_db: f.gain_db, dwell_us: f.dwell_us,
+      usable_bw_mhz: f.usable_bw_mhz, sweeps: count || 10 }] },
+    label: `${f.start_mhz}–${f.stop_mhz} MHz · ${f.quick ? "quick tune" : "sweep_plan"}`,
+  };
+}
+
+function iqChain() {
+  const f = state.iqForm;
+  return {
+    chain: { loops: Math.max(0, Math.round(f.loops)), continue_on_error: false, steps: [{
+      type: "iq", enabled: true, channel: f.channel, freqs_mhz: f.freqs_mhz, sample_rate_msps: f.sample_rate_msps,
+      bandwidth_mhz: f.bandwidth_mhz, gain_db: f.gain_db, duration_ms: f.duration_ms, repeats: f.repeats,
+      tune: f.quick ? "quick" : "normal" }] },
+    label: `${f.freqs_mhz.join(", ")} MHz · ${f.sample_rate_msps} MS/s · ${f.quick ? "quick tune" : "一般換頻"}`,
+  };
+}
+
+async function start(chain, source, label) {
+  if (!state.serial) throw new Error("請先在「總覽」連接裝置");
+  const status = await device("start", { chain, source, label });
+  resetPlots();
+  applyStatus(status);
+}
+
+// ── 任務串編輯器 ────────────────────────────────────────
 const NEW_STEP = {
   iq: { type: "iq", enabled: true, channel: 0, freqs_mhz: [2440], sample_rate_msps: 61.44,
     bandwidth_mhz: 56, gain_db: 40, duration_ms: 15, repeats: 1, tune: "normal" },
-  sweep: { type: "sweep", enabled: true, mode: "plan", channel: 0, start_mhz: 400, stop_mhz: 6000,
+  sweep: { type: "sweep", enabled: true, mode: "quick", channel: 0, start_mhz: 2400, stop_mhz: 2500,
     gain_db: 40, dwell_us: 100, sweeps: 5, usable_bw_mhz: 40 },
   wait: { type: "wait", enabled: true, duration_ms: 100 },
 };
-const CHANNELS = [[0, "RX1"], [1, "RX2"]];
-const FIELDS = {
+const isQuick = (s) => (s.type === "sweep" && s.mode === "quick") || (s.type === "iq" && s.tune === "quick");
+const setQuick = (s, on) => {
+  if (s.type === "sweep") s.mode = on ? "quick" : "plan";
+  if (s.type === "iq") s.tune = on ? "quick" : "normal";
+};
+const QUICK_SPEC = { key: "quick", label: "使用 quick tune", kind: "check", get: isQuick, set: setQuick, rerender: true };
+const STEP_SPECS = {
   iq: [
-    ["freqs_mhz", "中心頻率 MHz（逗號分隔多個）", "list", true],
-    ["sample_rate_msps", "取樣率 MS/s"], ["bandwidth_mhz", "頻寬 MHz"],
-    ["duration_ms", "擷取長度 ms"], ["repeats", "重複次數"],
-    ["gain_db", "增益 dB"], ["channel", "通道", CHANNELS],
-    ["tune", "換頻方式", [["normal", "一般調頻"], ["quick", "quick tune"]], true],
+    { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔）", kind: "list", cls: "wide" },
+    { key: "sample_rate_msps", label: "取樣率 MS/s" }, { key: "bandwidth_mhz", label: "頻寬 MHz" },
+    { key: "duration_ms", label: "擷取長度 ms" }, { key: "repeats", label: "重複次數" },
+    { key: "gain_db", label: "增益 dB" }, { key: "channel", label: "通道", kind: "select", options: CHANNELS },
+    QUICK_SPEC,
   ],
   sweep: [
-    ["mode", "方式", [["plan", "一般 sweep_plan"], ["quick", "quick tune（比照主系統）"]], true],
-    ["start_mhz", "起始 MHz"], ["stop_mhz", "終止 MHz"],
-    ["sweeps", "掃描次數"], ["dwell_us", "dwell µs"],
-    ["gain_db", "增益 dB"], ["channel", "通道", CHANNELS],
-    ["usable_bw_mhz", "每步可用頻寬 MHz"],
+    { key: "start_mhz", label: "起始 MHz" }, { key: "stop_mhz", label: "終止 MHz" },
+    { key: "sweeps", label: "掃描次數" }, { key: "dwell_us", label: "dwell µs" },
+    { key: "gain_db", label: "增益 dB" }, { key: "channel", label: "通道", kind: "select", options: CHANNELS },
+    { key: "usable_bw_mhz", label: "每步可用頻寬 MHz", show: (s) => s.mode !== "quick" },
+    QUICK_SPEC,
   ],
-  wait: [["duration_ms", "等待 ms", null, true]],
+  wait: [{ key: "duration_ms", label: "等待 ms" }],
 };
 const STEP_NAMES = { iq: "IQ 擷取", sweep: "Sweep", wait: "等待" };
 
-function stepLabel(index) {
-  const step = state.chain?.steps[index];
+function stepSummary(s) {
+  if (!s) return "";
+  if (s.type === "iq") {
+    return `${s.freqs_mhz.join(", ")} MHz · ${s.sample_rate_msps} MS/s · BW ${s.bandwidth_mhz} MHz · ` +
+      `${s.duration_ms} ms × ${s.repeats} · ${s.gain_db} dB · RX${s.channel + 1}`;
+  }
+  if (s.type === "sweep") {
+    return `${s.start_mhz}–${s.stop_mhz} MHz · ×${s.sweeps} · dwell ${s.dwell_us} µs · ${s.gain_db} dB · RX${s.channel + 1}` +
+      (s.mode === "quick" ? "" : ` · 可用 ${s.usable_bw_mhz} MHz`);
+  }
+  return `${s.duration_ms} ms`;
+}
+
+const liveChain = () => state.status?.chain || state.chain;
+function stepLabel(index, chain = liveChain()) {
+  if (index < 0) return "整體";
+  const step = chain?.steps[index];
   return step ? `${index + 1}. ${STEP_NAMES[step.type]}` : `${index + 1}`;
 }
 
 function chainChanged(rerender) {
-  writeStorage("chain." + state.serial, { chain: state.chain });
+  if (state.serial) writeStorage("chain." + state.serial, { chain: state.chain });
   if (rerender) renderChain();
   else renderChainWarning();
 }
@@ -194,12 +563,12 @@ function chainChanged(rerender) {
 function chainWarning(steps) {
   const on = steps.filter((s) => s.enabled);
   const general = on.filter((s) => s.type === "sweep" && s.mode !== "quick");
-  const quick = on.filter((s) => (s.type === "sweep" && s.mode === "quick") || (s.type === "iq" && s.tune === "quick"));
+  const quick = on.filter(isQuick);
   const names = (list) => list.map((s) => steps.indexOf(s) + 1).join("、");
   if (general.length && quick.length) {
     return `步驟 ${names(general)} 是一般 sweep_plan，與 quick tune 步驟 ${names(quick)} ` +
       "共用 fastlock profile：每個循環都要重新規劃 sweep（約 2.5 s）並重新預載 quick tune（約 2.4 s）。" +
-      "把 sweep 方式都改成 quick tune 即可避免；quick sweep 只差增益時會沿用同一個 plan。";
+      "按「全部使用 quick tune」即可避免；quick sweep 只差增益時會沿用同一個 plan。";
   }
   const keys = new Set(general.map((s) => [s.channel, s.start_mhz, s.stop_mhz, s.dwell_us, s.usable_bw_mhz].join()));
   if (keys.size > 1) {
@@ -210,43 +579,30 @@ function chainWarning(steps) {
 }
 
 function renderChainWarning() {
-  const text = state.chain ? chainWarning(state.chain.steps) : "";
-  const box = $("#chain-warning");
-  box.textContent = text;
-  box.hidden = !text;
+  $("#chain-warning").textContent = state.chain ? chainWarning(state.chain.steps) : "";
+  const steps = state.chain?.steps || [];
+  const on = steps.filter((s) => s.enabled);
+  $("#chain-summary").textContent = steps.length
+    ? `${on.length} / ${steps.length} 個步驟啟用 · quick tune ${on.filter(isQuick).length} 個` : "";
 }
 
 function renderChain() {
   const chain = state.chain;
+  const busy = state.running;
+  $$("[data-add], [data-bulk], #chain-loops, #chain-continue, #preset-load, [data-act=load-default], [data-act=import]")
+    .forEach((n) => { n.disabled = busy || !chain; });
+  if (!chain) {
+    $("#steps").replaceChildren(el("div", { className: "empty" }, "連接裝置後可編輯任務串"));
+    renderChainWarning();
+    return;
+  }
   $("#chain-loops").value = chain.loops;
   $("#chain-continue").checked = chain.continue_on_error;
-  $("#steps").replaceChildren(...chain.steps.map((step, index) => {
-    const fields = el("div", { className: "fields" });
-    for (const [key, label, kind, wide] of FIELDS[step.type]) {
-      // 每步可用頻寬只用在一般 sweep_plan；quick tune 固定 50 MHz 格點
-      if (key === "usable_bw_mhz" && step.mode === "quick") continue;
-      let input;
-      if (Array.isArray(kind)) {
-        input = el("select", {}, ...kind.map(([value, text]) => el("option", { value }, text)));
-        input.value = step[key];
-        input.onchange = () => {
-          step[key] = key === "channel" ? Number(input.value) : input.value;
-          chainChanged(key === "mode");
-        };
-      } else if (kind === "list") {
-        input = el("input", { type: "text", value: step[key].join(", ") });
-        input.onchange = () => {
-          step[key] = input.value.split(/[,，\s]+/).filter(Boolean).map(Number);
-          chainChanged();
-        };
-      } else {
-        input = el("input", { type: "number", step: "any", value: step[key] });
-        input.onchange = () => { step[key] = Number(input.value); chainChanged(); };
-      }
-      input.disabled = state.running;
-      fields.append(el("label", { className: wide ? "wide" : "" }, label, input));
-    }
-    const enabled = el("input", { type: "checkbox", checked: step.enabled, disabled: state.running,
+  const activeChain = state.running && state.source === "chain";
+  $("#steps").replaceChildren(...(chain.steps.length ? chain.steps.map((step, index) => {
+    const body = el("div", { className: "tb" });
+    renderFields(body, STEP_SPECS[step.type], step, (spec) => chainChanged(spec.rerender), busy);
+    const enabled = el("input", { type: "checkbox", checked: step.enabled, disabled: busy, title: "啟用",
       onchange: () => { step.enabled = enabled.checked; chainChanged(true); } });
     const move = (delta) => () => {
       const [item] = chain.steps.splice(index, 1);
@@ -254,24 +610,28 @@ function renderChain() {
       chainChanged(true);
     };
     const button = (text, title, onclick, disabled = false) =>
-      el("button", { title, onclick, disabled: disabled || state.running }, text);
-    return el("div", { className: `step${step.enabled ? "" : " off"}${index === state.activeStep ? " active" : ""}` },
-      el("div", { className: "step-head" }, enabled, el("b", {}, stepLabel(index)),
+      el("button", { className: "btn sm", title, onclick, disabled: disabled || busy }, text);
+    const running = activeChain && index === state.activeStep;
+    return el("div", { className: `task${step.enabled ? "" : " off"}${running ? " running" : ""}` },
+      el("div", { className: "th" }, enabled,
+        el("span", { className: `badge ${step.type}` }, STEP_NAMES[step.type]),
+        isQuick(step) ? el("span", { className: "badge qt" }, "quick tune") : null,
+        el("b", {}, `#${index + 1}`),
+        el("span", { className: "sum", title: stepSummary(step) }, stepSummary(step)),
         button("↑", "上移", move(-1), index === 0),
         button("↓", "下移", move(1), index === chain.steps.length - 1),
         button("⧉", "複製", () => { chain.steps.splice(index + 1, 0, structuredClone(step)); chainChanged(true); }),
         button("✕", "刪除", () => { chain.steps.splice(index, 1); chainChanged(true); })),
-      fields);
-  }));
-  $$("[data-add], #chain-loops, #chain-continue").forEach((n) => { n.disabled = state.running; });
+      body);
+  }) : [el("div", { className: "empty" }, "尚無任務，請由左側新增 Sweep / IQ / 等待")]));
   renderChainWarning();
 }
 
 function useChain(chain) {
-  if (!state.serial) throw new Error("請先選擇裝置");
-  if (state.running) throw new Error("任務鏈執行中，請先停止");
+  if (!state.serial) throw new Error("請先連接裝置");
+  if (state.running) throw new Error("任務執行中，請先停止");
   if (!chain || !Array.isArray(chain.steps) || !chain.steps.every((s) => NEW_STEP[s?.type])) {
-    throw new Error("不是有效的任務鏈");
+    throw new Error("不是有效的任務串");
   }
   state.chain = {
     loops: Number(chain.loops) || 0,
@@ -288,61 +648,18 @@ function useChain(chain) {
 async function refreshPresets(data) {
   data = data || await api("/api/presets");
   if (data.default) state.defaultChain = data.default;
-  const entries = Object.entries(data.presets);
-  $("#preset-list").replaceChildren(...(entries.length ? entries.map(([name, chain]) =>
-    el("div", { className: "preset" },
-      el("button", { onclick: guard(async () => { useChain(chain); $("#menu-chain").open = false; }) }, name),
-      el("button", { title: "刪除", onclick: guard(async () => {
-        if (confirm(`刪除任務鏈「${name}」？`)) await refreshPresets(await api("/api/presets", { name, chain: null }));
-      }) }, "✕"))) : [el("div", { className: "muted" }, "尚未儲存任何任務鏈")]));
-}
-
-// ── 裝置資訊 ────────────────────────────────────────────
-function fillTable(selector, rows) {
-  $(selector).replaceChildren(...rows.map(([k, v]) =>
-    el("tr", {}, el("td", {}, k), el("td", {}, String(v ?? "—")))));
-}
-
-function renderInfo(telemetry) {
-  const info = state.info;
-  fillTable("#info-hw", [
-    ["型號", info.board], ["序號", info.serial], ["USB 速度", info.usb_speed],
-    ["FX3 韌體", info.firmware], ["FPGA 版本", info.fpga], ["FPGA 載入來源", info.fpga_source],
-    ["FPGA 容量", `${info.fpga_size_kle} KLE`],
-    ["Flash", `${info.flash_mbit} Mbit${info.flash_size_guessed ? "（推測值）" : ""}`],
-    ["libbladeRF", info.libbladerf], ["libbladeRF 檔案", info.libbladerf_path], ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}`],
-  ]);
-  const range = (r, scale, unit) => r ? `${(r[0] / scale).toLocaleString()} – ${(r[1] / scale).toLocaleString()} ${unit}` : null;
-  fillTable("#info-range", [
-    ["頻率", range(info.ranges.rx_frequency_hz, 1e6, "MHz")],
-    ["取樣率", range(info.ranges.rx_sample_rate, 1e6, "MS/s")],
-    ["頻寬", range(info.ranges.rx_bandwidth_hz, 1e6, "MHz")],
-    ["增益", range(info.ranges.rx_gain_db, 1, "dB")],
-  ]);
-  const cal = info.spur_cal;
-  fillTable("#info-cal", !cal ? [["狀態", "無法讀取"]] : !cal.present ? [["狀態", "尚未校正"]] : [
-    ["校正時間", new Date(cal.timestamp * 1000).toLocaleString()],
-    ["通道", [1, 2].filter((n) => cal.channel_mask & n).map((n) => "RX" + n).join(", ")],
-    ["取樣率", cal.rates_hz.map((r) => `${r / 1e6} MS/s`).join(", ")],
-    ["增益", cal.gains_db.join(", ") + " dB"], ["線數", cal.entries],
-  ]);
-  renderTelemetry(telemetry);
-}
-
-function renderTelemetry(t) {
-  if (!t) return;
-  const temp = t.rfic_temp_c == null ? null : `${t.rfic_temp_c.toFixed(1)} °C`;
-  fillTable("#info-now", [["RFIC 溫度", temp], ...t.rx.flatMap((rx, i) => [
-    [`RX${i + 1} 中心頻率`, `${(rx.frequency_hz / 1e6).toFixed(3)} MHz`],
-    [`RX${i + 1} 取樣率／頻寬`, `${(rx.sample_rate / 1e6).toFixed(2)} MS/s ／ ${(rx.bandwidth_hz / 1e6).toFixed(2)} MHz`],
-    [`RX${i + 1} 增益`, `${rx.gain_db} dB`],
-  ])]);
-  if (temp) $("#header-status").textContent = `RFIC ${temp}`;
+  state.presets = data.presets;
+  const names = Object.keys(data.presets);
+  const select = $("#preset-select");
+  const current = select.value;
+  select.replaceChildren(...(names.length ? names.map((n) => el("option", { value: n }, n))
+    : [el("option", { value: "" }, "（尚未儲存）")]));
+  if (names.includes(current)) select.value = current;
 }
 
 // ── 頻譜與瀑布圖 ────────────────────────────────────────
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const PAD = { left: 40, right: 8, top: 8, bottom: 18 };
+const PAD = { left: 44, right: 10, top: 10, bottom: 20 };
 
 function prepare(canvas) {
   const ratio = window.devicePixelRatio || 1;
@@ -365,12 +682,14 @@ function plotRange() {
   return s ? [s.left_hz, s.left_hz + s.points * s.width_hz] : [0, 1];
 }
 
+const TRACE_COLORS = { avg: "--accent", max: "--orange", hold: "--ok" };
 function drawSpectrum() {
+  if (state.page !== "sweep") return;
   const { ctx, width, height } = prepare($("#spectrum"));
   const w = width - PAD.left - PAD.right, h = height - PAD.top - PAD.bottom;
   const { ymin, ymax } = settings;
   const y = (db) => PAD.top + h * (1 - (db - ymin) / (ymax - ymin));
-  ctx.font = "11px system-ui, sans-serif";
+  ctx.font = "11px ui-monospace, monospace";
   ctx.lineWidth = 1;
   ctx.fillStyle = css("--muted");
   ctx.strokeStyle = css("--grid");
@@ -398,11 +717,10 @@ function drawSpectrum() {
   ctx.beginPath();
   ctx.rect(PAD.left, PAD.top, w, h);
   ctx.clip();
-  const colors = { avg: "--s1", max: "--s2", hold: "--s3" };
   for (const name of ["hold", "max", "avg"]) {
     if (!$(`[data-trace=${name}]`).checked) continue;
-    ctx.strokeStyle = css(colors[name]);
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = css(TRACE_COLORS[name]);
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
     state.sweep.data[name].forEach((code, i) => {
       const px = x(state.sweep.left_hz + (i + 0.5) * state.sweep.width_hz);
@@ -422,8 +740,9 @@ function drawSpectrum() {
   ctx.restore();
 }
 
-const WATERFALL_ROWS = 160;
+const WATERFALL_ROWS = 200;
 function drawWaterfall() {
+  if (state.page !== "sweep") return;
   const canvas = $("#waterfall");
   const rows = state.waterfall;
   const cols = rows.length ? rows[0].length : 1;
@@ -438,6 +757,17 @@ function drawWaterfall() {
   ctx.putImageData(image, 0, 0);
 }
 
+function findPeaks(codes, sweep, count = 5) {
+  const order = Array.from(codes.keys()).sort((a, b) => codes[b] - codes[a]);
+  const gap = Math.max(3, codes.length / 50);
+  const picked = [];
+  for (const i of order) {
+    if (picked.every((j) => Math.abs(i - j) > gap)) picked.push(i);
+    if (picked.length >= count) break;
+  }
+  return picked.map((i) => `${((sweep.left_hz + (i + 0.5) * sweep.width_hz) / 1e6).toFixed(2)} MHz ${toDb(codes[i]).toFixed(1)} dB`);
+}
+
 function updateSweep(sweep) {
   sweep.data = { avg: decode(sweep.avg), max: decode(sweep.max), hold: decode(sweep.hold) };
   state.sweep = sweep;
@@ -447,9 +777,13 @@ function updateSweep(sweep) {
   state.waterfall.unshift(sweep.data.avg);
   state.waterfall.length = Math.min(state.waterfall.length, WATERFALL_ROWS);
   const flag = sweep.ok ? "" : ` · ▲ 異常 flags=0x${sweep.flags.toString(16)}`;
-  $("#sweep-meta").textContent =
-    `步驟 ${sweep.step + 1} · RX${sweep.channel + 1} · ${sweep.mode === "quick" ? "quick tune" : "sweep_plan"}` +
-    ` · 每點 ${(sweep.width_hz / 1e3).toFixed(0)} kHz · dBFS/bin${flag}`;
+  const meta = $("#sweep-meta");
+  meta.hidden = false;
+  meta.textContent = `#${sweep.seq} · ${stepLabel(sweep.step)} · RX${sweep.channel + 1} · ` +
+    `${sweep.mode === "quick" ? "quick tune" : "sweep_plan"} · ` +
+    `${(sweep.left_hz / 1e6).toFixed(1)}–${((sweep.left_hz + sweep.points * sweep.width_hz) / 1e6).toFixed(1)} MHz · ` +
+    `每點 ${(sweep.width_hz / 1e3).toFixed(0)} kHz${flag}`;
+  $("#peak-list").textContent = findPeaks(sweep.data.max, sweep).join("  ·  ");
   drawSpectrum();
   drawWaterfall();
 }
@@ -479,8 +813,8 @@ function spectrumEvents() {
     if (state.drag) state.drag.to = state.hover;
     const hz = hzAt(state.hover);
     const i = Math.min(s.points - 1, Math.max(0, Math.floor((hz - s.left_hz) / s.width_hz)));
-    tooltip(e, `${(hz / 1e6).toFixed(3)} MHz\nAVG ${toDb(s.data.avg[i]).toFixed(1)} dBFS\n` +
-      `MAX ${toDb(s.data.max[i]).toFixed(1)} dBFS\nhold ${toDb(s.data.hold[i]).toFixed(1)} dBFS`);
+    tooltip(e, `${(hz / 1e6).toFixed(3)} MHz\nAVG  ${toDb(s.data.avg[i]).toFixed(1)} dBFS\n` +
+      `MAX  ${toDb(s.data.max[i]).toFixed(1)} dBFS\nhold ${toDb(s.data.hold[i]).toFixed(1)} dBFS`);
     drawSpectrum();
   };
   canvas.onpointerup = () => {
@@ -493,15 +827,6 @@ function spectrumEvents() {
   };
   canvas.onpointerleave = () => { state.hover = null; tooltip(null); drawSpectrum(); };
   canvas.ondblclick = () => setView(null);
-}
-
-function tooltip(event, text) {
-  const tip = $("#tooltip");
-  tip.hidden = !event;
-  if (!event) return;
-  tip.textContent = text;
-  tip.style.left = Math.min(event.clientX + 12, innerWidth - 170) + "px";
-  tip.style.top = event.clientY + 12 + "px";
 }
 
 // ── IQ 時頻圖 ───────────────────────────────────────────
@@ -535,7 +860,7 @@ function drawIqCard(card) {
   canvas.width = f.cols;
   canvas.height = 60;
   const ctx = canvas.getContext("2d");
-  ctx.strokeStyle = css("--s1");
+  ctx.strokeStyle = css("--accent");
   ctx.beginPath();
   const { ymin, ymax } = settings;
   f.line.forEach((code, i) => {
@@ -549,11 +874,12 @@ function updateIq(frames, keys) {
   for (const [key, card] of state.iqCards) {
     if (!keys.includes(key)) { card.node.remove(); state.iqCards.delete(key); }
   }
+  if (frames.length) $("#iq-grid .empty")?.remove();
   for (const frame of frames) {
     const card = state.iqCards.get(frame.key) || createIqCard(frame.key);
     if (!card.node.isConnected) $("#iq-grid").append(card.node);
     card.frame = { ...frame, codes: decode(frame.image), line: decode(frame.spectrum) };
-    card.title.textContent = `步驟 ${frame.step + 1} · RX${frame.channel + 1} · ${frame.freq_mhz} MHz`;
+    card.title.textContent = `${stepLabel(frame.step)} · RX${frame.channel + 1} · ${frame.freq_mhz} MHz`;
     card.meta.textContent = `RMS ${frame.rms_dbfs.toFixed(1)} · 峰值 ${frame.peak_dbfs.toFixed(1)} dBFS · 削波 ${frame.clip_pct.toFixed(2)}%`;
     card.meta.className = frame.clip_pct > 0.1 ? "clip" : "muted";
     const half = frame.sample_rate / 2e6;
@@ -565,80 +891,557 @@ function updateIq(frames, keys) {
   }
 }
 
-// ── 耗時與速度 ──────────────────────────────────────────
-const ms = (v) => v >= 1000 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
-
-function updateStats(stats) {
-  const name = (step) => step < 0 ? "整體" : stepLabel(step);
-  $("#stats tbody").replaceChildren(...stats.stages.map((r) => el("tr", {},
-    ...[name(r.step), r.stage, r.count, ms(r.last_ms), ms(r.avg_ms), ms(r.min_ms), ms(r.p95_ms), ms(r.max_ms)]
-      .map((v) => el("td", {}, String(v))))));
-
-  const tiles = [];
-  // 「整體」還有「啟動準備：…」等列，要用名稱找，不能取第一筆
-  const cycle = stats.stages.find((r) => r.step === -1 && r.stage === "整個循環");
-  if (cycle) tiles.push(tile("整個循環（平均）", `${ms(cycle.avg_ms)} ms`,
-    [["最近", `${ms(cycle.last_ms)} ms`], ["完成次數", cycle.count]]));
-  for (const [step, s] of Object.entries(stats.steps)) {
-    const rows = [["最近一次", `${ms(s.last_wall_ms)} ms`], ["執行次數", s.runs]];
-    let headline = `${ms(s.avg_wall_ms)} ms`;
-    if (s.effective_msps != null) {
-      headline = `${s.effective_msps.toFixed(2)} MS/s`;
-      rows.unshift(["平均耗時", `${ms(s.avg_wall_ms)} ms`], ["USB 資料量", `${s.usb_mb_s.toFixed(1)} MB/s`],
-        ["有效接收比例", `${s.duty_pct.toFixed(1)} %`]);
-    } else if (s.sweeps_per_s != null) {
-      headline = `${s.sweeps_per_s.toFixed(2)} sweeps/s`;
-      rows.unshift(["平均耗時", `${ms(s.avg_wall_ms)} ms`],
-        ["穩態掃描速率", s.run_sweeps_per_s == null ? "—" : `${s.run_sweeps_per_s.toFixed(1)} /s`],
-        ["掃描頻寬速率", `${s.ghz_per_s.toFixed(2)} GHz/s`], ["異常次數", s.bad_sweeps],
-        ["串流錯誤", s.stream_errors ?? "—"]);
-    }
-    tiles.push(tile(name(Number(step)), headline, rows));
+// ── 趨勢圖（自繪折線圖） ────────────────────────────────
+function lineChart(canvas, series, { title = "", unit = "", ymax = null, from = null } = {}) {
+  const { ctx, width, height } = prepare(canvas);
+  const pad = { l: 46, r: 10, t: 26, b: 20 };
+  const w = width - pad.l - pad.r, h = height - pad.t - pad.b;
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = css("--muted");
+  ctx.textAlign = "left";
+  ctx.fillText(title, 4, 10);
+  let lx = width - pad.r;
+  ctx.textAlign = "right";
+  for (const s of [...series].reverse()) {
+    ctx.fillStyle = css("--text");
+    ctx.fillText(s.name, lx, 10);
+    lx -= ctx.measureText(s.name).width + 5;
+    ctx.fillStyle = s.color;
+    ctx.fillRect(lx - 10, 5, 10, 10);
+    lx -= 22;
   }
-  $("#speed-tiles").replaceChildren(...tiles);
-  updateTimeline(stats.timeline);
+  const all = series.flatMap((s) => s.points);
+  canvas._chart = null;
+  if (!all.length) {
+    ctx.fillStyle = css("--muted");
+    ctx.textAlign = "center";
+    ctx.fillText("尚無資料", width / 2, height / 2);
+    return;
+  }
+  const t1 = Math.max(...all.map((p) => p[0]));
+  let t0 = Math.max(Math.min(...all.map((p) => p[0])), t1 - settings.window, from ?? -Infinity);
+  if (t1 - t0 < 10) t0 = t1 - 10;
+  const shown = series.map((s) => ({ ...s, points: s.points.filter((p) => p[0] >= t0) }));
+  const values = shown.flatMap((s) => s.points.map((p) => p[1])).filter((v) => v != null && isFinite(v));
+  const top = ymax ?? (Math.max(1e-9, ...values) * 1.15);
+  const ystep = niceStep(top, 4);
+  const yTop = Math.ceil(top / ystep) * ystep;
+  const x = (t) => pad.l + w * (t - t0) / (t1 - t0);
+  const y = (v) => pad.t + h * (1 - v / yTop);
+  ctx.strokeStyle = css("--grid");
+  ctx.lineWidth = 1;
+  ctx.fillStyle = css("--muted");
+  ctx.font = "10.5px ui-monospace, monospace";
+  for (let v = 0; v <= yTop + 1e-9; v += ystep) {
+    ctx.beginPath(); ctx.moveTo(pad.l, y(v)); ctx.lineTo(width - pad.r, y(v)); ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(+v.toPrecision(4), pad.l - 4, y(v));
+  }
+  const tstep = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800].find((s) => (t1 - t0) / s <= Math.max(2, w / 110)) || 3600;
+  ctx.textAlign = "center";
+  for (let t = Math.ceil(t0 / tstep) * tstep; t <= t1; t += tstep) {
+    ctx.beginPath(); ctx.moveTo(x(t), pad.t); ctx.lineTo(x(t), pad.t + h); ctx.stroke();
+    ctx.fillText(clock(t), x(t), height - 8);
+  }
+  for (const s of shown) {
+    ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
+    ctx.lineWidth = 1.5;
+    // 不同次任務（第 3 欄 run 不同）不連線；同一次任務內間隔超過中位數 4 倍（至少 5 s）也斷開
+    const gaps = s.points.slice(1).map((p, i) => p[0] - s.points[i][0]).sort((a, b) => a - b);
+    const limit = Math.max(5, 4 * (gaps[Math.floor(gaps.length / 2)] || 0));
+    ctx.beginPath();
+    s.points.forEach(([t, v, run], i) => {
+      const prev = s.points[i - 1];
+      if (prev && prev[2] === run && t - prev[0] <= limit) ctx.lineTo(x(t), y(v)); else ctx.moveTo(x(t), y(v));
+    });
+    ctx.stroke();
+    if (s.points.length < 80) s.points.forEach(([t, v]) => { ctx.beginPath(); ctx.arc(x(t), y(v), 2, 0, 7); ctx.fill(); });
+  }
+  canvas._chart = { t0, t1, l: pad.l, w, unit, series: shown };
 }
 
-function tile(label, value, rows) {
-  return el("div", { className: "tile" }, el("div", { className: "muted" }, label),
-    el("div", { className: "big" }, value),
-    el("dl", {}, ...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))])));
+function chartHover(event) {
+  const c = event.target._chart;
+  if (!c) { tooltip(null); return; }
+  const t = c.t0 + (event.offsetX - c.l) / c.w * (c.t1 - c.t0);
+  const lines = [clock(t)];
+  for (const s of c.series) {
+    let best = null;
+    for (const p of s.points) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+    if (best && Math.abs(best[0] - t) < (c.t1 - c.t0) / 20) lines.push(`${s.name}: ${fx(best[1], 2)} ${c.unit}`);
+  }
+  tooltip(event, lines.join("\n"));
 }
 
-function updateTimeline(events) {
-  if (!events.length) {
-    $("#timeline").replaceChildren(el("div", { className: "muted" }, "完成一個循環後顯示"));
+function seriesBy(runs, kind, field, from) {
+  const groups = new Map();
+  for (const r of runs) {
+    // 被停止打斷的那次只做了一部分，速度與耗時都不具代表性，不畫
+    if (r.kind !== kind || r.partial || r[field] == null || (from && r.t < from)) continue;
+    if (!groups.has(r.step)) groups.set(r.step, []);
+    groups.get(r.step).push([r.t, r[field], r.run]);
+  }
+  // 紀錄可能來自不同次的任務，名稱用紀錄本身的類型，不用目前任務串的步驟名稱
+  return [...groups].sort((a, b) => a[0] - b[0]).map(([step, points], i) => ({
+    name: kind === "cycle" ? "整個循環" : `#${step + 1} ${STEP_NAMES[kind]}`, color: PALETTE[i % PALETTE.length], points }));
+}
+
+function drawSysChart() {
+  if (state.page !== "dash") return;
+  const pick = (key) => state.sys.filter((s) => s[key] != null).map((s) => [s.t, s[key]]);
+  lineChart($("#ch-sys"), [
+    { name: "CPU %", color: PALETTE[0], points: pick("cpu") },
+    { name: "記憶體 %", color: PALETTE[3], points: pick("mem") },
+    { name: "CPU 溫度 °C", color: PALETTE[1], points: pick("temp") },
+  ], { title: "CPU / 記憶體 (%)、溫度 (°C)", ymax: 100 });
+}
+
+// ── 統計解析 ────────────────────────────────────────────
+const CORE_STAGES = new Set(["IQ 擷取", "sweep 接收", "sweep 首次接收"]);
+function stageCategory(stage) {
+  if (CORE_STAGES.has(stage)) return "core";
+  if (stage.startsWith("換頻")) return "tune";
+  if (stage.includes("規劃") || stage.includes("預載")) return "plan";
+  if (stage === "等待") return "wait";
+  return "setup";
+}
+const CATEGORY_NAMES = { core: "接收 / 擷取（核心）", tune: "換頻", setup: "設定 / 串流 / 丟棄", plan: "規劃 / 預載", wait: "等待" };
+
+function cycleRow(stats) {
+  return stats.stages.find((r) => r.step === -1 && r.stage === "整個循環");
+}
+function prepareMs(stats) {
+  const rows = stats.stages.filter((r) => r.step === -1 && r.stage.startsWith("啟動準備"));
+  return rows.length ? rows.reduce((a, r) => a + r.total_s, 0) * 1e3 : null;
+}
+function coreShare(stats) {
+  let core = 0, wall = 0;
+  for (const [k, s] of Object.entries(stats.steps)) {
+    wall += s.avg_wall_ms * s.runs / 1e3;
+    core += stats.stages.filter((r) => r.step === Number(k) && CORE_STAGES.has(r.stage)).reduce((a, r) => a + r.total_s, 0);
+  }
+  return wall > 0 ? core / wall * 100 : null;
+}
+function elapsed(status) {
+  if (!status?.started_at) return null;
+  return (status.ended_at ?? Date.now() / 1000) - status.started_at;
+}
+
+function sweepTiles(sw, big = true) {
+  if (!sw) return [];
+  return [
+    ["平均 sweep 速度", fx(sw.sweeps_per_s), "sweeps/s", { big, title: "含首次接收、規劃、結束等所有開銷" }],
+    ["穩態掃描速率", sw.run_sweeps_per_s == null ? null : fx(sw.run_sweeps_per_s), "sweeps/s", { title: "不含首次接收、規劃與結束" }],
+    ["掃描速度", fx(sw.ghz_per_s), "GHz/s"],
+    ["每次 sweep (穩態)", sw.run_sweeps_per_s ? ms(1000 / sw.run_sweeps_per_s) : null, "ms"],
+    ["累計 sweeps", sw.sweeps],
+    ["異常 sweep", sw.bad_sweeps, "", { bad: sw.bad_sweeps > 0 }],
+    ["串流錯誤", sw.stream_errors, "", { bad: sw.stream_errors > 0, title: "frames_corrupt、resyncs、steps_missing… 的增量總和" }],
+  ];
+}
+function iqTiles(iq, big = true) {
+  if (!iq) return [];
+  return [
+    ["IQ 有效速率", fx(iq.effective_msps), "MS/s", { big, title: "樣本數 ÷ 步驟實際耗時（含換頻等所有開銷）" }],
+    ["USB 資料量", fx(iq.usb_mb_s, 1), "MB/s"],
+    ["有效接收比例", fx(iq.duty_pct, 1), "%", { title: "樣本涵蓋的時間 ÷ 步驟實際耗時" }],
+    ["累計資料", fx(iq.mb, 1), "MB"],
+  ];
+}
+function runTiles(status, stats) {
+  const cycle = cycleRow(stats);
+  return [
+    ["已執行", status?.started_at ? duration(elapsed(status)) : null, ""],
+    ["完成循環", status?.started_at ? `${status.cycles_done ?? 0}${status.chain?.loops ? " / " + status.chain.loops : ""}` : null],
+    ["平均循環", cycle ? ms(cycle.avg_ms) : null, "ms"],
+  ];
+}
+
+function sourceText(status) {
+  if (!status?.started_at) return "尚無資料";
+  const state_ = status.running ? (status.stopping ? "停止中" : "執行中") : status.error ? "錯誤停止" : "已結束";
+  return `來源：${SOURCE_NAMES[status.source]}${status.label ? " · " + status.label : ""} · ${state_}`;
+}
+
+function renderDash() {
+  const live = state.live;
+  const stats = live?.stats;
+  $("#speed-src").textContent = sourceText(live);
+  if (!stats) {
+    fillTiles($("#dash-tiles"), [], state.serial ? "尚未執行任何任務" : "尚未連接裝置");
+  } else {
+    const t = live.telemetry;
+    const hasSweep = !!stats.kinds.sweep;
+    fillTiles($("#dash-tiles"), [...sweepTiles(stats.kinds.sweep), ...iqTiles(stats.kinds.iq, !hasSweep),
+      ...runTiles(live, stats), ["RFIC 溫度", t?.rfic_temp_c == null ? null : fx(t.rfic_temp_c, 1), "°C"]],
+    "尚未執行任何任務");
+  }
+  lineChart($("#ch-sweep"), seriesBy(state.runs, "sweep", "sweeps_per_s"), { title: "Sweep 速度 (sweeps/s，每步驟每次)", unit: "sweeps/s" });
+  lineChart($("#ch-iq"), seriesBy(state.runs, "iq", "effective_msps"), { title: "IQ 有效速率 (MS/s，每步驟每次)", unit: "MS/s" });
+}
+
+function stageRows(stages, keep, chain) {
+  return stages.filter(keep).map((r) => [stepLabel(r.step, chain), r.stage, r.count, ms(r.last_ms), ms(r.avg_ms),
+    ms(r.min_ms), ms(r.p95_ms), ms(r.max_ms), fx(r.total_s, 2)]);
+}
+const STAGE_HEADERS = ["步驟", "階段", ["次數", "num"], ["最近", "num"], ["平均", "num"], ["最小", "num"],
+  ["p95", "num"], ["最大", "num"], ["合計 s", "num"]];
+
+function renderSweepPage() {
+  const live = state.live;
+  const stats = live?.stats;
+  const chain = live?.chain;
+  fillTiles($("#sweep-tiles"), stats ? [...sweepTiles(stats.kinds.sweep), ...runTiles(live, stats)] : [],
+    "尚無 sweep 資料");
+  const isType = (type) => (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === type
+    : chain?.steps[r.step]?.type === type;
+  fillTable($("#sweep-stages"), STAGE_HEADERS, stats ? stageRows(stats.stages, isType("sweep"), chain) : []);
+}
+
+function renderIqPage() {
+  const live = state.live;
+  const stats = live?.stats;
+  const chain = live?.chain;
+  const avgStage = (pred) => {
+    const rows = stats?.stages.filter((r) => r.step >= 0 && chain?.steps[r.step]?.type === "iq" && pred(r.stage)) || [];
+    const count = rows.reduce((a, r) => a + r.count, 0);
+    return count ? ms(rows.reduce((a, r) => a + r.total_s, 0) * 1e3 / count) : null;
+  };
+  fillTiles($("#iq-tiles"), stats ? [...iqTiles(stats.kinds.iq),
+    ["換頻平均", avgStage((s) => s.startsWith("換頻")), "ms"],
+    ["丟棄舊樣本平均", avgStage((s) => s === "丟棄舊樣本"), "ms"],
+    ["IQ 擷取平均", avgStage((s) => s === "IQ 擷取"), "ms"],
+    ...runTiles(live, stats)] : [], "尚無 IQ 資料");
+  const isIq = (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === "iq" : chain?.steps[r.step]?.type === "iq";
+  fillTable($("#iq-stages"), STAGE_HEADERS, stats ? stageRows(stats.stages, isIq, chain) : []);
+}
+
+/** 各任務分析（即時與歷史共用）。 */
+function perTaskRows(chain, stats) {
+  const cycle = cycleRow(stats);
+  const rows = Object.entries(stats.steps).sort((a, b) => a[0] - b[0]).map(([k, s]) => {
+    const i = Number(k);
+    const step = chain?.steps[i];
+    const stages = stats.stages.filter((r) => r.step === i);
+    const core = stages.filter((r) => CORE_STAGES.has(r.stage)).reduce((a, r) => a + r.total_s, 0);
+    const wall = s.avg_wall_ms * s.runs / 1e3;
+    let main = "—", second = "—", ratio = "—";
+    if (s.effective_msps != null) {
+      main = `${fx(s.effective_msps)} MS/s`; second = `${fx(s.usb_mb_s, 1)} MB/s`; ratio = `${fx(s.duty_pct, 1)} %`;
+    } else if (s.sweeps_per_s != null) {
+      main = `${fx(s.sweeps_per_s)} sweeps/s`; second = `${fx(s.ghz_per_s)} GHz/s`;
+      ratio = s.run_sweeps_per_s == null ? "—" : `穩態 ${fx(s.run_sweeps_per_s, 1)}/s`;
+    }
+    const errors = (s.bad_sweeps || 0) + (s.stream_errors || 0);
+    return [
+      stepLabel(i, chain),
+      step ? (isQuick(step) ? "quick tune" : step.type === "wait" ? "—" : step.type === "sweep" ? "sweep_plan" : "一般") : "—",
+      { v: stepSummary(step), cls: "wrap" }, s.runs, ms(s.avg_wall_ms), ms(s.last_wall_ms),
+      cycle?.avg_ms ? `${fx(s.avg_wall_ms / cycle.avg_ms * 100, 1)} %` : "—",
+      main, second, ratio,
+      wall > 0 && step?.type !== "wait" ? `${fx(core / wall * 100, 1)} %` : "—",
+      step?.type !== "wait" && s.runs ? ms((wall - core) / s.runs * 1e3) : "—",
+      s.effective_msps != null ? "—" : { v: errors, cls: errors ? "bad" : "" },
+    ];
+  });
+  if (cycle) {
+    rows.push(Object.assign(["整個循環", "", "", cycle.count, ms(cycle.avg_ms), ms(cycle.last_ms), "100 %",
+      `${fx(60000 / cycle.avg_ms, 1)} 循環/分`, "", "", coreShare(stats) == null ? "—" : `${fx(coreShare(stats), 1)} %`, "", ""],
+    { rowClass: "sel" }));
+  }
+  return rows;
+}
+const PER_TASK_HEADERS = ["步驟", "方式", "設定", ["次數", "num"], ["平均 ms", "num"], ["最近 ms", "num"],
+  ["佔循環", "num"], ["主要速度", "num"], ["傳輸 / 頻寬", "num"], ["有效比例", "num"], ["核心時間", "num"],
+  ["開銷 ms/次", "num"], ["錯誤", "num"]];
+
+function renderGantt(container, events, chain) {
+  const key = JSON.stringify(events || []);   // 沒變就不重畫，滑鼠提示才不會卡住
+  if (container._key === key) return;
+  container._key = key;
+  if (!events?.length) {
+    container.replaceChildren(el("div", { className: "empty" }, "完成一個循環後顯示"));
     return;
   }
   const total = Math.max(...events.map((e) => e.start_ms + e.ms));
-  const lanes = new Map();
-  for (const e of events.filter((x) => x.stage !== "步驟合計")) {
-    if (!lanes.has(e.stage)) lanes.set(e.stage, []);
-    lanes.get(e.stage).push(e);
+  const groups = new Map();
+  for (const e of events) {
+    if (e.stage === "步驟合計") continue;
+    if (!groups.has(e.step)) groups.set(e.step, []);
+    groups.get(e.step).push(e);
   }
-  const rows = [...lanes].map(([stage, items]) => {
-    const track = el("div", { className: "track" }, ...items.map((e) => {
-      const bar = el("div", { className: "bar" });
-      bar.style.left = `${e.start_ms / total * 100}%`;
-      bar.style.width = `${e.ms / total * 100}%`;
-      bar.onpointermove = (ev) => tooltip(ev, `${stepLabel(e.step)} · ${stage}\n起 ${ms(e.start_ms)} ms，耗時 ${ms(e.ms)} ms`);
+  const pct = (v) => `${v / total * 100}%`;
+  const rows = [...groups].map(([step, items]) => {
+    const begin = Math.min(...items.map((e) => e.start_ms));
+    const end = Math.max(...items.map((e) => e.start_ms + e.ms));
+    const span = el("div", { className: "gb total", style: `left:${pct(begin)};width:${pct(end - begin)}` });
+    const bars = items.map((e) => {
+      const bar = el("div", { className: `gb c-${stageCategory(e.stage)}`, style: `left:${pct(e.start_ms)};width:${pct(e.ms)}` });
+      bar.onpointermove = (ev) => tooltip(ev, `${stepLabel(e.step, chain)} · ${e.stage}\n起 ${ms(e.start_ms)} ms，耗時 ${ms(e.ms)} ms`);
       bar.onpointerleave = () => tooltip(null);
       return bar;
-    }));
-    return el("div", { className: "lane" }, el("span", { title: stage }, stage), track);
+    });
+    return el("div", { className: "gr" },
+      el("div", { className: "gl", title: stepSummary(chain?.steps[step]) }, stepLabel(step, chain)),
+      el("div", { className: "gt" }, span, ...bars),
+      el("div", { className: "gv" }, `${ms(end - begin)} ms`));
   });
-  rows.push(el("div", { className: "muted hint" }, `全長 ${ms(total)} ms`));
-  $("#timeline").replaceChildren(...rows);
+  const used = new Set(events.map((e) => stageCategory(e.stage)));
+  container.replaceChildren(
+    el("div", { className: "legend" }, ...Object.entries(CATEGORY_NAMES).filter(([k]) => used.has(k))
+      .map(([k, name]) => el("span", {}, el("i", { className: "c-" + k }), name))),
+    ...rows,
+    el("div", { className: "axis" }, el("div"),
+      el("div", {}, el("span", {}, "0"), el("span", {}, `${ms(total / 2)}`), el("span", {}, `${ms(total)} ms`)), el("div")));
+}
+
+function chainTiles(status, stats) {
+  const cycle = cycleRow(stats);
+  const sw = stats.kinds.sweep, iq = stats.kinds.iq;
+  const errors = (sw?.bad_sweeps || 0) + (sw?.stream_errors || 0);
+  return [
+    ...runTiles(status, stats),
+    ["最近循環", cycle ? ms(cycle.last_ms) : null, "ms"],
+    ["最快循環", cycle ? ms(cycle.min_ms) : null, "ms"],
+    ["最慢循環", cycle ? ms(cycle.max_ms) : null, "ms"],
+    ["循環 p95", cycle ? ms(cycle.p95_ms) : null, "ms"],
+    ["循環速率", cycle ? fx(60000 / cycle.avg_ms, 1) : null, "循環/分"],
+    ["啟動準備", prepareMs(stats) == null ? null : ms(prepareMs(stats)), "ms", { title: "按開始後、第一個循環前的一次性工作" }],
+    ["核心時間比例", coreShare(stats) == null ? null : fx(coreShare(stats), 1), "%", { title: "IQ 擷取與 sweep 接收佔步驟總時間" }],
+    ["Sweep 速度", sw ? fx(sw.sweeps_per_s) : null, "sweeps/s"],
+    ["IQ 有效速率", iq ? fx(iq.effective_msps) : null, "MS/s"],
+    ["錯誤 / 異常", sw ? errors : null, "", { bad: errors > 0 }],
+  ];
+}
+
+function renderChainPage() {
+  const live = state.live;
+  const stats = live?.stats;
+  const chain = live?.chain;
+  const status = state.status;
+  let progress = "";
+  if (status?.running && status.source !== "chain") {
+    progress = `目前正在執行「${SOURCE_NAMES[status.source]}」；下方統計是它的結果。要執行任務串請先停止。`;
+  } else if (status?.running) {
+    const p = status.progress;
+    progress = p.step < 0 ? "啟動準備中…" : `循環 ${p.cycle}${p.loops ? " / " + p.loops : ""} · 步驟 ${p.step + 1}`;
+  }
+  $("#chain-progress").textContent = progress;
+  $("#chain-src").textContent = sourceText(live);
+  if (!stats) {
+    fillTiles($("#chain-tiles"), [], "尚未執行");
+    fillTable($("#per-task"), PER_TASK_HEADERS, []);
+    fillTable($("#stats"), STAGE_HEADERS, []);
+    fillTable($("#run-records"), RECORD_HEADERS, []);
+    renderGantt($("#timeline"), [], chain);
+    lineChart($("#ch-cycle"), [], { title: "循環與步驟耗時 (ms)" });
+    return;
+  }
+  fillTiles($("#chain-tiles"), chainTiles(live, stats), "尚未執行");
+  fillTable($("#per-task"), PER_TASK_HEADERS, perTaskRows(chain, stats));
+  fillTable($("#stats"), STAGE_HEADERS, stageRows(stats.stages, () => true, chain));
+  renderGantt($("#timeline"), stats.timeline, chain);
+  const from = live.started_at ? live.started_at - 1 : null;
+  lineChart($("#ch-cycle"), [...seriesBy(state.runs, "cycle", "wall_ms", from),
+    ...seriesBy(state.runs, "iq", "wall_ms", from), ...seriesBy(state.runs, "sweep", "wall_ms", from),
+    ...seriesBy(state.runs, "wait", "wall_ms", from)].map((s, i) => ({ ...s, color: PALETTE[i % PALETTE.length] })),
+  { title: "循環與步驟耗時 (ms)", unit: "ms", from });
+  const records = state.runs.filter((r) => !from || r.t >= from).slice(-200).reverse();
+  fillTable($("#run-records"), RECORD_HEADERS, records.map((r) => [
+    clock(r.t), r.cycle, (r.kind === "cycle" ? "整個循環" : `#${r.step + 1} ${STEP_NAMES[r.kind]}`)
+      + (r.partial ? "（被停止，未完成）" : ""), ms(r.wall_ms),
+    r.effective_msps != null ? `${fx(r.effective_msps)} MS/s` : r.sweeps_per_s != null ? `${fx(r.sweeps_per_s)} sweeps/s` : "—",
+    r.samples != null ? `${r.samples.toLocaleString()} 樣本 · ${fx(r.usb_mb_s, 1)} MB/s`
+      : r.sweeps != null ? `${r.sweeps} 次 · ${fx(r.ghz_per_s)} GHz/s${r.bad_sweeps ? ` · 異常 ${r.bad_sweeps}` : ""}` : "",
+  ]));
+}
+const RECORD_HEADERS = ["時間", ["循環", "num"], "步驟", ["耗時 ms", "num"], ["速度", "num"], "內容"];
+
+// ── 標頭狀態 ────────────────────────────────────────────
+function renderHeader() {
+  const s = state.status;
+  const pill = $("#job-pill");
+  const text = pill.querySelector(".t");
+  if (!s) {
+    pill.className = "pill";
+    text.textContent = "閒置";
+  } else if (s.running) {
+    pill.className = "pill " + (s.stopping ? "warn" : "run");
+    const p = s.progress;
+    const where = p.step < 0 ? "啟動準備" : `循環 ${p.cycle}${p.loops ? "/" + p.loops : ""}`;
+    text.textContent = `${s.stopping ? "停止中 · " : ""}${SOURCE_NAMES[s.source]}${s.label ? " · " + s.label : ""} · ${where}`;
+  } else if (s.error) {
+    pill.className = "pill err";
+    text.textContent = `錯誤停止：${s.error}`;
+  } else {
+    pill.className = "pill";
+    text.textContent = "閒置";
+  }
+  pill.title = text.textContent;
+  $("#top-stop").hidden = !s?.running;
+  const t = s?.telemetry;
+  $("#sys-rfic").textContent = t?.rfic_temp_c == null ? "-" : `${t.rfic_temp_c.toFixed(1)}°C`;
+}
+
+function applyStatus(status) {
+  const wasRunning = state.running;
+  const prevStep = state.activeStep;
+  state.status = status;
+  state.running = status.running;
+  state.source = status.source;
+  state.activeStep = status.progress.step;
+  if (status.running && status.source === "chain" && status.chain) state.chain = status.chain;
+  if (wasRunning !== state.running || prevStep !== state.activeStep) {
+    renderChain();
+    renderForms();
+  } else {
+    $$("[data-stop]").forEach((b) => { b.disabled = !status.running || status.stopping; });
+  }
+  if (wasRunning && !state.running) setTimeout(() => refreshHistory().catch(() => {}), 300);
+  renderHeader();
+}
+
+// ── 歷史紀錄 ────────────────────────────────────────────
+async function refreshHistory() {
+  const data = await api("/api/history");
+  state.history = data.runs.slice().reverse();
+  const ids = new Set(state.history.map((r) => r.id));
+  for (const id of state.histSelected) if (!ids.has(id)) state.histSelected.delete(id);
+  renderHistoryList();
+  renderRecent();
+}
+
+const runCycle = (run) => cycleRow(run)?.avg_ms;
+function renderRecent() {
+  fillTable($("#recent-runs"), ["時間", "來源", "說明", ["循環", "num"], ["平均循環 ms", "num"]],
+    state.history.slice(0, 8).map((run) => Object.assign([stamp(run.started_at), SOURCE_NAMES[run.source] || run.source,
+      run.label || `${run.chain?.steps.length || 0} 個步驟`, run.cycles, ms(runCycle(run))],
+    { rowClass: "click", onclick: () => { state.histView = { id: run.id }; showPage("history"); } })), "尚無紀錄");
+}
+
+function renderHistoryList() {
+  const filter = $("#hist-filter").value;
+  const runs = state.history.filter((r) => !filter || r.source === filter);
+  fillTable($("#hist-list"), ["", "時間", "來源", ["循環", "num"], ["平均循環", "num"]], runs.map((run) => {
+    const box = el("input", { type: "checkbox", checked: state.histSelected.has(run.id) });
+    box.onclick = (e) => e.stopPropagation();
+    box.onchange = () => { if (box.checked) state.histSelected.add(run.id); else state.histSelected.delete(run.id); };
+    const selected = state.histView?.id === run.id;
+    return Object.assign([box, { v: stamp(run.started_at), title: run.label },
+      { v: `${SOURCE_NAMES[run.source] || run.source}${run.label ? " · " + run.label : ""}`, title: run.label },
+      run.cycles, ms(runCycle(run))],
+    { rowClass: "click" + (selected ? " sel" : ""), onclick: () => { state.histView = { id: run.id }; renderHistoryList(); renderHistoryView(); } });
+  }), "尚無紀錄");
+  renderHistoryView();
+}
+
+function renderHistoryView() {
+  const view = $("#hist-view");
+  const v = state.histView;
+  if (!v) return;
+  if (v.compare) { renderCompare(view, v.compare.map((id) => state.history.find((r) => r.id === id)).filter(Boolean)); return; }
+  const run = state.history.find((r) => r.id === v.id);
+  if (!run) { view.replaceChildren(el("div", { className: "empty" }, "紀錄已刪除")); return; }
+  const kv = el("dl", { className: "kv" });
+  const tiles = el("div", { className: "tiles mt" });
+  const perTask = el("table");
+  const stages = el("table");
+  const gantt = el("div", { className: "gantt" });
+  const exportBtn = el("button", { className: "btn sm", onclick: () => download(`bladerf_run_${run.id}.json`, run) }, "⇩ 匯出 JSON");
+  const loadBtn = el("button", { className: "btn sm", disabled: !run.chain, onclick: guard(async () => {
+    useChain(run.chain); showPage("chain"); toast("已載入到任務串", "ok");
+  }) }, "載入此設定到任務串");
+  view.replaceChildren(
+    el("h3", {}, `${SOURCE_NAMES[run.source] || run.source}${run.label ? " · " + run.label : ""}`, el("span", { className: "sp" }), loadBtn, exportBtn),
+    kv, tiles,
+    el("h3", { className: "mt" }, "時間軸（最後一個完整循環）"), gantt,
+    el("h3", { className: "mt" }, "各任務分析"), el("div", { className: "tblwrap" }, perTask),
+    el("h3", { className: "mt" }, "階段耗時 (ms)"), el("div", { className: "tblwrap" }, stages));
+  kv.replaceChildren(...[
+    ["開始", stamp(run.started_at)], ["結束", run.ended_at ? stamp(run.ended_at) : null],
+    ["時長", duration(run.ended_at - run.started_at)], ["完成循環", `${run.cycles}${run.chain?.loops ? " / " + run.chain.loops : "（無限）"}`],
+    ["結果", run.error ? run.error : "正常結束 / 手動停止", run.error ? "bad" : "good"],
+    ["裝置序號", run.serial], ["FPGA / 韌體", `${run.device?.fpga || "—"} / ${run.device?.firmware || "—"}`],
+    ["libbladeRF", `${run.device?.libbladerf || "—"}  ${run.device?.libbladerf_path || ""}`],
+  ].flatMap(([k, val, cls]) => [el("dt", {}, k), el("dd", { className: cls || "" }, val ?? "—")]));
+  const status = { started_at: run.started_at, ended_at: run.ended_at, cycles_done: run.cycles, chain: run.chain };
+  fillTiles(tiles, chainTiles(status, run));
+  fillTable(perTask, PER_TASK_HEADERS, perTaskRows(run.chain, run));
+  fillTable(stages, STAGE_HEADERS, stageRows(run.stages, () => true, run.chain));
+  renderGantt(gantt, run.timeline, run.chain);
+}
+
+/** 不同配置的比較：每欄一筆紀錄，數值列標出最佳者。 */
+function renderCompare(view, runs) {
+  if (runs.length < 2) { view.replaceChildren(el("div", { className: "empty" }, "請勾選至少兩筆紀錄")); return; }
+  const metric = (label, get, better, fmt = (v) => fx(v, 2)) => ({ label, values: runs.map(get), better, fmt });
+  const kinds = (r, kind, key) => r.kinds?.[kind]?.[key];
+  const rows = [
+    metric("來源", (r) => `${SOURCE_NAMES[r.source] || r.source}${r.label ? " · " + r.label : ""}`, null, String),
+    metric("開始時間", (r) => stamp(r.started_at), null, String),
+    metric("步驟配置", (r) => (r.chain?.steps || []).filter((s) => s.enabled)
+      .map((s, i) => `${i + 1}.${STEP_NAMES[s.type]}${isQuick(s) ? "(QT)" : ""}`).join(" "), null, String),
+    metric("完成循環", (r) => r.cycles, null, String),
+    metric("平均循環 ms", (r) => cycleRow(r)?.avg_ms, "low", ms),
+    metric("循環 p95 ms", (r) => cycleRow(r)?.p95_ms, "low", ms),
+    metric("循環速率 (循環/分)", (r) => cycleRow(r) ? 60000 / cycleRow(r).avg_ms : null, "high", (v) => fx(v, 1)),
+    metric("啟動準備 ms", prepareMs, "low", ms),
+    metric("核心時間比例 %", coreShare, "high", (v) => fx(v, 1)),
+    metric("Sweep 平均 sweeps/s", (r) => kinds(r, "sweep", "sweeps_per_s"), "high"),
+    metric("Sweep 穩態 sweeps/s", (r) => kinds(r, "sweep", "run_sweeps_per_s"), "high"),
+    metric("掃描速度 GHz/s", (r) => kinds(r, "sweep", "ghz_per_s"), "high"),
+    metric("異常 + 串流錯誤", (r) => r.kinds?.sweep ? (kinds(r, "sweep", "bad_sweeps") || 0) + (kinds(r, "sweep", "stream_errors") || 0) : null, "low", String),
+    metric("IQ 有效 MS/s", (r) => kinds(r, "iq", "effective_msps"), "high"),
+    metric("IQ USB MB/s", (r) => kinds(r, "iq", "usb_mb_s"), "high", (v) => fx(v, 1)),
+    metric("IQ 有效接收比例 %", (r) => kinds(r, "iq", "duty_pct"), "high", (v) => fx(v, 1)),
+  ];
+  const maxSteps = Math.max(...runs.map((r) => r.chain?.steps.length || 0));
+  for (let i = 0; i < maxSteps; i++) {
+    rows.push(metric(`步驟 ${i + 1} 平均 ms`, (r) => {
+      const s = r.steps?.[String(i)];
+      const step = r.chain?.steps[i];
+      return s && step ? `${STEP_NAMES[step.type]}${isQuick(step) ? " QT" : ""} · ${ms(s.avg_wall_ms)}` : null;
+    }, null, String));
+  }
+  rows.push(metric("libbladeRF 檔案", (r) => r.device?.libbladerf_path || "—", null, String));
+  const headers = ["項目", ...runs.map((r, i) => [`#${i + 1} ${clock(r.started_at)}`, "num"])];
+  const table = el("table");
+  fillTable(table, headers, rows.map((row) => {
+    const nums = row.values.filter((v) => typeof v === "number" && isFinite(v));
+    const best = row.better && nums.length > 1 ? (row.better === "low" ? Math.min(...nums) : Math.max(...nums)) : null;
+    return [row.label, ...row.values.map((v) => ({
+      v: v == null ? "—" : row.fmt(v), cls: [best != null && v === best ? "best" : "", row.fmt === String ? "wrap" : ""].join(" "),
+    }))];
+  }));
+  const cycles = runs.map((r) => cycleRow(r)?.avg_ms || 0);
+  const top = Math.max(...cycles, 1);
+  const bars = el("div", { className: "gantt" }, ...runs.map((r, i) => el("div", { className: "gr" },
+    el("div", { className: "gl" }, `#${i + 1} ${SOURCE_NAMES[r.source] || r.source}`),
+    el("div", { className: "gt" }, el("div", { className: "gb c-core", style: `left:0;width:${cycles[i] / top * 100}%` })),
+    el("div", { className: "gv" }, `${ms(cycles[i])} ms`))));
+  view.replaceChildren(el("h3", {}, `比較 ${runs.length} 筆紀錄`, el("span", { className: "sp" }),
+    el("span", { className: "hint" }, "綠色 = 該列最佳")),
+  el("div", { className: "tblwrap" }, table),
+  el("h3", { className: "mt" }, "平均循環耗時"), bars);
+}
+
+function download(name, data) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  el("a", { href: url, download: name }).click();
+  URL.revokeObjectURL(url);
 }
 
 // ── 輪詢 ────────────────────────────────────────────────
 const SPECTRUM_POINTS = 1600;
 let lastLog = "";
+let lastRender = 0;
 async function poll() {
   const serial = state.serial;
   if (!serial) return;
   const query = new URLSearchParams({
-    iq_since: state.iqSince, sweep_since: state.sweepSince,
+    iq_since: state.iqSince, sweep_since: state.sweepSince, runs_since: state.runSeq,
     points: SPECTRUM_POINTS,   // 固定點數，調整視窗大小時瀑布圖歷史才不會被清掉
   });
   if (state.sweepStep != null) query.set("step", state.sweepStep);
@@ -646,41 +1449,38 @@ async function poll() {
   const requestedView = state.view;
   const data = await api(`/api/devices/${serial}/live?${query}`);
   if (serial !== state.serial) return;
+  setConn(true);
 
-  const changed = data.running !== state.running || data.progress.step !== state.activeStep;
   const started = data.running && !state.running;
-  state.running = data.running;
-  state.activeStep = data.progress.step;
-  if (data.chain && data.running) state.chain = data.chain;
-  if (changed) renderChain();
+  applyStatus(data);
+  state.live = data;
   if (started) { state.iqSince = 0; state.sweepSince = 0; state.waterfall = []; }
-
-  const badge = $("#dev-state");
-  badge.textContent = data.stopping ? "停止中" : data.running ? "● 執行中" : data.error ? "✖ 錯誤停止" : "閒置";
-  badge.className = "badge" + (data.running ? " run" : data.error ? " err" : "");
-  badge.title = data.error || "";
-  $("#dev-progress").textContent = data.progress.cycle
-    ? `循環 ${data.progress.cycle}${data.progress.loops ? " / " + data.progress.loops : ""}` : "";
-  $("#btn-start").disabled = data.running;
-  $("#btn-stop").disabled = !data.running || data.stopping;
+  if (data.runs?.length) {
+    state.runs.push(...data.runs);
+    state.runSeq = data.runs.at(-1).seq;
+    if (state.runs.length > 4000) state.runs.splice(0, state.runs.length - 4000);
+  }
 
   const select = $("#sweep-step");
   const options = ["", ...data.sweep_steps.map(String)];
   if ([...select.options].map((o) => o.value).join() !== options.join()) {
     select.replaceChildren(...options.map((v) =>
-      el("option", { value: v }, v === "" ? "自動跟隨" : stepLabel(Number(v)))));
+      el("option", { value: v }, v === "" ? "自動跟隨最新步驟" : stepLabel(Number(v)))));
     select.value = state.sweepStep ?? "";
   }
   if (data.sweep && requestedView === state.view) updateSweep(data.sweep);
   updateIq(data.iq, data.iq_keys);
-  updateStats(data.stats);
-  renderTelemetry(data.telemetry);
+  const now = performance.now();
+  if (started || now - lastRender >= 450) {   // 表格多的頁面不必每 100 ms 重建
+    lastRender = now;
+    renderPage();
+  }
 
   const log = JSON.stringify(data.log);
   if (log !== lastLog) {
     lastLog = log;
     $("#log").replaceChildren(...data.log.slice().reverse().map((entry) =>
-      el("div", { className: entry.level }, `${new Date(entry.t * 1000).toLocaleTimeString()}  ${entry.message}`)));
+      el("div", { className: entry.level }, `${clock(entry.t)}  ${entry.message}`)));
   }
 }
 
@@ -688,8 +1488,8 @@ async function pollLoop() {
   try {
     await poll();
   } catch (error) {
-    showError(error.status === 404 ? "裝置已釋放" : `連線中斷：${error.message}`);
-    if (error.status === 404) goHome();
+    if (error.status === 404) closeDevice("裝置已釋放");
+    else { setConn(false); toast(`連線中斷：${error.message}`); }
   }
   setTimeout(pollLoop, settings.interval);
 }
@@ -700,19 +1500,20 @@ function redrawAll() {
   drawSpectrum();
   drawWaterfall();
   state.iqCards.forEach(drawIqCard);
+  renderPage(true);
 }
 
 function bind() {
-  $("#home").onclick = goHome;
-  $("#menu-device").ontoggle = () => { if ($("#menu-device").open) refreshDevices().catch((e) => showError(e.message)); };
+  $$("#nav button").forEach((b) => { b.onclick = () => showPage(b.dataset.page); });
+  $$("[data-goto]").forEach((b) => { b.onclick = () => showPage(b.dataset.goto); });
   $$(".menu").forEach((menu) => menu.addEventListener("toggle", () => {
-    if (menu.open) $$(".menu").forEach((other) => { if (other !== menu) other.open = false; });
+    if (menu.open) refreshDevices().catch((e) => toast(e.message));
   }));
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".menu") && e.target.isConnected) $$(".menu").forEach((m) => { m.open = false; });
   });
 
-  for (const key of ["interval", "colormap", "dbmin", "dbmax", "ymin", "ymax"]) {
+  for (const key of ["interval", "window", "colormap", "dbmin", "dbmax", "ymin", "ymax"]) {
     const input = $("#set-" + key);
     input.value = settings[key];
     input.onchange = () => {
@@ -722,18 +1523,39 @@ function bind() {
     };
   }
 
+  const release = guard(async () => {
+    if (!state.serial) return;
+    if (state.running && !confirm("任務執行中，停止並釋放裝置？")) return;
+    await device("disconnect");
+    closeDevice();
+    toast("已釋放裝置，主系統可以接手", "ok");
+  });
+  $("#btn-release").onclick = release;
+  $("#menu-release").onclick = release;
+  $("#btn-refresh").onclick = guard(async () => {
+    await refreshDevices();
+    if (state.serial) {
+      state.info = await api(`/api/devices/${state.serial}/info`);
+      renderDevices();
+      renderVersions();
+    }
+    await refreshSystem();
+  });
+
   const actions = {
     "save-preset": async () => {
-      if (!state.chain) throw new Error("請先選擇裝置");
-      const name = prompt("任務鏈名稱");
-      if (name) await refreshPresets(await api("/api/presets", { name, chain: state.chain }));
+      if (!state.chain) throw new Error("請先連接裝置");
+      const name = prompt("任務串名稱", $("#preset-select").value || "");
+      if (name) {
+        await refreshPresets(await api("/api/presets", { name, chain: state.chain }));
+        $("#preset-select").value = name.trim();
+        toast("已儲存", "ok");
+      }
     },
     "load-default": async () => useChain(state.defaultChain),
     "export": async () => {
-      if (!state.chain) throw new Error("請先選擇裝置");
-      const url = URL.createObjectURL(new Blob([JSON.stringify(state.chain, null, 2)], { type: "application/json" }));
-      el("a", { href: url, download: "bladerf_chain.json" }).click();
-      URL.revokeObjectURL(url);
+      if (!state.chain) throw new Error("請先連接裝置");
+      download("bladerf_chain.json", state.chain);
     },
     "import": async () => $("#import-file").click(),
   };
@@ -743,21 +1565,34 @@ function bind() {
     e.target.value = "";
     if (file) useChain(JSON.parse(await file.text()));
   });
-
+  $("#preset-load").onclick = guard(async () => {
+    const chain = state.presets[$("#preset-select").value];
+    if (!chain) throw new Error("請先選擇已儲存的任務串");
+    useChain(chain);
+  });
+  $("#preset-delete").onclick = guard(async () => {
+    const name = $("#preset-select").value;
+    if (name && confirm(`刪除任務串「${name}」？`)) await refreshPresets(await api("/api/presets", { name, chain: null }));
+  });
   $$("[data-add]").forEach((button) => {
     button.onclick = () => { state.chain.steps.push(structuredClone(NEW_STEP[button.dataset.add])); chainChanged(true); };
+  });
+  $$("[data-bulk]").forEach((button) => {
+    button.onclick = () => {
+      state.chain.steps.forEach((s) => setQuick(s, button.dataset.bulk === "quick"));
+      chainChanged(true);
+    };
   });
   $("#chain-loops").onchange = (e) => { state.chain.loops = Number(e.target.value); chainChanged(); };
   $("#chain-continue").onchange = (e) => { state.chain.continue_on_error = e.target.checked; chainChanged(); };
 
-  const device = (action, body = {}) => api(`/api/devices/${state.serial}/${action}`, body);
-  $("#btn-start").onclick = guard(async () => {
-    showError("");
-    await device("start", { chain: state.chain });
-    resetPlots();
+  $("#sweep-start").onclick = guard(async () => { const { chain, label } = sweepChain(); await start(chain, "sweep", label); });
+  $("#iq-start").onclick = guard(async () => { const { chain, label } = iqChain(); await start(chain, "iq", label); });
+  $("#chain-start").onclick = guard(async () => {
+    const steps = state.chain.steps.filter((s) => s.enabled);
+    await start(state.chain, "chain", `${steps.length} 個步驟（${steps.map((s) => STEP_NAMES[s.type]).join("、")}）`);
   });
-  $("#btn-stop").onclick = guard(() => device("stop"));
-  $("#btn-release").onclick = guard(async () => { await device("disconnect"); goHome(); });
+  $$("[data-stop]").forEach((b) => { b.onclick = guard(async () => applyStatus(await device("stop"))); });
   $("#btn-reset-stats").onclick = guard(() => device("reset_stats"));
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
@@ -766,22 +1601,44 @@ function bind() {
     setView(null);
   };
   $$("[data-trace]").forEach((box) => { box.onchange = drawSpectrum; });
-  $$("[data-tab]").forEach((button) => {
-    button.onclick = () => {
-      $$("[data-tab]").forEach((b) => b.classList.toggle("active", b === button));
-      $("#tab-monitor").hidden = button.dataset.tab !== "monitor";
-      $("#tab-info").hidden = button.dataset.tab !== "info";
-      if (button.dataset.tab === "monitor") redrawAll();
-    };
+
+  $("#hist-filter").onchange = renderHistoryList;
+  $("#hist-refresh").onclick = guard(refreshHistory);
+  $("#hist-compare").onclick = () => {
+    state.histView = { compare: state.history.filter((r) => state.histSelected.has(r.id)).map((r) => r.id).reverse() };
+    renderHistoryView();
+  };
+  $("#hist-delete").onclick = guard(async () => {
+    const ids = [...state.histSelected];
+    if (!ids.length) throw new Error("請先勾選紀錄");
+    if (!confirm(`刪除 ${ids.length} 筆紀錄？`)) return;
+    await api("/api/history/delete", { ids });
+    state.histSelected.clear();
+    await refreshHistory();
   });
-  window.addEventListener("resize", drawSpectrum);
+
+  for (const id of ["#ch-sweep", "#ch-iq", "#ch-sys", "#ch-cycle"]) {
+    $(id).onpointermove = chartHover;
+    $(id).onpointerleave = () => tooltip(null);
+  }
+  window.addEventListener("resize", () => renderPage(true));
   spectrumEvents();
 }
 
 (async function init() {
   buildLut();
   bind();
-  await guard(async () => { await refreshPresets(); await refreshDevices(); })();
+  renderForms();
+  renderChain();
+  renderDevices();
+  await guard(async () => {
+    await refreshPresets();
+    await refreshSystem();
+    await refreshDevices();
+    await refreshHistory();
+  })();
+  renderPage(true);
   pollLoop();
+  setInterval(refreshSystem, 2000);
   setInterval(() => { if (!state.serial) refreshDevices().catch(() => {}); }, 3000);
 })();

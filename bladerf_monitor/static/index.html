@@ -7,131 +7,231 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <nav>
-    <button class="brand" id="home">BladeRF Monitor</button>
-    <details class="menu" id="menu-device"><summary>裝置</summary><div id="device-list"></div></details>
-    <details class="menu" id="menu-chain"><summary>任務</summary><div>
-      <button data-act="save-preset">儲存目前任務鏈…</button>
-      <button data-act="load-default">載入預設任務鏈</button>
-      <button data-act="export">匯出 JSON</button>
-      <button data-act="import">匯入 JSON…</button>
-      <hr><div id="preset-list"></div>
-    </div></details>
-    <details class="menu" id="menu-settings"><summary>設定</summary><div class="form">
-      <label>畫面更新間隔<select id="set-interval">
-        <option value="100">100 ms</option><option value="200">200 ms</option>
-        <option value="500">500 ms</option><option value="1000">1 s</option></select></label>
-      <label>時頻圖／瀑布圖色階<select id="set-colormap">
-        <option value="rainbow">藍綠黃橙紅</option><option value="blue">單色藍</option><option value="inferno">Inferno</option>
-        <option value="gray">灰階</option></select></label>
-      <label>色階下限 (dBFS)<input type="number" id="set-dbmin" step="5"></label>
-      <label>色階上限 (dBFS)<input type="number" id="set-dbmax" step="5"></label>
-      <label>頻譜縱軸下限<input type="number" id="set-ymin" step="5"></label>
-      <label>頻譜縱軸上限<input type="number" id="set-ymax" step="5"></label>
-    </div></details>
+<div id="app">
+  <header>
+    <div class="brand">BladeRF <span>Monitor</span></div>
+    <details class="menu" id="dev-menu">
+      <summary class="pill" id="dev-pill"><span class="dot"></span><span class="t">偵測中…</span> ▾</summary>
+      <div><div id="device-list"></div><hr><button id="menu-release">釋放目前裝置</button></div>
+    </details>
+    <span class="pill" id="job-pill"><span class="dot"></span><span class="t">閒置</span></span>
+    <button class="btn sm danger" data-stop id="top-stop" hidden>■ 停止任務</button>
+    <div class="grow"></div>
+    <div class="sysbox"><span>CPU <b id="sys-cpu">-</b></span><span>溫度 <b id="sys-temp">-</b></span>
+      <span>記憶體 <b id="sys-mem">-</b></span><span>負載 <b id="sys-load">-</b></span><span>RFIC <b id="sys-rfic">-</b></span></div>
+    <span class="pill" id="conn-pill"><span class="dot"></span><span class="t">連線</span></span>
+  </header>
+
+  <nav id="nav">
+    <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
+    <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
+    <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
+    <button data-page="chain"><span class="ico">⛓</span>任務串</button>
+    <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
+    <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
   </nav>
-  <span id="header-status"></span>
-</header>
 
-<div id="banner" hidden></div>
-
-<main id="view-home">
-  <h1>裝置</h1>
-  <p class="muted">點選一片 bladeRF 進入控制畫面。連接後本軟體會占用該裝置，主系統要使用前請先按「釋放裝置」。</p>
-  <div id="cards"></div>
-</main>
-
-<main id="view-device" hidden>
-  <div class="toolbar">
-    <strong id="dev-title"></strong>
-    <span class="badge" id="dev-state"></span>
-    <span id="dev-progress" class="muted"></span>
-    <span class="spacer"></span>
-    <button id="btn-start" class="primary">▶ 開始</button>
-    <button id="btn-stop">■ 停止</button>
-    <button id="btn-release">釋放裝置</button>
-  </div>
-  <div class="tabs">
-    <button data-tab="monitor" class="active">監測</button>
-    <button data-tab="info">裝置資訊</button>
-  </div>
-
-  <section id="tab-monitor" class="monitor">
-    <aside>
-      <div class="panel">
-        <h2>任務鏈</h2>
-        <div class="row">
-          <label>循環次數 (0 = 無限)<input type="number" id="chain-loops" min="0"></label>
-          <label class="check"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
-        </div>
-        <div id="steps"></div>
-        <div id="chain-warning" class="hint warning" hidden></div>
-        <div class="row">
-          <button data-add="iq">＋ IQ</button>
-          <button data-add="sweep">＋ Sweep</button>
-          <button data-add="wait">＋ 等待</button>
+  <main>
+    <!-- ======================= 總覽 ======================= -->
+    <section class="page active" id="page-dash">
+      <div class="row mb"><h2 style="margin:0">總覽</h2><div class="sp"></div>
+        <button class="btn sm" id="btn-refresh">↻ 重新查詢裝置</button>
+        <button class="btn sm danger" id="btn-release" disabled>釋放裝置</button></div>
+      <div class="grid g3">
+        <div class="panel"><h3>裝置資訊</h3><dl class="kv" id="dev-info"></dl><div id="dev-cards"></div></div>
+        <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl></div>
+        <div class="panel"><h3>主機</h3><dl class="kv" id="host-info"></dl></div>
+      </div>
+      <div class="grid g3 mt">
+        <div class="panel"><h3>RX 能力範圍</h3><dl class="kv" id="range-info"></dl></div>
+        <div class="panel"><h3>目前 RX 狀態</h3><dl class="kv" id="rx-info"></dl></div>
+        <div class="panel"><h3>Spur 校正（flash）</h3><dl class="kv" id="cal-info"></dl></div>
+      </div>
+      <div class="panel mt">
+        <h3>運作速度 <span class="sp"></span><span class="hint" id="speed-src">尚無資料</span></h3>
+        <div class="tiles" id="dash-tiles"></div>
+        <div class="grid g2 mt">
+          <div class="chartbox"><canvas id="ch-sweep" height="190"></canvas></div>
+          <div class="chartbox"><canvas id="ch-iq" height="190"></canvas></div>
         </div>
       </div>
-      <div class="panel">
-        <h2>訊息</h2>
-        <div id="log"></div>
+      <div class="grid g2 mt">
+        <div class="panel"><h3>系統負載</h3><div class="chartbox"><canvas id="ch-sys" height="190"></canvas></div></div>
+        <div class="panel"><h3>最近任務 <span class="sp"></span><button class="btn sm" data-goto="history">全部紀錄 →</button></h3>
+          <div class="tblwrap" style="max-height:210px"><table id="recent-runs"></table></div></div>
       </div>
-    </aside>
+    </section>
 
-    <div class="plots">
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Sweep 即時接收</h2>
-          <select id="sweep-step"></select>
-          <span id="sweep-meta" class="muted"></span>
-          <span class="spacer"></span>
-          <label class="check"><input type="checkbox" data-trace="avg" checked><i class="key s1"></i>AVG</label>
-          <label class="check"><input type="checkbox" data-trace="max" checked><i class="key s2"></i>MAX</label>
-          <label class="check"><input type="checkbox" data-trace="hold" checked><i class="key s3"></i>Max hold</label>
-          <button id="btn-hold">清除 hold</button>
-          <button id="btn-zoom">全範圍</button>
+    <!-- ======================= 即時 Sweep ======================= -->
+    <section class="page" id="page-sweep">
+      <h2>即時 Sweep</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel">
+            <h3>Sweep 設定</h3>
+            <div class="form" id="sweep-form"></div>
+            <div class="calc mt" id="sweep-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="sweep-start">▶ 開始 Sweep</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+            </div>
+            <div class="hint mt">Sweep 次數 0 = 持續執行直到按下停止。停止會等目前這一次掃描做完。</div>
+            <div class="hint warn mt need-device"></div>
+          </div>
         </div>
-        <canvas id="spectrum" height="260"></canvas>
-        <canvas id="waterfall" height="160"></canvas>
-        <div class="muted hint">在頻譜上拖曳可放大；雙擊回全範圍。瀑布圖顯示 AVG，最新的在最上方。</div>
-      </div>
-      <div class="panel">
-        <div class="panel-head">
-          <h2>IQ 時頻圖</h2>
-          <span class="muted">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span>
-          <span class="spacer"></span>
-          <span class="scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span>
+        <div>
+          <div class="tiles mb" id="sweep-tiles"></div>
+          <div class="panel tight">
+            <div class="row mb">
+              <select id="sweep-step" style="width:auto" title="顯示哪個 sweep 步驟"></select>
+              <label class="chk"><input type="checkbox" data-trace="avg" checked><i class="key" style="background:var(--accent)"></i>AVG</label>
+              <label class="chk"><input type="checkbox" data-trace="max" checked><i class="key" style="background:var(--orange)"></i>MAX</label>
+              <label class="chk"><input type="checkbox" data-trace="hold" checked><i class="key" style="background:var(--ok)"></i>Max hold</label>
+              <div class="sp"></div>
+              <button class="btn sm" id="btn-hold">清除 hold</button>
+              <button class="btn sm" id="btn-zoom">全範圍</button>
+            </div>
+            <div class="specwrap">
+              <canvas id="spectrum" height="320"></canvas>
+              <canvas id="waterfall"></canvas>
+              <div class="specinfo" id="sweep-meta" hidden></div>
+            </div>
+            <div class="row mt"><span class="hint">峰值 (MAX)：</span><span class="mono hint" id="peak-list">-</span></div>
+            <div class="hint">在頻譜上拖曳可放大；雙擊回全範圍。瀑布圖顯示 AVG，最新的在最上方。</div>
+          </div>
+          <div class="panel mt"><h3>階段耗時（Sweep 步驟，單位 ms）</h3><div class="tblwrap"><table id="sweep-stages"></table></div></div>
         </div>
-        <div id="iq-grid"></div>
       </div>
-      <div class="panel">
-        <div class="panel-head">
-          <h2>階段耗時與速度</h2><span class="spacer"></span>
-          <button id="btn-reset-stats">重置統計</button>
-        </div>
-        <div id="speed-tiles"></div>
-        <h3>最近一個完整循環的時間軸</h3>
-        <div id="timeline"></div>
-        <div class="table-wrap"><table id="stats">
-          <thead><tr><th>步驟</th><th>階段</th><th>次數</th><th>最近</th><th>平均</th><th>最小</th><th>p95</th><th>最大</th></tr></thead>
-          <tbody></tbody>
-        </table></div>
-        <div class="muted hint">時間單位 ms。「背景」階段在另一個執行緒運算，不計入步驟時間。</div>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section id="tab-info" hidden>
-    <div class="info-grid">
-      <div class="panel"><h2>韌體與硬體</h2><table id="info-hw"></table></div>
-      <div class="panel"><h2>RX 能力範圍</h2><table id="info-range"></table></div>
-      <div class="panel"><h2>目前狀態</h2><table id="info-now"></table></div>
-      <div class="panel"><h2>Spur 校正（flash）</h2><table id="info-cal"></table></div>
-    </div>
-  </section>
-</main>
+    <!-- ======================= IQ ======================= -->
+    <section class="page" id="page-iq">
+      <h2>IQ 擷取</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel">
+            <h3>擷取設定</h3>
+            <div class="form" id="iq-form"></div>
+            <div class="calc mt" id="iq-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="iq-start">▶ 開始擷取</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+            </div>
+            <div class="hint mt">循環次數 0 = 持續執行直到按下停止。IQ 資料不存檔，只算時頻圖與速度。</div>
+            <div class="hint warn mt need-device"></div>
+          </div>
+        </div>
+        <div>
+          <div class="tiles mb" id="iq-tiles"></div>
+          <div class="panel">
+            <h3>IQ 時頻圖 <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
+              <span class="scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span></h3>
+            <div id="iq-grid"><div class="empty">尚無 IQ 資料</div></div>
+          </div>
+          <div class="panel mt"><h3>階段耗時（IQ 步驟，單位 ms）</h3><div class="tblwrap"><table id="iq-stages"></table></div></div>
+        </div>
+      </div>
+    </section>
 
+    <!-- ======================= 任務串 ======================= -->
+    <section class="page" id="page-chain">
+      <h2>任務串</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel">
+            <h3>任務串設定</h3>
+            <div class="form">
+              <label class="field"><span>循環次數 (0 = 無限)</span><input type="number" id="chain-loops" min="0"></label>
+              <label class="chk" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
+              <div class="field full"><span>Quick tune（套用到所有 Sweep / IQ 步驟）</span>
+                <div class="row"><button class="btn sm" data-bulk="quick">全部使用 quick tune</button>
+                  <button class="btn sm" data-bulk="normal">全部使用一般方式</button></div></div>
+              <label class="field full"><span>已儲存的任務串</span>
+                <div class="row"><select id="preset-select" style="flex:1"></select>
+                  <button class="btn sm" id="preset-load">載入</button><button class="btn sm danger" id="preset-delete">刪除</button></div></label>
+            </div>
+            <div class="row mt">
+              <button class="btn" data-add="sweep">＋ Sweep</button>
+              <button class="btn" data-add="iq">＋ IQ</button>
+              <button class="btn" data-add="wait">＋ 等待</button>
+            </div>
+            <div class="row mt">
+              <button class="btn" data-act="save-preset">💾 儲存</button>
+              <button class="btn" data-act="export">⇩ 匯出 JSON</button>
+              <button class="btn" data-act="import">⇪ 匯入</button>
+              <button class="btn" data-act="load-default">預設</button>
+            </div>
+            <div class="row mt">
+              <button class="btn primary" id="chain-start">▶ 執行任務串</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+            </div>
+            <div class="hint mt" id="chain-progress"></div>
+            <div class="hint warn mt" id="chain-warning"></div>
+            <div class="hint warn mt need-device"></div>
+          </div>
+          <div class="panel mt"><h3>訊息</h3><div id="log"><div class="muted">—</div></div></div>
+        </div>
+        <div>
+          <div class="panel"><h3>任務列表 <span class="sp"></span><span class="hint" id="chain-summary"></span></h3><div id="steps"></div></div>
+          <div class="panel mt"><h3>整體運作速度 <span class="sp"></span><span class="hint" id="chain-src"></span>
+            <button class="btn sm" id="btn-reset-stats">重置統計</button></h3>
+            <div class="tiles" id="chain-tiles"><div class="empty">尚未執行</div></div>
+            <div class="chartbox mt"><canvas id="ch-cycle" height="170"></canvas></div></div>
+          <div class="panel mt"><h3>最近一個完整循環的時間軸 <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
+            <div class="gantt" id="timeline"></div></div>
+          <div class="panel mt"><h3>各任務分析</h3><div class="tblwrap"><table id="per-task"></table></div>
+            <div class="hint mt">核心時間 = IQ 擷取、sweep 接收（含首次）；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。</div></div>
+          <div class="panel mt"><h3>階段耗時（單位 ms）</h3><div class="tblwrap"><table id="stats"></table></div>
+            <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
+          <div class="panel mt"><h3>執行明細 <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
+            <div class="tblwrap" style="max-height:320px"><table id="run-records"></table></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= 歷史 ======================= -->
+    <section class="page" id="page-history">
+      <h2>歷史紀錄</h2>
+      <div class="grid side">
+        <div class="panel">
+          <div class="row mb"><select id="hist-filter" style="flex:1">
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option></select>
+            <button class="btn sm" id="hist-refresh">↻</button></div>
+          <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
+          <div class="row mt"><button class="btn" id="hist-compare">比較勾選的紀錄</button>
+            <button class="btn danger" id="hist-delete">刪除勾選</button></div>
+          <div class="hint mt">每次任務結束（完成、停止或出錯）都會記一筆，保留最近 100 筆，存在 data/history.json。</div>
+        </div>
+        <div class="panel"><div id="hist-view"><div class="empty">選擇左側紀錄以檢視；勾選兩筆以上可比較不同配置的速度</div></div></div>
+      </div>
+    </section>
+
+    <!-- ======================= 設定 ======================= -->
+    <section class="page" id="page-settings">
+      <h2>顯示設定</h2>
+      <div class="panel" style="max-width:560px">
+        <div class="form">
+          <label class="field"><span>畫面更新間隔</span><select id="set-interval">
+            <option value="100">100 ms</option><option value="200">200 ms</option>
+            <option value="500">500 ms</option><option value="1000">1 s</option></select></label>
+          <label class="field"><span>趨勢圖時間範圍</span><select id="set-window">
+            <option value="120">2 分鐘</option><option value="300">5 分鐘</option>
+            <option value="600">10 分鐘</option><option value="1800">30 分鐘</option></select></label>
+          <label class="field"><span>時頻圖／瀑布圖色階</span><select id="set-colormap">
+            <option value="rainbow">藍綠黃橙紅</option><option value="blue">單色藍</option><option value="inferno">Inferno</option>
+            <option value="gray">灰階</option></select></label>
+          <span></span>
+          <label class="field"><span>色階下限 (dBFS)</span><input type="number" id="set-dbmin" step="5"></label>
+          <label class="field"><span>色階上限 (dBFS)</span><input type="number" id="set-dbmax" step="5"></label>
+          <label class="field"><span>頻譜縱軸下限 (dBFS)</span><input type="number" id="set-ymin" step="5"></label>
+          <label class="field"><span>頻譜縱軸上限 (dBFS)</span><input type="number" id="set-ymax" step="5"></label>
+        </div>
+        <div class="hint mt">設定存在瀏覽器（localStorage），每台電腦各自保存。</div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast"></div>
 <div id="tooltip" hidden></div>
 <input type="file" id="import-file" accept=".json,application/json" hidden>
 <script src="app.js"></script>
