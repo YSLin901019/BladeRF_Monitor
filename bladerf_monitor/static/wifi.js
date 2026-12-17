@@ -68,13 +68,22 @@ function wifiCalc(f) {
     f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + narrow + iwaveBandwidthWarning(f) + warn;
 }
 
-/** 頻道數被 libbladeRF（不是影像）限制時說明原因。 */
+/** 頻道數被影像或 libbladeRF 限制時，說明是哪一邊。 */
+function wifiLimitNote(info) {
+  const iwave = info?.iwave;
+  if (!iwave?.supported || iwave.library_wifi === iwave.image_wifi) return "";
+  if (iwave.library_wifi < iwave.image_wifi)
+    return `板子上的影像可同時解 ${iwave.image_wifi} 個頻道，但目前載入的 libbladeRF 只支援 ${iwave.library_wifi} 個。`;
+  const image = info.fpga_images?.length === 1 ? `（${info.fpga_images[0]}）` : "";
+  return `板子目前執行的 FPGA 影像${image}一次只能解 ${iwave.image_wifi} 個頻道，更換 libbladeRF 不會增加。` +
+    "如果剛把新影像寫進 flash，要拔掉板子的電源再接回才會生效。";
+}
+
 function renderWifiLimit() {
-  const iwave = state.info?.iwave;
-  const limited = iwave?.supported && iwave.library_wifi < iwave.image_wifi && !bandPlan(state.wifiForm.band)?.dual;
-  $("#wifi-limit").hidden = !limited;
-  if (limited) $("#wifi-limit span").textContent =
-    `板子上的影像可同時解 ${iwave.image_wifi} 個頻道，但目前載入的 libbladeRF 只支援 ${iwave.library_wifi} 個。`;
+  const note = bandPlan(state.wifiForm.band)?.dual ? "" : wifiLimitNote(state.info);
+  $("#wifi-limit").hidden = !note;
+  $("#wifi-limit span").textContent = note;
+  $("#wifi-limit button").hidden = !note || state.info.iwave.library_wifi > state.info.iwave.image_wifi;   // 只有換 libbladeRF 有用時才顯示
 }
 
 function wifiChain() {

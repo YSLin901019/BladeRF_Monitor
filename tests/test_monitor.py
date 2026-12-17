@@ -897,6 +897,13 @@ class DjiPageTest(unittest.TestCase):
         self.assertEqual(shown(False, {"dwells": 3}), ["—"] * 4)       # 沒開 DJI
         self.assertEqual(shown(True, None), ["—"] * 4)                 # 沒有完成任何停留
 
+    def test_channel_limit_names_the_side_to_change(self):
+        note = lambda image, library: self.run_js(f"""wifiLimitNote({{ fpga_images: ["v1.0.2-xA4"],
+            iwave: {{ supported: true, image_wifi: {image}, library_wifi: {library} }} }})""")
+        self.assertEqual(note(3, 3), "")
+        self.assertIn("libbladeRF 只支援 1 個", note(3, 1))
+        self.assertIn("FPGA 影像（v1.0.2-xA4）一次只能解 1 個頻道", note(1, 3))
+
     def test_target_rows(self):
         base = {"t": 1, "phy": "dsss", "channel": 6, "antenna": 0, "count": 2, "per_s": 1.5, "lost": False}
         targets = [{**base, "type": "wifi", "id": None, "source": "aa", "odid": {"lat_deg": 0, "lon_deg": 0, "speed_h_mps": 0}},
