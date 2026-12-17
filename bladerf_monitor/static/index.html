@@ -152,7 +152,10 @@
 
     <!-- ======================= WiFi 解碼 ======================= -->
     <section class="page" id="page-wifi">
-      <h2>WiFi 解碼（DSSS / OFDM）</h2>
+      <div class="row mb"><h2>WiFi 解碼（DSSS / OFDM）</h2>
+        <div class="tabs" id="wifi-view" role="group" aria-label="檢視">
+          <button data-view="targets" data-help="wifi/view-targets">目標</button>
+          <button data-view="status" data-help="wifi/view-status">運行狀況</button></div></div>
       <div class="grid side">
         <div>
           <div class="panel">
@@ -167,17 +170,27 @@
             <div class="hint mt">DSSS 在 FPGA 內解到 FCS；OFDM 由 FPGA 切出視窗、主機用一個執行緒解碼。FPGA 只把帶 OpenDroneID 的 DSSS frame 送給主機，其餘只計數。</div>
             <div class="hint warn mt need-device"></div>
           </div>
-          <div class="panel mt">
+          <div class="panel mt in-status">
             <h3><span data-help="bench/run">解碼速度測試</span></h3>
             <div class="hint">用內附的 53 個實錄 OFDM 視窗與兩段模擬串流量主機的解碼速度，不需要裝置。</div>
             <div class="row mt"><button class="btn" id="bench-start" disabled>▶ 執行速度測試</button></div>
             <div class="hint warn mt" id="bench-note" role="status"></div>
           </div>
         </div>
-        <div>
+        <div class="in-targets">
+          <div class="row mb"><span class="hint">從開始任務或重置後累計，不存檔</span><span class="sp"></span>
+            <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
+          <div class="tiles mb" id="wifi-target-tiles"></div>
+          <div class="panel"><h3><span data-help="wifi/targets">收到的目標</span> <span class="sp"></span><span class="hint">最近收到的在上</span></h3>
+            <div class="tblwrap" style="max-height:420px"><table id="wifi-targets"></table></div></div>
+          <div class="panel mt"><h3><span data-help="wifi/frames">解出的 frame</span> <span class="hint" id="wifi-frames-note"></span><span class="sp"></span>
+              <label class="chk" data-help="wifi/all-frames"><input type="checkbox" id="wifi-all-frames">含一般 Wi-Fi</label></h3>
+            <div class="tblwrap" style="max-height:420px"><table id="wifi-frames"></table></div></div>
+        </div>
+        <div class="in-status">
           <div class="row mb"><span class="hint" id="wifi-src"></span><span class="sp"></span>
             <select id="wifi-step" style="width:auto" aria-label="顯示哪個解碼步驟" data-help="wifi/step" hidden></select>
-            <button class="btn sm" id="wifi-reset" data-help="wifi/reset">重置統計</button></div>
+            <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
           <div class="tiles mb" id="wifi-tiles"></div>
           <div class="panel"><h3><span data-help="wifi/channels">各頻道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
             <div class="tblwrap"><table id="wifi-channels"></table></div>
@@ -194,8 +207,6 @@
               <div class="chartbox"><canvas id="ch-wifi-extra" height="180"></canvas></div>
               <div class="chartbox"><canvas id="ch-wifi-cpu" height="180"></canvas></div>
             </div></div>
-          <div class="panel mt"><h3><span data-help="wifi/frames">解出的 frame</span> <span class="sp"></span><span class="hint">最近 300 筆，新的在上；不存檔</span></h3>
-            <div class="tblwrap" style="max-height:320px"><table id="wifi-frames"></table></div></div>
           <div class="panel mt"><h3><span data-help="bench/run">解碼速度測試結果</span> <span class="sp"></span><span class="hint" id="bench-src"></span></h3>
             <div class="tiles" id="bench-tiles"></div>
             <div class="tblwrap mt"><table id="bench-table"></table></div></div>

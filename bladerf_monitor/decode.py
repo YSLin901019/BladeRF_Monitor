@@ -29,6 +29,9 @@ MAX_WIFI_CHANNELS = 3
 BOTH_ANTENNAS = 2
 
 FRAME_LIMIT = 300  # 保留最近幾筆解出的 frame
+TARGET_LIMIT = 100  # 超過時移除最久沒收到的目標
+# 收聽這麼久都沒收到就當作消失。實測持續發送的目標，間隔 95% 在 4 秒內，偶爾超過 8 秒
+TARGET_LOST_S = 10.0
 
 _MGMT_SUBTYPES = {0: "Association Request", 1: "Association Response", 2: "Reassociation Request",
                   3: "Reassociation Response", 4: "Probe Request", 5: "Probe Response", 8: "Beacon",
@@ -179,8 +182,27 @@ class DecodeCollector:
         }
 
 
+def _target_key(frame: dict) -> str | None:
+    """這個 frame 來自哪個目標（無人機）；一般 Wi-Fi 與解碼失敗的 DJI 封包不是目標。"""
+    if frame["type"] == "dji":
+        return f"dji:{frame['aircraft_id']}" if frame["valid"] else None
+    return f"odid:{frame['source']}" if frame.get("odid") else None
+
+
+def _update_target(target: dict, frame: dict) -> None:
+    """併入目標最新的一筆。一則 OpenDroneID 可能只帶部分欄位，沒帶到的保留先前的值。"""
+    target["count"] = target.get("count", 0) + 1
+    target.update({k: frame[k] for k in ("t", "type", "phy", "channel", "antenna")})
+    if frame["type"] == "dji":
+        target.update(mhz=frame["mhz"], id=frame["aircraft_id"])
+        return
+    odid = target.setdefault("odid", {})
+    odid.update({k: v for k, v in frame["odid"].items() if v not in (None, "")})
+    target.update(source=frame["source"], id=odid.get("serial"))
+
+
 class DecodeLog:
-    """各解碼步驟的累計與最近解出的 frame（執行緒安全）。"""
+    """各解碼步驟的累計、收到的目標與最近解出的 frame（執行緒安全）。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -192,6 +214,8 @@ class DecodeLog:
         with self._lock:
             self._seq = 0
             self._steps: dict[int, dict] = {}
+            self._listen_s = 0.0  # 所有解碼步驟的收聽時間
+            self._targets: dict[str, dict] = {}  # 依最後收到的時間排列，最新的在最後
             self._frames.clear()  # 序號繼續遞增，瀏覽器據此只取新的
 
     def add(self, index: int, step: dict, dwell: dict, frames: list[dict]) -> None:
@@ -211,9 +235,20 @@ class DecodeLog:
                 for row in dwell[kind]:
                     _accumulate(entry[kind].setdefault((row["channel"], row["antenna"]), {}), row)
             entry["last"] = dwell
+            started = self._listen_s
+            self._listen_s += dwell["dwell_s"]
             for frame in frames:
                 self._frame_seq += 1
                 self._frames.append({"seq": self._frame_seq, "step": index, **frame})
+                key = _target_key(frame)
+                if key is None:
+                    continue
+                target = self._targets.pop(key, {"key": key, "since_s": started})
+                _update_target(target, frame)
+                target["last_s"] = self._listen_s
+                self._targets[key] = target
+                if len(self._targets) > TARGET_LIMIT:
+                    del self._targets[next(iter(self._targets))]
 
     def snapshot(self, frames_since: int = 0) -> dict:
         with self._lock:
@@ -221,6 +256,10 @@ class DecodeLog:
                 "steps": [{**e, "counts": dict(e["counts"]), "results": dict(e["results"]),
                            "wifi": _copy_rows(e["wifi"]), "dji": _copy_rows(e["dji"])}
                           for _, e in sorted(self._steps.items())],
+                "targets": [{**t, "per_s": t["count"] / (self._listen_s - t["since_s"]),
+                             "lost": self._listen_s - t["last_s"] >= TARGET_LOST_S,
+                             **({"odid": dict(t["odid"])} if "odid" in t else {})}
+                            for t in reversed(self._targets.values())],
                 "frames": [f for f in self._frames if f["seq"] > frames_since],
                 "frame_seq": self._frame_seq,
             }

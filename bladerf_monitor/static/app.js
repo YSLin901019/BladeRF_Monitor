@@ -21,7 +21,8 @@ const state = {
   page: "dash", serial: null, info: null, devices: [], lib: null,
   status: null, live: null, chain: null, defaultChain: null, defaultIwaveChain: null, presets: {},
   bands: null, fpga: null, fpgaImage: readStorage("fpgaImage").id || "", bench: null,
-  wifiStep: null, wifiFrames: [], wifiFrameSeq: 0,
+  wifiStep: null, wifiFrames: [], wifiFrameSeq: 0, wifiAllFrames: false,
+  wifiView: readStorage("wifiView").name === "status" ? "status" : "targets",
   iqSince: 0, sweepSince: 0, sweepStep: null, view: null,
   sweep: null, waterfall: [], waterfallKey: "", iqCards: new Map(),
   libraries: null, restarting: false,
@@ -1828,7 +1829,9 @@ function bind() {
   $("#iq-start").onclick = guard(async () => { const { chain, label } = iqChain(); await start(chain, "iq", label); });
   $("#wifi-start").onclick = guard(async () => { const { chain, label } = wifiChain(); await start(chain, "wifi", label); });
   $("#wifi-step").onchange = (e) => { state.wifiStep = e.target.value === "" ? null : Number(e.target.value); renderWifiPage(); };
-  $("#wifi-reset").onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; });
+  $$("[data-wifi-reset]").forEach((b) => { b.onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; }); });
+  $$("#wifi-view button").forEach((b) => { b.onclick = () => setWifiView(b.dataset.view); });
+  $("#wifi-all-frames").onchange = (e) => { state.wifiAllFrames = e.target.checked; renderWifiPage(); };
   $("#bench-start").onclick = guard(async () => { state.bench = await api("/api/bench/start", {}); await refreshBench(); });
   $("#fpga-image").onchange = (e) => { state.fpgaImage = e.target.value; writeStorage("fpgaImage", { id: e.target.value }); renderFpga(); };
   $("#chain-start").onclick = guard(async () => {

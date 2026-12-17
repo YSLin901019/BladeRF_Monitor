@@ -339,7 +339,64 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual([f["seq"] for f in snap["frames"]], [1, 2])
         self.assertEqual(len(log.snapshot(1)["frames"]), 1)
         log.reset()
-        self.assertEqual(log.snapshot(), {"steps": [], "frames": [], "frame_seq": 2})
+        self.assertEqual(log.snapshot(), {"steps": [], "targets": [], "frames": [], "frame_seq": 2})
+
+
+class TargetTest(unittest.TestCase):
+    """解出的 frame 併成一架一列的目標。"""
+
+    def add(self, log, *frames):
+        step = decode_step(dji=True)
+        dwell = DecodeCollector(step).finish(DecodeStats(), 0.12, 0.03)
+        log.add(0, step, dwell, [{"antenna": 0, **f} for f in frames])
+
+    def wifi(self, t, source, odid, phy="dsss"):
+        return {"type": "wifi", "t": t, "phy": phy, "channel": 6, "source": source, "odid": odid}
+
+    def dji(self, t, aircraft_id, valid=True):
+        return {"type": "dji", "t": t, "phy": "dji", "channel": 1, "mhz": 2429.5, "valid": valid, "aircraft_id": aircraft_id}
+
+    def test_partial_messages_are_merged(self):
+        log = DecodeLog()
+        self.add(log, self.wifi(1, "aa", {"serial": "SN1", "lat_deg": 24.1, "lon_deg": 120.6}),
+                 self.dji(2, "1581F"), self.wifi(3, "aa", {"serial": None, "lat_deg": 24.2, "lon_deg": 120.7}, "ofdm"))
+        targets = log.snapshot()["targets"]
+        self.assertEqual([(t["id"], t["count"], t["t"]) for t in targets], [("SN1", 2, 3), ("1581F", 1, 2)])
+        self.assertEqual((targets[0]["odid"]["lat_deg"], targets[0]["phy"]), (24.2, "ofdm"))
+
+    def test_average_rate_counts_listening_time_since_first_seen(self):
+        log = DecodeLog()
+        self.add(log)                                                       # 每次停留 0.1 秒
+        self.add(log, *(self.wifi(1, "aa", {"serial": "SN1"}) for _ in range(3)))
+        self.assertAlmostEqual(log.snapshot()["targets"][0]["per_s"], 30)   # 出現之前的停留不算
+        self.add(log)
+        self.assertAlmostEqual(log.snapshot()["targets"][0]["per_s"], 15)   # 之後沒收到的停留要算
+
+    def test_silent_target_is_lost_until_heard_again(self):
+        log, lost = DecodeLog(), lambda: log.snapshot()["targets"][0]["lost"]
+        self.add(log, self.wifi(1, "aa", {"serial": "SN1"}))
+        for _ in range(99):     # 每次停留 0.1 秒
+            self.add(log)
+        self.assertFalse(lost())
+        self.add(log)
+        self.add(log)
+        self.assertTrue(lost())
+        self.add(log, self.wifi(2, "aa", {"serial": "SN1"}))
+        self.assertFalse(lost())
+
+    def test_only_drones_are_targets(self):
+        log = DecodeLog()
+        self.add(log, self.wifi(1, "router", None), self.dji(2, "", valid=False))
+        snap = log.snapshot()
+        self.assertEqual((snap["targets"], len(snap["frames"])), ([], 2))
+
+    def test_targets_outlive_their_frames_but_are_bounded(self):
+        log = DecodeLog()
+        self.add(log, self.wifi(0, "first", {"serial": "A"}), *(self.wifi(1, "router", None) for _ in range(400)))
+        self.assertEqual([t["id"] for t in log.snapshot()["targets"]], ["A"])   # frame 只留 300 筆
+        self.add(log, *(self.wifi(2, f"m{i}", {"serial": str(i)}) for i in range(100)))
+        targets = log.snapshot()["targets"]
+        self.assertEqual((len(targets), targets[0]["id"], targets[-1]["id"]), (100, "99", "0"))
 
 
 class FpgaTableTest(unittest.TestCase):
@@ -839,6 +896,22 @@ class DjiPageTest(unittest.TestCase):
         self.assertEqual(shown(True, {"dwells": 3}), ["未知"] * 4)     # 開了 DJI 的舊紀錄
         self.assertEqual(shown(False, {"dwells": 3}), ["—"] * 4)       # 沒開 DJI
         self.assertEqual(shown(True, None), ["—"] * 4)                 # 沒有完成任何停留
+
+    def test_target_rows(self):
+        base = {"t": 1, "phy": "dsss", "channel": 6, "antenna": 0, "count": 2, "per_s": 1.5, "lost": False}
+        targets = [{**base, "type": "wifi", "id": None, "source": "aa", "odid": {"lat_deg": 0, "lon_deg": 0, "speed_h_mps": 0}},
+                   {**base, "type": "dji", "id": "1581F", "mhz": 2429.5}]
+        rows = self.run_js(f"(globalThis.clock = String, targetRows({json.dumps(targets)}))")
+        wifi, dji = ([c["v"] if isinstance(c, dict) else c for c in row] for row in rows)
+        self.assertEqual(wifi[1:10], ["未提供", "OpenDroneID（DSSS）", "2", "1.50", "未知", "—", "0.0", "—", None])   # 0 是數值，不是沒收到
+        self.assertEqual((dji[1:6], dji[10]), (["1581F", "DJI DroneID", "2", "1.50", None], "2429.5 MHz · RX1"))
+        states = self.run_js("""[[true, false], [true, true], [false, false], [false, true]].map(([running, lost]) =>
+            (state.running = running, targetState({ lost })))""")
+        self.assertEqual(states, ["live", "lost", "idle", "lost"])
+        missing = self.run_js("""[...TARGET_HEADERS.map((x) => [].concat(x)[0]).map((t) => HELP[`col#wifi-targets/${t}`] ? "" : `col/${t}`),
+            "tile/目標數", "tile/最近收到", "tile/OpenDroneID", "wifi/targets", "wifi/view-targets", "wifi/view-status", "wifi/all-frames"]
+            .filter((key) => key && !HELP[key])""")
+        self.assertEqual(missing, [])
 
     def test_labels_have_help(self):
         missing = self.run_js("""[...DJI_METRICS.flatMap(([label]) => [`tile/${label}`, `cmp/${label}${label === "DJI 解出比例" ? " %" : ""}`]), "wifi/dji",

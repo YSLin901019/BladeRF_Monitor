@@ -137,7 +137,6 @@ function wifiTiles(entry) {
     ["OFDM FCS 正確", setup.ofdm ? c.ofdm_ok.toLocaleString() : null, "個"],
     ["DSSS 找到 SFD", setup.dsss ? fx(c.dsss_sfd / s, 1) : null, "個/s"],
     ["DSSS FCS 正確", setup.dsss ? c.dsss_fcs_ok.toLocaleString() : null, "個", { sub: setup.dsss ? `${fx(c.dsss_fcs_ok / s, 1)} 個/s` : "" }],
-    ["OpenDroneID", c.odid.toLocaleString(), "筆"],
     ...(setup.dji ? [
       ["DJI 封包數", c.dji_packets.toLocaleString(), "個", { sub: `${fx(c.dji_packets / s, 2)} 個/s` }],
       ["DJI 解出數", c.dji_decoded.toLocaleString(), "個"],
@@ -238,8 +237,60 @@ function odidSummary(o) {
     || `OpenDroneID（${o.present.join("、") || "沒有可用的訊息"}）`;
 }
 
-function wifiFrameRows() {
-  return state.wifiFrames.slice().reverse().map((f) => f.type === "dji"
+// ── 目標 ────────────────────────────────────────────────
+/** OpenDroneID 規定 0, 0 代表位置未知。 */
+const position = (lat, lon) => lat == null || lon == null ? null
+  : { v: lat || lon ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : "未知", cls: lat || lon ? "fold" : "muted" };
+
+/** 目標現在還收不收得到。停止收聽後無從判斷，不能說成消失。 */
+const targetState = (t) => t.lost ? "lost" : state.running ? "live" : "idle";
+const TARGET_STATES = { live: "● 收到中", lost: "○ 已消失", idle: "■ 已停止" };
+
+function targetTiles(decode) {
+  const targets = decode.targets, total = (key) => decode.steps.reduce((sum, s) => sum + s.counts[key], 0);
+  const states = Object.entries(TARGET_STATES).map(([key, name]) => [name, targets.filter((t) => targetState(t) === key).length])
+    .filter(([, n]) => n).map(([name, n]) => `${name} ${n}`).join(" · ");
+  return [
+    ["目標數", targets.length.toLocaleString(), "個", { big: true, sub: targets.length ? states : "" }],
+    ["最近收到", targets.length ? clock(targets[0].t) : "—", ""],
+    ["OpenDroneID", total("odid").toLocaleString(), "筆"],
+    ["DJI 解出數", decode.steps.some((s) => s.setup.dji) ? total("dji_decoded").toLocaleString() : null, "個"],
+  ];
+}
+
+function targetRows(targets) {
+  return targets.map((t) => {
+    const o = t.odid || {};
+    const notes = [o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id].filter(Boolean).join(" · ");
+    const now = targetState(t);
+    const row = [{ v: `${TARGET_STATES[now]}\n${clock(t.t)}`, cls: `state ${now}` }, t.id || { v: "未提供", cls: "muted" },
+      { v: t.type === "dji" ? "DJI DroneID" : `OpenDroneID（${t.phy.toUpperCase()}）`, cls: "fold" }, t.count.toLocaleString(), fx(t.per_s, 2),
+      position(o.lat_deg, o.lon_deg), o.alt_geo_m == null ? "—" : fx(o.alt_geo_m, 1), o.speed_h_mps == null ? "—" : fx(o.speed_h_mps, 1),
+      o.direction_deg == null ? "—" : fx(o.direction_deg, 0), position(o.operator_lat_deg, o.operator_lon_deg),
+      `${t.type === "dji" ? `${fx(t.mhz, 1)} MHz` : `ch ${t.channel}`} · RX${t.antenna + 1}`,
+      t.source, notes ? { v: notes, cls: "wrap" } : "—"];
+    return Object.assign(row, { rowClass: now === "lost" ? "lost" : "" });
+  });
+}
+const TARGET_HEADERS = ["狀態", "序號 / ID", "類型", ["次數", "num"], ["平均 筆/s", "num"], "位置", ["高度 m", "num"], ["速度 m/s", "num"], ["航向 °", "num"],
+  "操作者位置", "接收", "來源位址", "說明"];
+
+/** 一般 Wi-Fi 的管理 frame 也會解出來，不是目標。 */
+const isDroneFrame = (f) => f.type === "dji" || Boolean(f.odid);
+
+function renderWifiTargets(empty) {
+  const decode = state.live?.decode;
+  const targets = decode?.targets || [];
+  fillTiles($("#wifi-target-tiles"), decode?.steps.length ? targetTiles(decode) : [], empty);
+  fillTable($("#wifi-targets"), TARGET_HEADERS, targetRows(targets), decode?.steps.length ? "還沒有收到帶 OpenDroneID 或 DJI DroneID 的目標" : empty);
+  const frames = state.wifiAllFrames ? state.wifiFrames : state.wifiFrames.filter(isDroneFrame);
+  const others = state.wifiFrames.length - frames.length;
+  $("#wifi-frames-note").textContent = `最近 ${WIFI_FRAME_LIMIT} 筆` + (others ? `，其中 ${others} 筆一般 Wi-Fi 未列出` : "");
+  fillTable($("#wifi-frames"), WIFI_FRAME_HEADERS, wifiFrameRows(frames), "還沒有解出 frame");
+}
+
+function wifiFrameRows(frames) {
+  return frames.slice().reverse().map((f) => f.type === "dji"
     ? [clock(f.t), "DJI", `${fx(f.mhz, 1)} MHz`, `RX${f.antenna + 1}`, f.valid ? "DroneID" : "DroneID（解碼失敗）", "—", "—", "—",
       { v: f.aircraft_id, cls: "wrap" }]
     : [clock(f.t), f.phy.toUpperCase(), `ch ${f.channel}`, `RX${f.antenna + 1}`,
@@ -297,7 +348,39 @@ function wifiSeries(fields) {
     points: runs.filter((r) => r[field] != null).map((r) => [r.t, r[field], `${r.run}.${r.step}`]) }));
 }
 
+/** 有資料沒能解碼；看目標時也要知道，因為可能因此漏掉目標。 */
+const decodeLoss = (steps) => steps.reduce((sum, { counts: c }) =>
+  sum + c.ofdm_dropped + c.ofdm_overflow + c.ofdm_incomplete + c.dji_dropped, 0);
+
+function setWifiView(view) {
+  state.wifiView = view;
+  writeStorage("wifiView", { name: view });
+  renderWifiPage();
+}
+
+function renderWifiViews() {
+  $("#page-wifi").dataset.view = state.wifiView;
+  const decode = state.live?.decode;
+  const lost = decodeLoss(decode?.steps || []);
+  for (const button of $$("#wifi-view button")) {
+    const { view } = button.dataset;
+    button.setAttribute("aria-pressed", view === state.wifiView);
+    if (view === "targets") button.textContent = decode?.targets.length ? `目標 ${decode.targets.length}` : "目標";
+    else {
+      button.textContent = lost ? "▲ 運行狀況" : "運行狀況";
+      button.classList.toggle("warn", lost > 0);
+    }
+  }
+}
+
 function renderWifiResults() {
+  renderWifiViews();
+  const empty = !state.serial ? "尚未連接裝置" : state.running ? "等待第一次停留結束…" : "尚無解碼資料，按「開始解碼」";
+  if (state.wifiView === "targets") renderWifiTargets(empty);
+  else renderWifiStatus(empty);
+}
+
+function renderWifiStatus(empty) {
   const live = state.live;
   const entry = wifiStep();
   const steps = live?.decode?.steps || [];
@@ -310,7 +393,6 @@ function renderWifiResults() {
       ...steps.map((s) => el("option", { value: s.step }, stepLabel(s.step, live.chain))));
     select.value = state.wifiStep ?? "";
   }
-  const empty = !state.serial ? "尚未連接裝置" : state.running ? "等待第一次停留結束…" : "尚無解碼資料，按左側「開始解碼」";
   fillTiles($("#wifi-tiles"), entry ? wifiTiles(entry) : [], empty);
   $("#wifi-src").textContent = entry ? `${stepSummary(entry.setup)} · 累計 ${duration(entry.dwell_s)}` : "";
   fillTable($("#wifi-channels"), WIFI_CHANNEL_HEADERS, entry ? wifiChannelRows(entry) : [], empty);
@@ -319,12 +401,12 @@ function renderWifiResults() {
   if (entry?.setup.dji) fillTable($("#wifi-dji"), DJI_CHANNEL_HEADERS, djiChannelRows(entry), "沒有收到 DJI 通道的計數");
   fillTable($("#wifi-funnel"), WIFI_FUNNEL_HEADERS, entry?.setup.ofdm ? wifiFunnelRows(entry) : [],
     entry && !entry.setup.ofdm ? "這個步驟沒有開 OFDM" : empty);
-  fillTable($("#wifi-frames"), WIFI_FRAME_HEADERS, wifiFrameRows(), "還沒有解出 frame");
 }
 
 function renderWifiPage() {
   const live = state.live;
   renderWifiResults();
+  if (state.wifiView !== "status") return;
   const rate = { unit: "個/s" };
   lineChart($("#ch-wifi-ofdm"), wifiSeries([["windows_per_s", "收到視窗"], ["decoded_per_s", "主機解碼"]]), { title: "OFDM（個/s，每次停留）", ...rate });
   lineChart($("#ch-wifi-dsss"), wifiSeries([["sfd_per_s", "找到 SFD"], ["fcs_ok_per_s", "FCS 正確"]]), { title: "DSSS（個/s，每次停留）", ...rate });
