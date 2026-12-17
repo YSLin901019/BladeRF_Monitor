@@ -30,8 +30,8 @@ def _group_max(data: np.ndarray, groups: int, axis: int) -> np.ndarray:
 
 
 def spectrogram(raw: np.ndarray, nfft: int = 1024, max_rows: int = 256,
-                max_cols: int = 512) -> dict:
-    """SC16_Q11 交錯 I/Q (int16) → 時頻圖與整體指標。
+                max_cols: int = 512, full_scale: float = FULL_SCALE) -> dict:
+    """交錯 I/Q（SC16_Q11 的 int16，或 iWaveRx 的 int8 配 full_scale=128）→ 時頻圖與整體指標。
 
     影像列是時間（上到下），欄是頻率（-fs/2 到 +fs/2），每格取區內最大功率，
     短脈衝不會在縮圖時消失。0 dBFS 為滿刻度單音。
@@ -44,7 +44,7 @@ def spectrogram(raw: np.ndarray, nfft: int = 1024, max_rows: int = 256,
         raise ValueError("capture is shorter than one FFT frame")
     used = raw[: frames * nfft * 2]
     iq = used.astype(np.float32).view(np.complex64).reshape(frames, nfft)
-    iq = iq * np.float32(1.0 / FULL_SCALE)
+    iq = iq * np.float32(1.0 / full_scale)
 
     window = np.hanning(nfft).astype(np.float32)
     spectra = np.fft.fft(iq * window, axis=1)
@@ -60,8 +60,9 @@ def spectrogram(raw: np.ndarray, nfft: int = 1024, max_rows: int = 256,
         "image": quantize_db(10.0 * np.log10(image + 1e-20)),
         "spectrum": quantize_db(10.0 * np.log10(_group_max(mean_spectrum, max_cols, 0) + 1e-20)),
         "rms_dbfs": float(10.0 * np.log10(sample_power + 1e-20)),
-        "peak_dbfs": float(20.0 * np.log10(max(int(np.abs(used.astype(np.int32)).max()), 1) / FULL_SCALE)),
-        "clip_pct": float(np.count_nonzero(np.abs(used[::8].astype(np.int32)) > CLIP_LEVEL)
+        "peak_dbfs": float(20.0 * np.log10(max(int(np.abs(used.astype(np.int32)).max()), 1) / full_scale)),
+        "clip_pct": float(np.count_nonzero(np.abs(used[::8].astype(np.int32))
+                                           > CLIP_LEVEL * full_scale / FULL_SCALE)
                           / max(1, used[::8].size) * 100.0),
     }
 

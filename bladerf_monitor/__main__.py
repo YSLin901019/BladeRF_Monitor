@@ -9,8 +9,7 @@ import socket
 import threading
 from pathlib import Path
 
-from . import device
-from .server import Monitor, make_server
+from . import library
 
 
 def _lan_address() -> str | None:
@@ -33,6 +32,13 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+    saved = library.Libraries(args.presets.with_name("library.json")).saved()
+    if saved:
+        library.restart(saved)
+    # 選定之後才能匯入：匯入 device 就會載入 libbladeRF
+    from . import device
+    from .server import Monitor, make_server
+
     monitor = Monitor(args.presets)
     server = make_server(args.host, args.port, monitor)
     print(f"libbladeRF {device.library_version()} ({device.library_path() or '未載入'})")
@@ -43,6 +49,7 @@ def main() -> None:
     def shutdown(*_):
         threading.Thread(target=server.shutdown, daemon=True).start()
 
+    monitor.request_restart = shutdown
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
     try:
@@ -50,6 +57,9 @@ def main() -> None:
     finally:
         server.server_close()
         monitor.close()  # 停止任務鏈並釋放裝置，讓主系統可以接手
+    if monitor.next_library is not None:
+        print("切換 libbladeRF，重新啟動…")
+        library.restart(monitor.next_library)
 
 
 if __name__ == "__main__":

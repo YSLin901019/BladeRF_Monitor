@@ -10,14 +10,15 @@ from collections import deque
 import numpy as np
 
 from . import dsp
-from .device import BladeDevice, capture_samples
+from .decode import DecodeCollector, DecodeLog
+from .device import BladeDevice, capture_samples, sweep_flag_names
 from .stats import Stats
 
 logger = logging.getLogger("bladerf_monitor.session")
 
 SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
-SOURCES = ("chain", "sweep", "iq")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取
+SOURCES = ("chain", "sweep", "iq", "wifi")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取、WiFi 解碼
 
 
 class SpectrogramWorker:
@@ -56,7 +57,8 @@ class SpectrogramWorker:
                 raw, meta = self._pending.pop(key)
             try:
                 with self._stats.timed(meta["step"], "時頻圖運算 (背景)", timeline=False):
-                    frame = dsp.spectrogram(raw)
+                    frame = dsp.spectrogram(raw.reshape(-1), full_scale=IWAVE_FULL_SCALE
+                                            if raw.dtype == np.int8 else dsp.FULL_SCALE)
             except Exception:
                 logger.exception("spectrogram failed")
                 continue
@@ -82,6 +84,7 @@ class SpectrogramWorker:
         self._thread.join(timeout=2)
 
 
+IWAVE_FULL_SCALE = 128.0  # iWaveRx 的 IQ 是 int8
 # IQ 擷取開頭連續幾個全零樣本以上才警告
 ZERO_RUN_WARN = 16
 
@@ -100,6 +103,7 @@ class Session:
         self.spectrograms = SpectrogramWorker(self.stats)
         self._sweeps: dict[int, dict] = {}
         self._sweep_seq = 0
+        self.decodes = DecodeLog()
         self._log: deque[dict] = deque(maxlen=200)
         self._progress = {"cycle": 0, "step": -1, "loops": 0}
         self._error: str | None = None
@@ -168,6 +172,9 @@ class Session:
         """
         if source not in SOURCES:
             raise ValueError("來源錯誤")
+        check = getattr(self.device, "check_steps", None)
+        if check is not None:
+            check(chain["steps"])
         with self._lock:
             if self.running:
                 raise ValueError("任務鏈執行中，請先停止")
@@ -183,12 +190,16 @@ class Session:
             self._stop.clear()
             self.stats.reset()
             self.spectrograms.clear()
+            self.decodes.reset()
             self._thread = threading.Thread(target=self._run, args=(chain,),
                                             name=f"chain-{self.serial[:8]}", daemon=True)
             self._thread.start()
 
     def stop(self, wait: float = 0.0) -> None:
         self._stop.set()
+        cancel = getattr(self.device, "cancel", None)
+        if cancel is not None:
+            cancel()
         if wait and self._thread is not None:
             self._thread.join(timeout=wait)
 
@@ -205,6 +216,7 @@ class Session:
 
     def reset_stats(self) -> None:
         self.stats.reset()
+        self.decodes.reset()
 
     def reset_hold(self) -> None:
         with self._lock:
@@ -320,6 +332,8 @@ class Session:
             amounts = self._run_iq(index, step, timer)
         elif step["type"] == "sweep":
             amounts = self._run_sweep(index, step, timer)
+        elif step["type"] == "decode":
+            amounts = self._run_decode(index, step, timer)
         else:
             with timer("等待"):
                 self._stop.wait(step["duration_ms"] / 1000.0)
@@ -330,6 +344,8 @@ class Session:
                                 partial=self._stop.is_set(), **amounts)
 
     def _run_iq(self, index: int, step: dict, timer) -> dict:
+        if step["tune"] == "iwave":
+            return self._run_iq_iwave(index, step, timer)
         rate = int(round(step["sample_rate_msps"] * 1e6))
         count = capture_samples(rate, step["duration_ms"])
         samples = 0
@@ -356,6 +372,68 @@ class Session:
                 })
         return {"samples": samples, "bytes": samples * 4, "air_s": samples / rate}
 
+    def _run_iq_iwave(self, index: int, step: dict, timer) -> dict:
+        rate = int(round(step["sample_rate_msps"] * 1e6))
+        count = int(rate * step["duration_ms"] / 1000.0)
+        samples = overruns = 0
+        for _ in range(step["repeats"]):
+            for freq_mhz in step["freqs_mhz"]:
+                if self._stop.is_set():
+                    break
+                rx1, rx2, info = self.device.capture_iq_iwave(
+                    int(round(freq_mhz * 1e6)), step["gain_db"], count, timer)
+                samples += info.num_samples
+                if info.overrun:
+                    overruns += 1
+                    self.log("warning", f"步驟 {index + 1} IQ {freq_mhz:g} MHz 掉樣本："
+                                        f"只收到 {info.num_samples:,} / {count:,} 點")
+                for channel, raw in enumerate((rx1, rx2)):
+                    self.spectrograms.submit(f"{index}:{freq_mhz:g}:{channel}", raw, {
+                        "step": index, "freq_mhz": freq_mhz, "sample_rate": rate, "channel": channel,
+                        "duration_ms": info.num_samples / rate * 1e3, "overrun": info.overrun,
+                        "time": time.time(),
+                    })
+        # 樣本數以單支天線計；每點兩支天線各 2 位元組
+        return {"samples": samples, "bytes": samples * 4, "air_s": samples / rate, "overruns": overruns}
+
+    def _run_decode(self, index: int, step: dict, timer) -> dict:
+        amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}
+        for _ in range(step["repeats"]):
+            if self._stop.is_set() and amounts["dwells"]:
+                break
+            self.device.open_iwave(timer)  # 換手另外計時，不算進停留的進出時間
+            collector = DecodeCollector(step)
+
+            def on_event(event):
+                collector.on_event(event)
+                if self._stop.is_set():  # 停止的要求可能早於停留開始，那時的 cancel 不會生效
+                    self.device.cancel()
+
+            cpu = time.process_time()
+            started = time.perf_counter()
+            stats = self.device.decode(step, on_event, timer)
+            wall = time.perf_counter() - started
+            dwell = collector.finish(stats, wall, time.process_time() - cpu)
+            if not dwell["cancelled"]:
+                self.stats.record(index, "解碼停留", dwell["dwell_s"], started)
+                self.stats.record(index, "解碼進出與收尾", wall - dwell["dwell_s"], started + dwell["dwell_s"])
+            self.decodes.add(index, step, dwell, collector.frames)
+            self._warn_decode(index, dwell)
+            amounts["dwells"] += 1
+            amounts["dwell_s"] += dwell["dwell_s"]
+            amounts["cpu_s"] += dwell["cpu_s"]
+            for key, value in dwell["counts"].items():
+                amounts[key] = amounts.get(key, 0) + value
+        return amounts
+
+    def _warn_decode(self, index: int, dwell: dict) -> None:
+        counts = dwell["counts"]
+        problems = [f"{label} {counts[key]}" for key, label in (
+            ("ofdm_dropped", "主機來不及解的 OFDM 視窗"), ("ofdm_overflow", "FPGA OFDM 溢位"),
+            ("resync_words", "串流重新同步跳過的字數")) if counts[key]]
+        if problems and not dwell["cancelled"]:
+            self.log("warning", f"步驟 {index + 1} 解碼：{'、'.join(problems)}")
+
     def _run_sweep(self, index: int, step: dict, timer) -> dict:
         done = bad = 0
         run_s = span = 0.0
@@ -369,8 +447,11 @@ class Session:
             span += result["bin_hz"] * len(result["avg"])
             if not result["ok"]:
                 bad += 1
-                self.log("warning", f"步驟 {index + 1} sweep 異常：flags=0x{result['flags']:x} "
-                                    f"steps={result['completed_steps']}/{result['steps']}")
+                reason = "、".join(sweep_flag_names(result["flags"])) or "步進數不足"
+                done_steps = result["completed_steps"]
+                self.log("warning", f"步驟 {index + 1} sweep 異常：{reason}（flags=0x{result['flags']:x}"
+                                    + (f"，步進 {done_steps}/{result['steps']}" if done_steps is not None else "")
+                                    + "）")
             self._store_sweep(index, step, result)
         amounts = {"sweeps": done, "span_hz": span, "bad": bad}
         errors = getattr(self.device, "last_stream_errors", None)
@@ -404,7 +485,7 @@ class Session:
     # ── 顯示資料 ───────────────────────────────────────────
     def live(self, iq_since: int, sweep_since: int, sweep_step: int | None,
              view_lo: float | None, view_hi: float | None, points: int,
-             runs_since: int | None = None) -> dict:
+             runs_since: int | None = None, frames_since: int = 0) -> dict:
         """瀏覽器輪詢用：狀態、統計、log，以及比 since 新的影像、頻譜與逐次紀錄。"""
         frames, keys = self.spectrograms.frames_since(iq_since)
         out = {**self.status(), "stats": self.stats.snapshot(), "iq": frames, "iq_keys": keys}
@@ -420,6 +501,7 @@ class Session:
                 else:  # 自動跟隨最新掃描的步驟
                     chosen = max(self._sweeps, key=lambda k: self._sweeps[k]["seq"])
                 entry = self._sweeps[chosen]
+        out["decode"] = self.decodes.snapshot(frames_since)
         out["sweep"] = None
         if entry is not None and entry["seq"] > sweep_since:
             traces = {}
@@ -431,7 +513,8 @@ class Session:
                 **traces, "step": chosen, "seq": entry["seq"], "left_hz": left, "width_hz": width,
                 "points": len(data), "full_lo_hz": entry["start_hz"] - entry["bin_hz"] / 2,
                 "full_hi_hz": entry["start_hz"] + (len(entry["avg"]) - 0.5) * entry["bin_hz"],
-                "ok": entry["ok"], "flags": entry["flags"], "mode": entry["mode"],
+                "ok": entry["ok"], "flags": entry["flags"],
+                "flag_names": sweep_flag_names(entry["flags"]), "mode": entry["mode"],
                 "channel": entry["channel"], "time": entry["time"],
             }
         return out

@@ -12,20 +12,21 @@
     <div class="brand">BladeRF <span>Monitor</span></div>
     <details class="menu" id="dev-menu">
       <summary class="pill" id="dev-pill"><span class="dot"></span><span class="t">偵測中…</span> ▾</summary>
-      <div><div id="device-list"></div><hr><button id="menu-release">釋放目前裝置</button></div>
+      <div><div id="device-list"></div><hr><button id="menu-release" data-help="sys/release">釋放目前裝置</button></div>
     </details>
     <span class="pill" id="job-pill"><span class="dot"></span><span class="t">閒置</span></span>
     <button class="btn sm danger" data-stop id="top-stop" hidden>■ 停止任務</button>
     <div class="grow"></div>
-    <div class="sysbox"><span>CPU <b id="sys-cpu">-</b></span><span>溫度 <b id="sys-temp">-</b></span>
-      <span>記憶體 <b id="sys-mem">-</b></span><span>負載 <b id="sys-load">-</b></span><span>RFIC <b id="sys-rfic">-</b></span></div>
-    <span class="pill" id="conn-pill"><span class="dot"></span><span class="t">連線</span></span>
+    <div class="sysbox"><span data-help="sys/cpu">CPU <b id="sys-cpu">-</b></span><span data-help="sys/temp">溫度 <b id="sys-temp">-</b></span>
+      <span data-help="sys/mem">記憶體 <b id="sys-mem">-</b></span><span data-help="sys/load">負載 <b id="sys-load">-</b></span><span data-help="sys/rfic">RFIC <b id="sys-rfic">-</b></span></div>
+    <span class="pill" id="conn-pill" data-help="sys/conn"><span class="dot"></span><span class="t">連線</span></span>
   </header>
 
   <nav id="nav">
     <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
     <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
     <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
+    <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
     <button data-page="chain"><span class="ico">⛓</span>任務串</button>
     <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
@@ -36,10 +37,13 @@
     <section class="page active" id="page-dash">
       <div class="row mb"><h2 style="margin:0">總覽</h2><div class="sp"></div>
         <button class="btn sm" id="btn-refresh">↻ 重新查詢裝置</button>
-        <button class="btn sm danger" id="btn-release" disabled>釋放裝置</button></div>
+        <button class="btn sm danger" id="btn-release" data-help="sys/release" disabled>釋放裝置</button></div>
       <div class="grid g3">
         <div class="panel"><h3>裝置資訊</h3><dl class="kv" id="dev-info"></dl><div id="dev-cards"></div></div>
-        <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl></div>
+        <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl>
+          <div class="libpick mt"><label class="hint" for="lib-select" data-help="lib/select">改用其他 libbladeRF</label>
+            <div class="row"><select id="lib-select" data-help="lib/select"></select><button class="btn sm" id="lib-apply" disabled>切換並重新啟動</button></div>
+            <div class="hint" id="lib-note" aria-live="polite"></div></div></div>
         <div class="panel"><h3>主機</h3><dl class="kv" id="host-info"></dl></div>
       </div>
       <div class="grid g3 mt">
@@ -47,17 +51,30 @@
         <div class="panel"><h3>目前 RX 狀態</h3><dl class="kv" id="rx-info"></dl></div>
         <div class="panel"><h3>Spur 校正（flash）</h3><dl class="kv" id="cal-info"></dl></div>
       </div>
+      <div class="panel mt" id="fpga-panel">
+        <h3>FPGA 資源（ALM / M10K / DSP） <span class="sp"></span>
+          <label class="hint" for="fpga-image" data-help="fpga/image">影像</label><select data-help="fpga/image" id="fpga-image" style="width:auto"></select></h3>
+        <div id="fpga-meters"></div>
+        <div class="hint warn mt" id="fpga-warn"></div>
+        <div class="hint mt">FPGA 沒有即時回報用量的功能：這是影像編譯時就固定的配置，來自 Quartus 報告。「使用中」只表示目前任務會用到的區塊，待命的區塊一樣占用資源。<span id="fpga-source"></span></div>
+        <div class="grid g2 mt">
+          <details><summary>各區塊用量與是否使用中</summary><div class="tblwrap mt" style="max-height:340px"><table id="fpga-blocks"></table></div></details>
+          <details><summary>各版影像比較</summary><div class="tblwrap mt"><table id="fpga-versions"></table></div></details>
+        </div>
+      </div>
       <div class="panel mt">
-        <h3>運作速度 <span class="sp"></span><span class="hint" id="speed-src">尚無資料</span></h3>
+        <h3><span data-help="dash/speed">運作速度</span> <span class="sp"></span><span class="hint" id="speed-src">尚無資料</span></h3>
         <div class="tiles" id="dash-tiles"></div>
         <div class="grid g2 mt">
           <div class="chartbox"><canvas id="ch-sweep" height="190"></canvas></div>
           <div class="chartbox"><canvas id="ch-iq" height="190"></canvas></div>
+          <div class="chartbox"><canvas id="ch-decode" height="190"></canvas></div>
+          <div class="chartbox"><canvas id="ch-decode-extra" height="190"></canvas></div>
         </div>
       </div>
       <div class="grid g2 mt">
         <div class="panel"><h3>系統負載</h3><div class="chartbox"><canvas id="ch-sys" height="190"></canvas></div></div>
-        <div class="panel"><h3>最近任務 <span class="sp"></span><button class="btn sm" data-goto="history">全部紀錄 →</button></h3>
+        <div class="panel"><h3><span data-help="dash/recent">最近任務</span> <span class="sp"></span><button class="btn sm" data-goto="history">全部紀錄 →</button></h3>
           <div class="tblwrap" style="max-height:210px"><table id="recent-runs"></table></div></div>
       </div>
     </section>
@@ -83,23 +100,23 @@
           <div class="tiles mb" id="sweep-tiles"></div>
           <div class="panel tight">
             <div class="row mb">
-              <select id="sweep-step" style="width:auto" title="顯示哪個 sweep 步驟"></select>
-              <label class="chk"><input type="checkbox" data-trace="avg" checked><i class="key" style="background:var(--accent)"></i>AVG</label>
-              <label class="chk"><input type="checkbox" data-trace="max" checked><i class="key" style="background:var(--orange)"></i>MAX</label>
-              <label class="chk"><input type="checkbox" data-trace="hold" checked><i class="key" style="background:var(--ok)"></i>Max hold</label>
+              <select id="sweep-step" style="width:auto" aria-label="顯示哪個 sweep 步驟" data-help="sweep/step"></select>
+              <label class="chk" data-help="sweep/avg"><input type="checkbox" data-trace="avg" checked><i class="key" style="background:var(--accent)"></i>AVG</label>
+              <label class="chk" data-help="sweep/max"><input type="checkbox" data-trace="max" checked><i class="key" style="background:var(--orange)"></i>MAX</label>
+              <label class="chk" data-help="sweep/hold"><input type="checkbox" data-trace="hold" checked><i class="key" style="background:var(--ok)"></i>Max hold</label>
               <div class="sp"></div>
-              <button class="btn sm" id="btn-hold">清除 hold</button>
-              <button class="btn sm" id="btn-zoom">全範圍</button>
+              <button class="btn sm" id="btn-hold" data-help="sweep/clear">清除 hold</button>
+              <button class="btn sm" id="btn-zoom" data-help="sweep/zoom">全範圍</button>
             </div>
             <div class="specwrap">
               <canvas id="spectrum" height="320"></canvas>
               <canvas id="waterfall"></canvas>
               <div class="specinfo" id="sweep-meta" hidden></div>
             </div>
-            <div class="row mt"><span class="hint">峰值 (MAX)：</span><span class="mono hint" id="peak-list">-</span></div>
+            <div class="row mt"><span class="hint" data-help="sweep/peaks">峰值 (MAX)：</span><span class="mono hint" id="peak-list">-</span></div>
             <div class="hint">在頻譜上拖曳可放大；雙擊回全範圍。瀑布圖顯示 AVG，最新的在最上方。</div>
           </div>
-          <div class="panel mt"><h3>階段耗時（Sweep 步驟，單位 ms）</h3><div class="tblwrap"><table id="sweep-stages"></table></div></div>
+          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（Sweep 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="sweep-stages"></table></div></div>
         </div>
       </div>
     </section>
@@ -124,11 +141,65 @@
         <div>
           <div class="tiles mb" id="iq-tiles"></div>
           <div class="panel">
-            <h3>IQ 時頻圖 <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
-              <span class="scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span></h3>
+            <h3><span data-help="iq/plot">IQ 時頻圖</span> <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
+              <span class="scale" data-help="iq/scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span></h3>
             <div id="iq-grid"><div class="empty">尚無 IQ 資料</div></div>
           </div>
-          <div class="panel mt"><h3>階段耗時（IQ 步驟，單位 ms）</h3><div class="tblwrap"><table id="iq-stages"></table></div></div>
+          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（IQ 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="iq-stages"></table></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= WiFi 解碼 ======================= -->
+    <section class="page" id="page-wifi">
+      <h2>WiFi 解碼（DSSS / OFDM）</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel">
+            <h3>解碼設定</h3>
+            <div class="form" id="wifi-form"></div>
+            <div class="calc mt" id="wifi-calc"></div>
+            <div class="hint warn" id="wifi-limit" hidden><span></span> <button class="link" data-goto="dash">到總覽切換</button></div>
+            <div class="row mt">
+              <button class="btn primary" id="wifi-start">▶ 開始解碼</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+            </div>
+            <div class="hint mt">DSSS 在 FPGA 內解到 FCS；OFDM 由 FPGA 切出視窗、主機用一個執行緒解碼。FPGA 只把帶 OpenDroneID 的 DSSS frame 送給主機，其餘只計數。</div>
+            <div class="hint warn mt need-device"></div>
+          </div>
+          <div class="panel mt">
+            <h3><span data-help="bench/run">解碼速度測試</span></h3>
+            <div class="hint">用內附的 53 個實錄 OFDM 視窗與兩段模擬串流量主機的解碼速度，不需要裝置。</div>
+            <div class="row mt"><button class="btn" id="bench-start" disabled>▶ 執行速度測試</button></div>
+            <div class="hint warn mt" id="bench-note" role="status"></div>
+          </div>
+        </div>
+        <div>
+          <div class="row mb"><span class="hint" id="wifi-src"></span><span class="sp"></span>
+            <select id="wifi-step" style="width:auto" aria-label="顯示哪個解碼步驟" data-help="wifi/step" hidden></select>
+            <button class="btn sm" id="wifi-reset" data-help="wifi/reset">重置統計</button></div>
+          <div class="tiles mb" id="wifi-tiles"></div>
+          <div class="panel"><h3><span data-help="wifi/channels">各頻道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
+            <div class="tblwrap"><table id="wifi-channels"></table></div>
+            <div class="hint warn mt" id="wifi-wrap"></div></div>
+          <div class="panel mt"><h3><span data-help="wifi/funnel">OFDM 視窗的去向</span></h3>
+            <div class="tblwrap"><table id="wifi-funnel"></table></div>
+            <div class="hint mt">* 每個 µs 取自下方速度測試的平均，每次停留 ms 是推算值；沒做過速度測試時不顯示。</div></div>
+          <div class="panel mt"><h3><span data-help="wifi/trend">解碼速度與負載趨勢</span></h3>
+            <div class="grid g2">
+              <div class="chartbox"><canvas id="ch-wifi-ofdm" height="180"></canvas></div>
+              <div class="chartbox"><canvas id="ch-wifi-dsss" height="180"></canvas></div>
+              <div class="chartbox"><canvas id="ch-wifi-extra" height="180"></canvas></div>
+              <div class="chartbox"><canvas id="ch-wifi-cpu" height="180"></canvas></div>
+            </div></div>
+          <div class="panel mt"><h3><span data-help="wifi/frames">解出的 frame</span> <span class="sp"></span><span class="hint">最近 300 筆，新的在上；不存檔</span></h3>
+            <div class="tblwrap" style="max-height:320px"><table id="wifi-frames"></table></div></div>
+          <div class="panel mt"><h3><span data-help="bench/run">解碼速度測試結果</span> <span class="sp"></span><span class="hint" id="bench-src"></span></h3>
+            <div class="tiles" id="bench-tiles"></div>
+            <div class="tblwrap mt"><table id="bench-table"></table></div></div>
+          <div class="panel mt"><h3><span data-help="wifi/fpga">Wi-Fi 解碼用到的 FPGA 資源</span> <span class="sp"></span><span class="hint" id="wifi-fpga-src"></span></h3>
+            <div class="tblwrap" style="max-height:320px"><table id="wifi-fpga"></table></div></div>
+          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（解碼步驟，單位 ms）</span></h3><div class="tblwrap"><table id="wifi-stages"></table></div></div>
         </div>
       </div>
     </section>
@@ -141,18 +212,20 @@
           <div class="panel">
             <h3>任務串設定</h3>
             <div class="form">
-              <label class="field"><span>循環次數 (0 = 無限)</span><input type="number" id="chain-loops" min="0"></label>
-              <label class="chk" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
-              <div class="field full"><span>Quick tune（套用到所有 Sweep / IQ 步驟）</span>
-                <div class="row"><button class="btn sm" data-bulk="quick">全部使用 quick tune</button>
+              <label class="field" data-help="chain/loops"><span>循環次數 (0 = 無限)</span><input type="number" id="chain-loops" min="0"></label>
+              <label class="chk" data-help="chain/continue" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
+              <div class="field full" data-help="chain/bulk"><span>方式（套用到所有 Sweep / IQ 步驟）</span>
+                <div class="row"><button class="btn sm" data-bulk="iwave">全部使用 iWaveRx</button>
+                  <button class="btn sm" data-bulk="quick">全部使用 quick tune</button>
                   <button class="btn sm" data-bulk="normal">全部使用一般方式</button></div></div>
-              <label class="field full"><span>已儲存的任務串</span>
+              <label class="field full" data-help="chain/presets"><span>已儲存的任務串</span>
                 <div class="row"><select id="preset-select" style="flex:1"></select>
                   <button class="btn sm" id="preset-load">載入</button><button class="btn sm danger" id="preset-delete">刪除</button></div></label>
             </div>
             <div class="row mt">
               <button class="btn" data-add="sweep">＋ Sweep</button>
               <button class="btn" data-add="iq">＋ IQ</button>
+              <button class="btn" data-add="decode">＋ 解碼</button>
               <button class="btn" data-add="wait">＋ 等待</button>
             </div>
             <div class="row mt">
@@ -165,25 +238,25 @@
               <button class="btn primary" id="chain-start">▶ 執行任務串</button>
               <button class="btn danger" data-stop>■ 停止</button>
             </div>
-            <div class="hint mt" id="chain-progress"></div>
+            <div class="hint mt" id="chain-progress" data-help="chain/progress"></div>
             <div class="hint warn mt" id="chain-warning"></div>
             <div class="hint warn mt need-device"></div>
           </div>
-          <div class="panel mt"><h3>訊息</h3><div id="log"><div class="muted">—</div></div></div>
+          <div class="panel mt"><h3><span data-help="sys/log">訊息</span></h3><div id="log"><div class="muted">—</div></div></div>
         </div>
         <div>
           <div class="panel"><h3>任務列表 <span class="sp"></span><span class="hint" id="chain-summary"></span></h3><div id="steps"></div></div>
-          <div class="panel mt"><h3>整體運作速度 <span class="sp"></span><span class="hint" id="chain-src"></span>
-            <button class="btn sm" id="btn-reset-stats">重置統計</button></h3>
+          <div class="panel mt"><h3><span data-help="panel/overall">整體運作速度</span> <span class="sp"></span><span class="hint" id="chain-src"></span>
+            <button class="btn sm" id="btn-reset-stats" data-help="wifi/reset">重置統計</button></h3>
             <div class="tiles" id="chain-tiles"><div class="empty">尚未執行</div></div>
             <div class="chartbox mt"><canvas id="ch-cycle" height="170"></canvas></div></div>
-          <div class="panel mt"><h3>最近一個完整循環的時間軸 <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
+          <div class="panel mt"><h3><span data-help="panel/timeline">最近一個完整循環的時間軸</span> <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
             <div class="gantt" id="timeline"></div></div>
-          <div class="panel mt"><h3>各任務分析</h3><div class="tblwrap"><table id="per-task"></table></div>
-            <div class="hint mt">核心時間 = IQ 擷取、sweep 接收（含首次）；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。</div></div>
-          <div class="panel mt"><h3>階段耗時（單位 ms）</h3><div class="tblwrap"><table id="stats"></table></div>
+          <div class="panel mt"><h3><span data-help="panel/per-task">各任務分析</span></h3><div class="tblwrap"><table id="per-task"></table></div>
+            <div class="hint mt">核心時間 = IQ 擷取、sweep 接收（含首次）、解碼停留；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。iWaveRx 的 IQ 擷取含換頻。</div></div>
+          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（單位 ms）</span></h3><div class="tblwrap"><table id="stats"></table></div>
             <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
-          <div class="panel mt"><h3>執行明細 <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
+          <div class="panel mt"><h3><span data-help="panel/records">執行明細</span> <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
             <div class="tblwrap" style="max-height:320px"><table id="run-records"></table></div></div>
         </div>
       </div>
@@ -194,11 +267,11 @@
       <h2>歷史紀錄</h2>
       <div class="grid side">
         <div class="panel">
-          <div class="row mb"><select id="hist-filter" style="flex:1">
-            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option></select>
+          <div class="row mb"><select id="hist-filter" aria-label="篩選來源" data-help="hist/filter" style="flex:1">
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="wifi">WiFi 解碼</option></select>
             <button class="btn sm" id="hist-refresh">↻</button></div>
           <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
-          <div class="row mt"><button class="btn" id="hist-compare">比較勾選的紀錄</button>
+          <div class="row mt"><button class="btn" id="hist-compare" data-help="hist/compare">比較勾選的紀錄</button>
             <button class="btn danger" id="hist-delete">刪除勾選</button></div>
           <div class="hint mt">每次任務結束（完成、停止或出錯）都會記一筆，保留最近 100 筆，存在 data/history.json。</div>
         </div>
@@ -211,20 +284,20 @@
       <h2>顯示設定</h2>
       <div class="panel" style="max-width:560px">
         <div class="form">
-          <label class="field"><span>畫面更新間隔</span><select id="set-interval">
+          <label class="field" data-help="set/interval"><span>畫面更新間隔</span><select id="set-interval">
             <option value="100">100 ms</option><option value="200">200 ms</option>
             <option value="500">500 ms</option><option value="1000">1 s</option></select></label>
-          <label class="field"><span>趨勢圖時間範圍</span><select id="set-window">
+          <label class="field" data-help="set/window"><span>趨勢圖時間範圍</span><select id="set-window">
             <option value="120">2 分鐘</option><option value="300">5 分鐘</option>
             <option value="600">10 分鐘</option><option value="1800">30 分鐘</option></select></label>
-          <label class="field"><span>時頻圖／瀑布圖色階</span><select id="set-colormap">
+          <label class="field" data-help="set/colormap"><span>時頻圖／瀑布圖色階</span><select id="set-colormap">
             <option value="rainbow">藍綠黃橙紅</option><option value="blue">單色藍</option><option value="inferno">Inferno</option>
             <option value="gray">灰階</option></select></label>
           <span></span>
-          <label class="field"><span>色階下限 (dBFS)</span><input type="number" id="set-dbmin" step="5"></label>
-          <label class="field"><span>色階上限 (dBFS)</span><input type="number" id="set-dbmax" step="5"></label>
-          <label class="field"><span>頻譜縱軸下限 (dBFS)</span><input type="number" id="set-ymin" step="5"></label>
-          <label class="field"><span>頻譜縱軸上限 (dBFS)</span><input type="number" id="set-ymax" step="5"></label>
+          <label class="field" data-help="set/dbmin"><span>色階下限 (dBFS)</span><input type="number" id="set-dbmin" step="5"></label>
+          <label class="field" data-help="set/dbmax"><span>色階上限 (dBFS)</span><input type="number" id="set-dbmax" step="5"></label>
+          <label class="field" data-help="set/ymin"><span>頻譜縱軸下限 (dBFS)</span><input type="number" id="set-ymin" step="5"></label>
+          <label class="field" data-help="set/ymax"><span>頻譜縱軸上限 (dBFS)</span><input type="number" id="set-ymax" step="5"></label>
         </div>
         <div class="hint mt">設定存在瀏覽器（localStorage），每台電腦各自保存。</div>
       </div>
@@ -233,7 +306,11 @@
 </div>
 <div id="toast"></div>
 <div id="tooltip" hidden></div>
+<div id="help" role="tooltip" hidden></div>
 <input type="file" id="import-file" accept=".json,application/json" hidden>
+<script src="help.js"></script>
+<script src="fpga.js"></script>
+<script src="wifi.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

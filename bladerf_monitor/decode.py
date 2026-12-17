@@ -1,0 +1,230 @@
+"""Wi-Fi / DJI 解碼步驟：接收配置、計數累計與解出的 frame（不碰硬體）。"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+import math
+import threading
+import time
+from collections import deque
+
+# 解碼偵測器的接收配置（iWaveRx.h 的 enum iwave_rx_band）。一般配置同時能聽幾個 Wi-Fi 頻道
+# 要看影像；dual 是 xA9 雙天線影像才有的配置，每支天線各有一組偵測器。
+DECODE_BANDS: dict[str, dict] = {
+    "2.4": {"id": 0, "centre_mhz": 2437.0, "wifi": list(range(1, 12)), "dsss": True, "gain_db": 30,
+            "dji_mhz": [2414.5, 2429.5, 2444.5], "dual": False},
+    "2.4v": {"id": 1, "centre_mhz": 2437.0, "wifi": list(range(1, 12)), "dsss": True, "gain_db": 30,
+             "dji_mhz": [2429.5, 2444.5, 2459.5], "dual": False},
+    "5.8": {"id": 2, "centre_mhz": 5765.0, "wifi": [149, 153, 157], "dsss": False, "gain_db": 35,
+            "dji_mhz": [5756.5, 5776.5, 5796.5], "dual": False},
+    "5.8v": {"id": 3, "centre_mhz": 5786.5, "wifi": [153, 157, 161], "dsss": False, "gain_db": 35,
+             "dji_mhz": [5776.5, 5796.5, 5816.5], "dual": False},
+    "2.4all": {"id": 4, "centre_mhz": 2437.0, "wifi": [1, 6, 11], "dsss": True, "gain_db": 30,
+               "dji_mhz": None, "dual": True},
+    "5.8all": {"id": 5, "centre_mhz": 5786.5, "wifi": [153, 157, 161], "dsss": False, "gain_db": 35,
+               "dji_mhz": None, "dual": True},
+}
+MAX_WIFI_CHANNELS = 3
+BOTH_ANTENNAS = 2
+
+FRAME_LIMIT = 300  # 保留最近幾筆解出的 frame
+
+_MGMT_SUBTYPES = {0: "Association Request", 1: "Association Response", 2: "Reassociation Request",
+                  3: "Reassociation Response", 4: "Probe Request", 5: "Probe Response", 8: "Beacon",
+                  9: "ATIM", 10: "Disassociation", 11: "Authentication", 12: "Deauthentication",
+                  13: "Action", 14: "Action No Ack"}
+# 固定欄位之後才是 IE：beacon 與 probe response 有 12 位元組，probe request 沒有
+_IE_OFFSET = {4: 24, 5: 36, 8: 36}
+
+
+def describe_frame(psdu: bytes) -> dict:
+    """802.11 MAC 標頭的摘要：種類、位址與 SSID。"""
+    out = {"length": len(psdu), "kind": None, "source": None, "bssid": None, "ssid": None}
+    if len(psdu) < 24:
+        return out
+    kind, subtype = psdu[0] >> 2 & 3, psdu[0] >> 4
+    out["kind"] = _MGMT_SUBTYPES.get(subtype, f"管理 frame {subtype}") if kind == 0 else \
+        {1: "控制 frame", 2: "資料 frame"}.get(kind, "其他 frame")
+    out["source"], out["bssid"] = psdu[10:16].hex(":"), psdu[16:22].hex(":")
+    offset = _IE_OFFSET.get(subtype) if kind == 0 else None
+    while offset is not None and offset + 2 <= len(psdu) - 4:  # 最後 4 位元組是 FCS
+        tag, size = psdu[offset], psdu[offset + 1]
+        if tag == 0:
+            name = psdu[offset + 2:offset + 2 + size]
+            out["ssid"] = name.decode("utf-8", "replace") if any(name) else ""
+            break
+        offset += 2 + size
+    return out
+
+
+def plain(value):
+    """iwave_rx 的 dataclass 轉成可序列化的 dict；NaN（發射端標示未知）變成 None。"""
+    if dataclasses.is_dataclass(value):
+        return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, enum.Flag):
+        return [m.name.lower() for m in type(value) if m in value]
+    if isinstance(value, enum.Enum):
+        return value.name.lower()
+    if isinstance(value, bytes):
+        return value.hex(":") if len(value) == 6 else value.hex()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _counter_rows(step: dict, statuses: dict) -> tuple[list[dict], list[dict]]:
+    """把各接收器最後的 FPGA 計數整理成每個 Wi-Fi 頻道一列與每個 DJI 通道一列。"""
+    wifi: dict[tuple, dict] = {}
+    dji = []
+    for status in statuses.values():
+        source, antenna = status.source.name, int(status.antenna)
+        if source == "DJI":
+            if step["dji"]:
+                dji.append({"channel": status.dji_channel, "mhz": status.channel_hz / 1e6, "antenna": antenna,
+                            "cp": status.a, "zc": status.b, "dropped": status.c})
+            continue
+        name = "dsss" if source == "WIFI_DSSS" else "ofdm"
+        if not step[name] or status.wifi_channel not in step["wifi_channels"]:
+            continue
+        row = wifi.setdefault((status.wifi_channel, antenna),
+                              {"channel": status.wifi_channel, "antenna": antenna})
+        names = ("sfd", "fcs_ok", "odid") if name == "dsss" else ("preambles", "windows", "overflow")
+        row[name] = dict(zip(names, (status.a, status.b, status.c)))
+    order = {c: i for i, c in enumerate(step["wifi_channels"])}
+    return (sorted(wifi.values(), key=lambda r: (order[r["channel"]], r["antenna"])),
+            sorted(dji, key=lambda r: (r["channel"], r["antenna"])))
+
+
+def _accumulate(total: dict, new: dict) -> None:
+    for key, value in new.items():
+        if isinstance(value, dict):
+            _accumulate(total.setdefault(key, {}), value)
+        elif key in ("channel", "antenna", "mhz"):
+            total[key] = value
+        else:
+            total[key] = total.get(key, 0) + value
+
+
+class DecodeCollector:
+    """收一次停留的事件，結束後整理成一筆結果。"""
+
+    def __init__(self, step: dict):
+        self.step = step
+        self.frames: list[dict] = []
+        self._statuses: dict[tuple, object] = {}
+
+    def on_event(self, event) -> None:
+        kind = type(event).__name__
+        if kind == "Status":
+            self._statuses[(event.source, event.dji_channel, event.wifi_channel, event.antenna)] = event
+            return
+        if kind == "OdidEvent":  # 緊接在帶有它的 WifiFrame 之後
+            if self.frames and self.frames[-1]["type"] == "wifi":
+                self.frames[-1]["odid"] = plain(event.record)
+            return
+        if kind not in ("WifiFrame", "DjiDecoded"):
+            return
+        row = {"t": time.time(), "time_s": event.time_s, "antenna": int(event.antenna)}
+        if kind == "WifiFrame":
+            row.update(type="wifi", phy=event.phy.name.removeprefix("WIFI_").lower(),
+                       channel=event.wifi_channel, odid=None, **describe_frame(event.psdu))
+        else:
+            row.update(type="dji", phy="dji", channel=event.dji_channel, mhz=event.channel_hz / 1e6,
+                       valid=event.result.valid, aircraft_id=event.result.aircraft_id)
+        self.frames.append(row)
+
+    def finish(self, stats, wall_s: float, cpu_s: float) -> dict:
+        """一次停留的結果。``stats`` 是 ``iwave_rx.DecodeStats``。"""
+        wifi, dji = _counter_rows(self.step, self._statuses)
+        windows = sum(r["ofdm"]["windows"] for r in wifi if "ofdm" in r)
+        # FPGA 的視窗計數只有 8 位元、每次停留從零開始；主機收到的比較多就是回繞了
+        wrapped = windows < stats.ofdm_windows
+        if wrapped and len(wifi) == 1:
+            wifi[0]["ofdm"]["windows"] = stats.ofdm_windows  # 只有一個接收器，主機的數字就是它的
+            wrapped = False
+        frames = {}
+        for row in self.frames:
+            if row["type"] == "wifi":
+                key = (row["channel"], row["antenna"], row["phy"])
+                frames[key] = frames.get(key, 0) + 1
+        for row in wifi:
+            for phy in ("dsss", "ofdm"):
+                if phy in row:
+                    row[phy]["frames"] = frames.get((row["channel"], row["antenna"], phy), 0)
+        results = {code.name.lower(): count for code, count in stats.ofdm_results.items()}
+        dwell = self.step["dwell_ms"] / 1000.0
+        return {
+            "cancelled": bool(stats.cancelled),
+            "dwell_s": min(dwell, wall_s) if stats.cancelled else dwell,
+            "wall_s": wall_s,
+            "cpu_s": cpu_s,
+            "wrapped": wrapped,
+            "wifi": wifi,
+            "dji": dji,
+            "counts": {
+                "stream_bytes": stats.stream_bytes, "resync_words": stats.resync_words,
+                "dsss_frames": stats.wifi_dsss_frames,
+                "ofdm_windows": stats.ofdm_windows, "ofdm_incomplete": stats.ofdm_windows_incomplete,
+                "ofdm_short": stats.ofdm_windows_short, "ofdm_dropped": stats.ofdm_windows_dropped,
+                "ofdm_decoded": sum(results.values()), "ofdm_ok": results.get("ok", 0),
+                "odid": stats.odid_records,
+                "dsss_sfd": sum(r["dsss"]["sfd"] for r in wifi if "dsss" in r),
+                "dsss_fcs_ok": sum(r["dsss"]["fcs_ok"] for r in wifi if "dsss" in r),
+                "ofdm_overflow": sum(r["ofdm"]["overflow"] for r in wifi if "ofdm" in r),
+                "dji_packets": stats.dji_packets, "dji_decoded": stats.dji_decoded,
+                "dji_dropped": stats.dji_decode_dropped,
+            },
+            "results": results,
+        }
+
+
+class DecodeLog:
+    """各解碼步驟的累計與最近解出的 frame（執行緒安全）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._frames: deque[dict] = deque(maxlen=FRAME_LIMIT)
+        self._frame_seq = 0
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._seq = 0
+            self._steps: dict[int, dict] = {}
+            self._frames.clear()  # 序號繼續遞增，瀏覽器據此只取新的
+
+    def add(self, index: int, step: dict, dwell: dict, frames: list[dict]) -> None:
+        with self._lock:
+            self._seq += 1
+            entry = self._steps.setdefault(index, {
+                "step": index, "setup": step, "dwells": 0, "dwell_s": 0.0, "wall_s": 0.0, "cpu_s": 0.0,
+                "wrapped": False, "counts": {}, "results": {}, "wifi": {}, "dji": {}})
+            entry["seq"] = self._seq
+            entry["dwells"] += 1
+            for key in ("dwell_s", "wall_s", "cpu_s"):
+                entry[key] += dwell[key]
+            entry["wrapped"] |= dwell["wrapped"]
+            _accumulate(entry["counts"], dwell["counts"])
+            _accumulate(entry["results"], dwell["results"])
+            for kind in ("wifi", "dji"):
+                for row in dwell[kind]:
+                    _accumulate(entry[kind].setdefault((row["channel"], row["antenna"]), {}), row)
+            entry["last"] = dwell
+            for frame in frames:
+                self._frame_seq += 1
+                self._frames.append({"seq": self._frame_seq, "step": index, **frame})
+
+    def snapshot(self, frames_since: int = 0) -> dict:
+        with self._lock:
+            return {
+                "steps": [{**e, "counts": dict(e["counts"]), "results": dict(e["results"]),
+                           "wifi": _copy_rows(e["wifi"]), "dji": _copy_rows(e["dji"])}
+                          for _, e in sorted(self._steps.items())],
+                "frames": [f for f in self._frames if f["seq"] > frames_since],
+                "frame_seq": self._frame_seq,
+            }
+
+
+def _copy_rows(rows: dict) -> list[dict]:
+    return [{k: dict(v) if isinstance(v, dict) else v for k, v in row.items()} for row in rows.values()]

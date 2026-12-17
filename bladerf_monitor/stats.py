@@ -93,9 +93,11 @@ class Stats:
                      partial: bool = False, **amounts: float) -> None:
         """累加一次步驟執行，並記一筆逐次紀錄。
 
-        kind 是步驟類型（iq / sweep / wait），同類型另外合計。amounts 可含 ``samples``、
+        kind 是步驟類型（iq / sweep / decode / wait），同類型另外合計。amounts 可含 ``samples``、
         ``air_s``（樣本涵蓋的時間）、``bytes``、``sweeps``、``sweep_run_s``、
-        ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）。
+        ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）、
+        ``overruns``（iWaveRx IQ 掉樣本的筆數），以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
+        ``DecodeCollector.finish()`` 的 counts。
         partial 表示這次被停止打斷（只做了一部分）：照樣累加，逐次紀錄標記 partial，
         趨勢圖不畫這點，免得最後一次的速度看起來掉下去。
         """
@@ -174,6 +176,8 @@ def _speeds(total: dict) -> dict:
         out["effective_msps"] = total["samples"] / wall / 1e6
         out["usb_mb_s"] = total.get("bytes", 0.0) / wall / 1e6
         out["duty_pct"] = total.get("air_s", 0.0) / wall * 100.0
+        if "overruns" in total:
+            out["overruns"] = int(total["overruns"])
     if total.get("sweeps"):
         out["sweeps"] = int(total["sweeps"])
         out["sweeps_per_s"] = total["sweeps"] / wall
@@ -183,4 +187,19 @@ def _speeds(total: dict) -> dict:
         out["bad_sweeps"] = int(total.get("bad", 0))
         if "stream_errors" in total:
             out["stream_errors"] = int(total["stream_errors"])
+    if total.get("dwells"):
+        dwell, windows = total["dwell_s"], total["ofdm_windows"]
+        out["dwells"] = int(total["dwells"])
+        out["listen_pct"] = dwell / wall * 100.0
+        out["extra_ms"] = (wall - dwell) / total["dwells"] * 1e3
+        out["cpu_pct"] = total["cpu_s"] / wall * 100.0
+        out["stream_mb_s"] = total["stream_bytes"] / dwell / 1e6
+        out["windows_per_s"] = windows / dwell
+        out["decoded_per_s"] = total["ofdm_decoded"] / dwell
+        out["dropped_pct"] = total["ofdm_dropped"] / windows * 100.0 if windows else 0.0
+        out["sfd_per_s"] = total["dsss_sfd"] / dwell
+        out["fcs_ok_per_s"] = total["dsss_fcs_ok"] / dwell
+        for key in ("ofdm_windows", "ofdm_ok", "ofdm_dropped", "ofdm_incomplete", "ofdm_overflow",
+                    "dsss_fcs_ok", "dsss_frames", "odid", "resync_words"):
+            out[key] = int(total[key])
     return out

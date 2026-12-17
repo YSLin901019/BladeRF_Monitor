@@ -1,0 +1,281 @@
+"use strict";
+// WiFi 解碼頁：DSSS / OFDM 的計數、解碼結果、速度與離線測試。
+// 共用工具在 app.js，這個檔只定義函式與常數，先載入。
+
+const BAND_NAMES = {
+  "2.4": "2.4 GHz", "2.4v": "2.4 GHz（DJI 上移 15 MHz）", "5.8": "5.8 GHz（中心 5765）", "5.8v": "5.8 GHz（中心 5786.5）",
+  "2.4all": "2.4 GHz 雙天線（xA9）", "5.8all": "5.8 GHz 雙天線（xA9）",
+};
+const OFDM_RESULTS = {   // 主機解一個視窗的結果；順序是顯示順序，說明在 help.js 的 code/…
+  ok: "FCS 正確", bad_fcs: "FCS 錯誤", not_mgmt: "不是管理 frame", other_rate: "不是 6 Mbit/s", skip_len: "長度不符",
+  bad_signal: "SIGNAL 錯誤", no_ltf: "找不到 LTF", short: "太短",
+};
+const VIZ = ["#338ced", "#e76624", "#00a888"];
+const WIFI_FRAME_LIMIT = 300;
+
+const bandPlan = (band) => state.bands?.[band];
+const wifiLimit = (band) => bandPlan(band)?.dual ? 3 : state.info?.iwave?.wifi_channels || 3;
+const bandOptions = () => {
+  const names = state.info?.iwave ? state.info.iwave.bands : Object.keys(state.bands || {}).filter((b) => !state.bands[b].dual);
+  return (names.length ? names : ["2.4"]).map((b) => [b, BAND_NAMES[b] || b]);
+};
+const antennaOptions = (o) => bandPlan(o.band)?.dual ? [...CHANNELS, [2, "RX1 + RX2"]] : CHANNELS;
+
+function setBand(o, band) {
+  const plan = bandPlan(band);
+  o.band = band;
+  if (!plan) return;
+  const preferred = plan.wifi.length > 3 ? [1, 6, 11] : plan.wifi;
+  o.wifi_channels = preferred.slice(0, wifiLimit(band));
+  o.dsss = plan.dsss;
+  o.gain_db = plan.gain_db;
+  if (!plan.dual && o.channel > 1) o.channel = 0;
+}
+
+/** 解碼步驟的欄位，WiFi 頁與任務串共用。 */
+const DECODE_FIELDS = [
+  { key: "band", label: "頻段", kind: "select", options: bandOptions, set: setBand, rerender: true, cls: "wide full" },
+  { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", cls: "wide full", rerender: true,
+    options: (o) => bandPlan(o.band)?.wifi || o.wifi_channels, max: (o) => wifiLimit(o.band) },
+  { key: "dsss", label: "DSSS", kind: "check", disabled: (o) => bandPlan(o.band)?.dsss === false },
+  { key: "ofdm", label: "OFDM", kind: "check" },
+  { key: "dji", label: "同時收 DJI", kind: "check" },
+  { key: "channel", label: "天線", kind: "select", options: antennaOptions, help: "antenna" },
+  { key: "gain_db", label: "增益 (dB)", help: "decode_gain" }, { key: "dwell_ms", label: "停留時間 (ms)" },
+];
+const WIFI_SPECS = [...DECODE_FIELDS, { key: "loops", label: "停留次數 (0 = 持續)", help: "dwells" }];
+
+function wifiCalc(f) {
+  const plan = bandPlan(f.band);
+  if (!plan) return "";
+  const iwave = state.info?.iwave;
+  const warn = !state.info ? "" : !iwave ? "\n▲ 這版 libbladeRF 沒有 iWaveRx 介面" : !iwave.supported ? "\n▲ 目前的 FPGA 影像不支援 iWaveRx" : "";
+  const base = plan.centre_mhz > 5000 ? 5000 : 2407;
+  return `中心 ${plan.centre_mhz} MHz · 最多同時 ${wifiLimit(f.band)} 個頻道\n` +
+    f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + warn;
+}
+
+/** 頻道數被 libbladeRF（不是影像）限制時說明原因。 */
+function renderWifiLimit() {
+  const iwave = state.info?.iwave;
+  const limited = iwave?.supported && iwave.library_wifi < iwave.image_wifi && !bandPlan(state.wifiForm.band)?.dual;
+  $("#wifi-limit").hidden = !limited;
+  if (limited) $("#wifi-limit span").textContent =
+    `板子上的影像可同時解 ${iwave.image_wifi} 個頻道，但目前載入的 libbladeRF 只支援 ${iwave.library_wifi} 個。`;
+}
+
+function wifiChain() {
+  const { loops, ...step } = state.wifiForm;
+  return {
+    chain: { loops: Math.max(0, Math.round(loops)), continue_on_error: false,
+      steps: [{ type: "decode", enabled: true, repeats: 1, ...step }] },
+    label: `${BAND_NAMES[step.band] || step.band} · ch ${step.wifi_channels.join("/")} · ` +
+      `${["dsss", "ofdm"].filter((k) => step[k]).join("+").toUpperCase() || "DJI"} · ${step.dwell_ms} ms`,
+  };
+}
+
+// ── 解碼結果 ────────────────────────────────────────────
+/** 要顯示的解碼步驟：選定的，或最近跑的那一個。 */
+function wifiStep() {
+  const steps = state.live?.decode?.steps || [];
+  return steps.find((s) => s.step === state.wifiStep) || steps.reduce((a, b) => !a || b.seq > a.seq ? b : a, null);
+}
+
+/** 沒有量過的結果碼，用停在同一階段的結果代替。 */
+const CODE_FALLBACK = { skip_len: "other_rate", short: "no_ltf" };
+const benchCodeUs = (code) => {
+  const codes = state.bench?.result?.codes;
+  return codes?.[code]?.avg_us ?? codes?.[CODE_FALLBACK[code]]?.avg_us ?? null;
+};
+
+/** 主機解碼執行緒的負載（推算）：各結果的視窗數 × 離線測得的平均時間 ÷ 停留時間。 */
+function workerLoad(entry) {
+  let us = 0;
+  for (const [code, count] of Object.entries(entry.results)) {
+    if (!count) continue;
+    const each = benchCodeUs(code);
+    if (each == null) return null;
+    us += count * each;
+  }
+  return us / 1e6 / entry.dwell_s * 100;
+}
+
+function decodeTiles(kind, big = true) {
+  if (!kind) return [];
+  const bad = (kind.ofdm_dropped || 0) + (kind.ofdm_overflow || 0);
+  return [
+    ["OFDM 視窗", fx(kind.windows_per_s, 0), "個/s", { big }],
+    ["DSSS FCS 正確", fx(kind.fcs_ok_per_s, 1), "個/s"],
+    ["漏接的視窗", bad, "", { bad: bad > 0 }],
+    ["每次停留額外時間", ms(kind.extra_ms), "ms"],
+  ];
+}
+
+function wifiTiles(entry) {
+  const live = state.live;
+  const kind = live?.stats?.steps?.[entry.step];
+  const c = entry.counts, s = entry.dwell_s;
+  const load = workerLoad(entry);
+  const lost = c.ofdm_dropped + c.ofdm_overflow + c.ofdm_incomplete;
+  const setup = entry.setup;
+  return [
+    ["OFDM 視窗", setup.ofdm ? fx(c.ofdm_windows / s, 0) : null, "個/s", { big: true, sub: `累計 ${c.ofdm_windows.toLocaleString()}` }],
+    ["主機解碼", setup.ofdm ? fx(c.ofdm_decoded / s, 0) : null, "個/s"],
+    ["OFDM FCS 正確", setup.ofdm ? c.ofdm_ok.toLocaleString() : null, "個"],
+    ["DSSS 找到 SFD", setup.dsss ? fx(c.dsss_sfd / s, 1) : null, "個/s"],
+    ["DSSS FCS 正確", setup.dsss ? c.dsss_fcs_ok.toLocaleString() : null, "個", { sub: setup.dsss ? `${fx(c.dsss_fcs_ok / s, 1)} 個/s` : "" }],
+    ["OpenDroneID", c.odid.toLocaleString(), "筆"],
+    ["漏接的視窗", setup.ofdm ? lost.toLocaleString() : null, "個", { bad: lost > 0 }],
+    ["解碼執行緒負載（推算）", load == null || !setup.ofdm ? null : fx(load, 1), "%", { bad: load > 90 }],
+    ["行程 CPU", fx(entry.cpu_s / entry.wall_s * 100, 0), "%"],
+    ["偵測器串流", fx(c.stream_bytes / s / 1e6, 1), "MB/s"],
+    ["每次停留額外時間", ms((entry.wall_s - s) / entry.dwells * 1e3), "ms"],
+    ["停留次數", entry.dwells.toLocaleString(), "次", { sub: kind ? `收聽時間佔 ${fx(kind.listen_pct, 1)}%` : "" }],
+  ];
+}
+
+function wifiChannelRows(entry) {
+  const s = entry.dwell_s;
+  const count = (value, opt = {}) => value == null ? { v: "—", cls: "muted" }
+    : { v: `${opt.prefix || ""}${value.toLocaleString()}`, title: `${fx(value / s, 2)} 個/s`, cls: opt.bad && value ? "bad" : "" };
+  return entry.wifi.map((r) => [
+    `ch ${r.channel}`, `RX${r.antenna + 1}`,
+    count(r.dsss?.sfd), count(r.dsss?.fcs_ok), count(r.dsss?.odid),
+    count(r.ofdm?.preambles), count(r.ofdm?.windows, { prefix: entry.wrapped ? "≥ " : "" }),
+    count(r.ofdm?.overflow, { bad: true }), count(r.ofdm?.frames)]);
+}
+const WIFI_CHANNEL_HEADERS = ["頻道", "天線", ["DSSS SFD", "num"], ["DSSS FCS 正確", "num"], ["DSSS ODID", "num"],
+  ["OFDM 前導", "num"], ["OFDM 視窗", "num"], ["OFDM 溢位", "num"], ["OFDM FCS 正確", "num"]];
+
+function shareBar(value, total, color = VIZ[0]) {
+  return el("div", { className: "share" }, el("i", { style: `width:${total ? value / total * 100 : 0}%;background:${color}` }));
+}
+
+/** OFDM 視窗從 FPGA 到解出 frame 的去向。 */
+function wifiFunnelRows(entry) {
+  const c = entry.counts, total = c.ofdm_windows;
+  const row = (name, value, help, bad = false, us = null) => [
+    { v: name, help }, shareBar(value, total), { v: value.toLocaleString(), cls: bad && value ? "bad" : "" },
+    total ? `${fx(value / total * 100, 1)}%` : "—", us == null ? "—" : fx(us, 0),
+    us == null ? "—" : fx(us * value / 1e3 / entry.dwells, 1)];
+  return [
+    Object.assign(row("收到的視窗", total, "funnel/total"), { rowClass: "sel" }),
+    row("略過：太短", c.ofdm_short, "funnel/short"),
+    row("略過：缺塊", c.ofdm_incomplete, "funnel/incomplete", true),
+    row("丟棄：主機來不及", c.ofdm_dropped, "funnel/dropped", true),
+    ...Object.entries(OFDM_RESULTS).filter(([code]) => entry.results[code] != null)
+      .map(([code, name]) => row(`解碼：${name}`, entry.results[code], `code/${code}`, false, benchCodeUs(code))),
+  ];
+}
+const WIFI_FUNNEL_HEADERS = ["去向", "比例", ["視窗數", "num"], ["佔比", "num"], ["每個 µs*", "num"], ["每次停留 ms*", "num"]];
+
+function odidSummary(o) {
+  if (!o) return "";
+  // OpenDroneID 規定 0, 0 代表位置未知
+  const at = (lat, lon) => lat == null || lon == null ? null : lat || lon ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : "未知";
+  return [o.serial && `序號 ${o.serial}`, at(o.lat_deg, o.lon_deg) && `位置 ${at(o.lat_deg, o.lon_deg)}`,
+    o.alt_geo_m != null && `高度 ${fx(o.alt_geo_m, 1)} m`, o.speed_h_mps != null && `速度 ${fx(o.speed_h_mps, 1)} m/s`,
+    at(o.operator_lat_deg, o.operator_lon_deg) && `操作者 ${at(o.operator_lat_deg, o.operator_lon_deg)}`,
+    o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id && `說明 ${o.self_id}`].filter(Boolean).join(" · ")
+    || `OpenDroneID（${o.present.join("、") || "沒有可用的訊息"}）`;
+}
+
+function wifiFrameRows() {
+  return state.wifiFrames.slice().reverse().map((f) => f.type === "dji"
+    ? [clock(f.t), "DJI", `${fx(f.mhz, 1)} MHz`, `RX${f.antenna + 1}`, f.valid ? "DroneID" : "DroneID（解碼失敗）", "—", "—", "—",
+      { v: f.aircraft_id, cls: "wrap" }]
+    : [clock(f.t), f.phy.toUpperCase(), `ch ${f.channel}`, `RX${f.antenna + 1}`,
+      `${f.kind}${f.odid?.frame === "nan" ? "（NAN）" : ""}`, f.source,
+      f.ssid === "" ? { v: "（隱藏）", cls: "muted" } : f.ssid, f.length, { v: odidSummary(f.odid), cls: "wrap" }]);
+}
+const WIFI_FRAME_HEADERS = ["時間", "類型", "頻道", "天線", "Frame", "來源位址", "SSID", ["位元組", "num"], "內容"];
+
+function updateWifiFrames(decode, started) {
+  if (started) state.wifiFrames = [];
+  state.wifiFrames.push(...decode.frames);
+  state.wifiFrames.splice(0, state.wifiFrames.length - WIFI_FRAME_LIMIT);
+  state.wifiFrameSeq = decode.frame_seq;
+}
+
+// ── 離線速度測試 ────────────────────────────────────────
+async function refreshBench() {
+  state.bench = await api("/api/bench");
+  if (state.page === "wifi") { renderBench(); renderWifiResults(); }
+  if (state.bench.running) setTimeout(() => refreshBench().catch((e) => toast(e.message)), 400);
+}
+
+function renderBench() {
+  const b = state.bench;
+  const r = b?.result;
+  const button = $("#bench-start");
+  button.disabled = !b?.available || b.running;
+  button.textContent = b?.running ? `測試中 ${Math.round(b.progress * 100)}%` : "▶ 執行速度測試";
+  $("#bench-note").textContent = b && !b.available ? "這版 libbladeRF 沒有 iWaveRx 介面，無法測試" : b?.error ? `測試失敗：${b.error}`
+    : r?.device_busy ? "這次測試時有任務在跑，會搶 CPU，數字偏慢" : "";
+  $("#bench-src").textContent = r ? `${stamp(r.t)} · libbladeRF ${r.library} · ${r.machine} ${r.cpus} 核心` : "";
+  const replay = (phy) => r?.replays.find((x) => x.phy === phy);
+  const wrong = r ? r.windows - r.matched : 0;
+  const tiles = r ? [
+    ["單執行緒解碼能力", fx(r.windows_per_s, 0), "視窗/s", { big: true }],
+    ["每個視窗平均", fx(r.all.avg_us, 0), "µs"], ["p95", fx(r.all.p95_us, 0), "µs"],
+    ["結果與預期相符", `${r.matched} / ${r.windows}`, "", { bad: wrong > 0 }],
+    ["太短判斷", fx(r.short_check.avg_us, 0), "µs"],
+    ["DSSS 串流處理", fx(replay("dsss").realtime, 0), "× 即時", { bad: replay("dsss").realtime < 1 }],
+    ["OFDM 串流處理", fx(replay("ofdm").realtime, 1), "× 即時", { bad: replay("ofdm").realtime < 1 }],
+  ] : [];
+  fillTiles($("#bench-tiles"), tiles, b ? "尚未測試。約 1 秒，不需要裝置，可在任務停止時執行。" : "讀取中…");
+  const slowest = r ? Math.max(...Object.values(r.codes).map((c) => c.avg_us)) : 0;
+  const line = (code, name, t) => [{ v: name, help: `code/${code}` }, shareBar(t.avg_us, slowest), fx(t.avg_us, 0), fx(t.p50_us, 0),
+    fx(t.p95_us, 0), fx(t.max_us, 0), t.calls.toLocaleString()];
+  fillTable($("#bench-table"), ["OFDM 視窗的結果", "平均", ["平均 µs", "num"], ["p50 µs", "num"], ["p95 µs", "num"], ["最大 µs", "num"], ["次數", "num"]],
+    r ? Object.entries(OFDM_RESULTS).filter(([code]) => r.codes[code]).map(([code, name]) => line(code, name, r.codes[code])) : [],
+    "尚未測試");
+}
+
+// ── 頁面 ────────────────────────────────────────────────
+function wifiSeries(fields) {
+  const runs = state.runs.filter((r) => r.kind === "decode" && !r.partial);
+  return fields.map(([field, name], i) => ({ name, color: VIZ[i],
+    points: runs.filter((r) => r[field] != null).map((r) => [r.t, r[field], `${r.run}.${r.step}`]) }));
+}
+
+function renderWifiResults() {
+  const live = state.live;
+  const entry = wifiStep();
+  const steps = live?.decode?.steps || [];
+  const select = $("#wifi-step");
+  select.hidden = steps.length < 2;
+  const key = steps.map((s) => s.step).join();
+  if (select._key !== key) {
+    select._key = key;
+    select.replaceChildren(el("option", { value: "" }, "最近的解碼步驟"),
+      ...steps.map((s) => el("option", { value: s.step }, stepLabel(s.step, live.chain))));
+    select.value = state.wifiStep ?? "";
+  }
+  const empty = !state.serial ? "尚未連接裝置" : state.running ? "等待第一次停留結束…" : "尚無解碼資料，按左側「開始解碼」";
+  fillTiles($("#wifi-tiles"), entry ? wifiTiles(entry) : [], empty);
+  $("#wifi-src").textContent = entry ? `${stepSummary(entry.setup)} · 累計 ${duration(entry.dwell_s)}` : "";
+  fillTable($("#wifi-channels"), WIFI_CHANNEL_HEADERS, entry ? wifiChannelRows(entry) : [], empty);
+  $("#wifi-wrap").textContent = entry?.wrapped ? "FPGA 的視窗計數只有 8 位元，有的停留收到超過 255 個而回繞：標 ≥ 的是下限；上方的總數由主機計數，不受影響。縮短停留時間可避免。" : "";
+  fillTable($("#wifi-funnel"), WIFI_FUNNEL_HEADERS, entry?.setup.ofdm ? wifiFunnelRows(entry) : [],
+    entry && !entry.setup.ofdm ? "這個步驟沒有開 OFDM" : empty);
+  fillTable($("#wifi-frames"), WIFI_FRAME_HEADERS, wifiFrameRows(), "還沒有解出 frame");
+}
+
+function renderWifiPage() {
+  const live = state.live;
+  renderWifiResults();
+  const rate = { unit: "個/s" };
+  lineChart($("#ch-wifi-ofdm"), wifiSeries([["windows_per_s", "收到視窗"], ["decoded_per_s", "主機解碼"]]), { title: "OFDM（個/s，每次停留）", ...rate });
+  lineChart($("#ch-wifi-dsss"), wifiSeries([["sfd_per_s", "找到 SFD"], ["fcs_ok_per_s", "FCS 正確"]]), { title: "DSSS（個/s，每次停留）", ...rate });
+  lineChart($("#ch-wifi-extra"), wifiSeries([["extra_ms", "額外時間"]]), { title: "每次停留的額外時間 (ms)", unit: "ms" });
+  lineChart($("#ch-wifi-cpu"), wifiSeries([["cpu_pct", "行程 CPU"]]), { title: "行程 CPU（%，100 = 一個核心）", unit: "%" });
+
+  const isDecode = (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === "wifi" : live.chain?.steps[r.step]?.type === "decode";
+  fillTable($("#wifi-stages"), STAGE_HEADERS, live?.stats ? stageRows(live.stats.stages, isDecode, live.chain) : []);
+  const { image } = state.fpga ? fpgaSelection() : { image: null };
+  $("#wifi-fpga-src").textContent = image ? image.name : "";
+  fillTable($("#wifi-fpga"), FPGA_BLOCK_HEADERS,
+    image ? fpgaBlockRows(image, (b) => ["wifi", "decode"].includes(b.group)) : [],
+    image ? "這個影像只有總量，沒有分區資料" : "影像未知");
+}

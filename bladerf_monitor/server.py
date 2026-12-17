@@ -13,8 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, device, system
-from .chain import DEFAULT_CHAIN, validate_chain
+from . import __version__, device, fpga, system
+from .bench import Bench
+from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, validate_chain
+from .decode import DECODE_BANDS
+from .library import Libraries
 from .session import Session
 
 logger = logging.getLogger("bladerf_monitor.server")
@@ -23,6 +26,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/help.js": ("help.js", "text/javascript; charset=utf-8"),
+    "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
+    "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 256 * 1024
@@ -48,6 +54,11 @@ class Monitor:
         self._history_lock = threading.Lock()
         self._sampler = system.SysSampler()
         self._host = system.host_info()
+        self.fpga_table = fpga.load_table()
+        self.bench = Bench(presets_path.with_name("bench.json"))
+        self.libraries = Libraries(presets_path.with_name("library.json"))
+        self.next_library: str | None = None  # 關閉後要改用的 libbladeRF
+        self.request_restart = None           # 由 __main__ 設定：關閉伺服器並重新啟動
 
     def devices(self) -> list[dict]:
         with self._lock:
@@ -79,6 +90,27 @@ class Monitor:
         session.close()
         with self._lock:
             self._sessions.pop(serial, None)
+
+    def start_bench(self) -> dict:
+        with self._lock:
+            busy = any(session.running for session in self._sessions.values())
+        self.bench.start(busy)
+        return self.bench.status()
+
+    def switch_library(self, prefix) -> dict:
+        """改用另一份 libbladeRF：記下選擇後重新啟動，已連接的裝置會先釋放。"""
+        if self.request_restart is None:
+            raise ValueError("這個執行方式不支援切換 libbladeRF")
+        with self._lock:
+            if self.next_library is not None:
+                raise ValueError("正在重新啟動")
+            if any(session.running for session in self._sessions.values()):
+                raise ValueError("任務執行中，請先停止再切換")
+            if self.bench.status()["running"]:
+                raise ValueError("速度測試執行中，請等它結束再切換")
+            self.libraries.select(prefix)
+            self.next_library = prefix
+        return {"instance": self.libraries.instance}
 
     def close(self) -> None:
         for serial in list(self._sessions):
@@ -205,11 +237,18 @@ class Handler(BaseHTTPRequestHandler):
             return {"devices": monitor.devices(), "libbladerf": device.library_version(),
                     "libbladerf_path": device.library_path(), "version": __version__}
         if path == "/api/presets":
-            return {"presets": monitor.presets(), "default": DEFAULT_CHAIN}
+            return {"presets": monitor.presets(), "default": DEFAULT_CHAIN,
+                    "default_iwave": DEFAULT_IWAVE_CHAIN, "bands": DECODE_BANDS}
         if path == "/api/system":
             return monitor.system()
         if path == "/api/history":
             return {"runs": monitor.history()}
+        if path == "/api/fpga":
+            return monitor.fpga_table
+        if path == "/api/libraries":
+            return monitor.libraries.status()
+        if path == "/api/bench":
+            return monitor.bench.status()
         match = DEVICE_PATH.match(path)
         if match and match.group(2) == "live":
             session = monitor.session(match.group(1))
@@ -219,13 +258,15 @@ class Handler(BaseHTTPRequestHandler):
                 _first(query, "iq_since", int, 0), _first(query, "sweep_since", int, 0),
                 _first(query, "step", int), _first(query, "lo", float), _first(query, "hi", float),
                 min(max(_first(query, "points", int, 1200), 100), 4000),
-                _first(query, "runs_since", int))
+                _first(query, "runs_since", int), _first(query, "frames_since", int, 0))
         if match and match.group(2) == "info":
             return monitor.session(match.group(1)).info
         raise NotFound("沒有這個 API")
 
     def do_POST(self):
         self._dispatch(self._post)
+        if self.monitor.next_library is not None:  # 回應送出後才關閉
+            self.monitor.request_restart()
 
     def _post(self):
         # 只收 application/json：其他網站的表單無法在不經 CORS 預檢下送出
@@ -245,6 +286,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"presets": monitor.save_preset(body.get("name"), body.get("chain"))}
         if path == "/api/history/delete":
             return {"runs": monitor.delete_history(None if body.get("all") else body.get("ids"))}
+        if path == "/api/libraries/select":
+            return monitor.switch_library(body.get("id"))
+        if path == "/api/bench/start":
+            return monitor.start_bench()
         match = DEVICE_PATH.match(path)
         if not match:
             raise NotFound("沒有這個 API")

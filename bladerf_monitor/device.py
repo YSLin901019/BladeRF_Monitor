@@ -1,15 +1,24 @@
 """單一 bladeRF 的操作層（只做接收，不寫 flash、不載入 FPGA）。
 
-呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``。
-IQ 擷取與 sweep 的步驟順序比照主系統 ``packages/receiver/sa``，量到的時間才有可比性。
+呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``（``cancel`` 除外）。
+同一片板子有兩種用法，不能同時進行，切換時要丟掉另一邊的狀態：
+
+- 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune。
+- iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼，主系統用這一種。
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import threading
+import time
+from contextlib import contextmanager
 
 import numpy as np
+
+from . import fpga
+from .decode import DECODE_BANDS
 
 logger = logging.getLogger("bladerf_monitor.device")
 
@@ -20,6 +29,11 @@ except (ImportError, OSError) as exc:  # 沒有 libbladeRF 的環境仍可跑測
     IMPORT_ERROR = str(exc)
 else:
     IMPORT_ERROR = None
+
+try:
+    from bladerf import iwave_rx
+except (ImportError, OSError, AttributeError):  # v1.0.0 以前的 libbladeRF 沒有
+    iwave_rx = None
 
 SYNC_NUM_BUFFERS = 16
 SYNC_BUFFER_SIZE = 8192
@@ -66,6 +80,30 @@ QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
 GENERAL_SWEEP_RATE = 61_440_000
 RX_BW_RANGE_HZ = (200_000, 56_000_000)
+POWER_INTERVAL_S = 2.0  # 功耗要走 I2C 讀電源晶片，不必每個步驟都讀
+
+# sweep 的狀態旗標（bladeRF2.h 的 BLADERF_SWEEP_STATUS_*）。標 True 的代表資料不完整，
+# 其餘是時序提示，頻譜本身可用。
+SWEEP_FLAGS: tuple[tuple[int, str, bool], ...] = (
+    (1 << 0, "沒有頻譜資料", True), (1 << 1, "步進延遲", False), (1 << 2, "PLL 未鎖定", True),
+    (1 << 3, "缺少步進", True), (1 << 4, "frame 損毀", True), (1 << 5, "FFT 溢位", True),
+    (1 << 6, "dwell 重新開始", False),
+)
+SWEEP_DATA_FLAGS = sum(bit for bit, _, data in SWEEP_FLAGS if data)
+SWEEP_SPUR_CAL_APPLIED = 1 << 7
+
+
+def sweep_flag_names(flags: int) -> list[str]:
+    return [name for bit, name, _ in SWEEP_FLAGS if flags & bit]
+
+
+def library_wifi_channels() -> int:
+    """這版 libbladeRF 一次能要求幾個 Wi-Fi 頻道；沒有 iWaveRx 介面時是 0。"""
+    if iwave_rx is None:
+        return 0
+    if hasattr(iwave_rx, "CAP_WIFI3"):
+        return 3
+    return 2 if hasattr(iwave_rx, "CAP_WIFI2") else 1
 
 
 def general_sweep_bandwidth(usable_bw_mhz: float) -> int:
@@ -109,6 +147,11 @@ def library_version() -> str:
     if _bladerf is None:
         return "unavailable"
     return _bladerf.version().describe
+
+
+def uses_iwave(step: dict) -> bool:
+    """這個步驟是不是走 iWaveRx 介面。"""
+    return step["type"] == "decode" or "iwave" in (step.get("tune"), step.get("mode"))
 
 
 def _general_key(params: dict) -> tuple:
@@ -184,6 +227,15 @@ class BladeDevice:
         self._drain_buffer = bytearray(0)
         self._manual_gain: set[int] = set()  # 已設成手動增益的通道（每次都設要多 4 ms）
         self.last_stream_errors: dict[str, int] | None = None
+        self._receiver = None
+        self._receiver_lock = threading.Lock()  # cancel() 從別的執行緒呼叫，不能碰到已關閉的 Receiver
+        self._iwave_streaming = False
+        self._iwave_rate: int | None = None  # iWaveRx 目前實際使用的取樣率
+        # v1.1.0 起的 libbladeRF 拿掉這個呼叫，改由 sweep_plan 自己重用 fastlock 槽位
+        self._has_profile_sweep = hasattr(self.handle, "sweep_plan_profiles")
+        self._iwave_info: dict | None = None
+        self._power: dict = {}
+        self._power_at = -math.inf
 
     # ── 基本 ────────────────────────────────────────────────
     def _forget_rf_state(self) -> None:
@@ -219,11 +271,118 @@ class BladeDevice:
         self.handle.close()
 
     def release_rx(self) -> None:
-        """停用 RX 通道（會 sync_deinit），下次擷取時重建。"""
+        """停用 RX 通道（會 sync_deinit）並離開 iWaveRx，下次使用時重建。"""
+        self._close_receiver()
         if self._stream_channel is None:
             return
         channel, self._stream_channel = self._stream_channel, None
         self.handle.enable_module(_bladerf.CHANNEL_RX(channel), False)
+
+    # ── iWaveRx ─────────────────────────────────────────────
+    def open_iwave(self, timer):
+        """取得 iWaveRx 的 Receiver；第一次呼叫會接手這片板子的 RX。"""
+        if self._receiver is None:
+            if iwave_rx is None:
+                raise DeviceError("這版 libbladeRF 沒有 iWaveRx 介面，請改用 iWaveRx 的 libbladeRF")
+            self.release_rx()
+            with timer("切換到 iWaveRx"):
+                try:
+                    receiver = iwave_rx.Receiver(device=self.handle)
+                except iwave_rx.IWaveRxError as exc:
+                    raise DeviceError(f"無法使用 iWaveRx：{exc}") from exc
+            with self._receiver_lock:
+                self._receiver = receiver
+            self._forget_shared_state()
+        return self._receiver
+
+    @contextmanager
+    def _iwave(self, timer):
+        """使用 Receiver 的一段；失敗時關掉它，硬體狀態不明，下次重新接手。"""
+        receiver = self.open_iwave(timer)
+        try:
+            yield receiver
+        except Exception:
+            self._close_receiver()
+            raise
+
+    def _close_receiver(self) -> None:
+        if self._receiver is None:
+            return
+        with self._receiver_lock:
+            receiver, self._receiver = self._receiver, None
+            receiver.close()
+        self._iwave_streaming = False
+        self._iwave_rate = None
+        self._forget_shared_state()
+
+    def _forget_shared_state(self) -> None:
+        """兩種用法共用 fastlock 槽位、取樣率、增益與 LO，換手後先前的設定都不能沿用。"""
+        self._clear_quick_tunes()
+        self._plan = self._plan_key = None
+        self._manual_gain.clear()
+        self._forget_rf_state()
+
+    def cancel(self) -> None:
+        """讓進行中的解碼停留提早結束；可以從其他執行緒呼叫。"""
+        with self._receiver_lock:
+            if self._receiver is not None:
+                self._receiver.cancel()
+
+    def iwave_info(self) -> dict | None:
+        """影像的 sweep 能力位元與 iWaveRx 支援的功能；讀不到時是 None。"""
+        if iwave_rx is None:
+            return None
+        try:
+            found = iwave_rx.check_fpga(self.handle)
+        except iwave_rx.IWaveRxError as exc:
+            logger.warning("check_fpga failed: %s", exc)
+            return None
+        caps = found.sweep_caps
+        library = library_wifi_channels()
+        # 位元 3、4 是第 2、3 個 Wi-Fi 頻道；[19:16] 是 FFT 點數的 log2，0 是欄位出現之前的 1024 點
+        image = 1 + bool(caps & 1 << 3) + bool(caps & 1 << 4) if found.supported else 0
+        log2_points = caps >> 16 & 15
+        dual = found.supported and int(self.handle.get_fpga_size()) == 301
+        return {
+            "supported": bool(found.supported),
+            "caps": caps,
+            "tx_removed": bool(found.tx_removed),
+            "fft_points": (1 << log2_points if log2_points else 1024) if found.has_sweep else None,
+            "image_wifi": image,
+            "library_wifi": library,
+            "wifi_channels": min(image, library),
+            "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
+            if found.supported else [],
+        }
+
+    def check_steps(self, steps: list[dict]) -> None:
+        """任務開始前先擋掉這片板子或這版 libbladeRF 做不到的步驟。
+
+        Raises:
+            ValueError: 訊息可直接顯示給使用者。
+        """
+        iwave = self._iwave_info
+        for index, step in enumerate(steps):
+            if not step["enabled"]:
+                continue
+            where = f"步驟 {index + 1}："
+            if step["type"] == "sweep" and step["mode"] == "quick" and not self._has_profile_sweep:
+                raise ValueError(f"{where}這版 libbladeRF 沒有 quick tune sweep（已改由 sweep_plan 自動重用"
+                                 "槽位），請改用 iWaveRx 或一般 sweep")
+            if not uses_iwave(step):
+                continue
+            if iwave is None:
+                raise ValueError(f"{where}這版 libbladeRF 沒有 iWaveRx 介面，請用 run.sh --lib 指定 iWaveRx 的版本")
+            if not iwave["supported"]:
+                raise ValueError(f"{where}目前載入的 FPGA 影像不支援 iWaveRx")
+            if step["type"] != "decode":
+                continue
+            if step["band"] not in iwave["bands"]:
+                raise ValueError(f"{where}{step['band']} 只有 xA9 的雙天線影像能用")
+            count = len(step["wifi_channels"])
+            if not DECODE_BANDS[step["band"]]["dual"] and count > iwave["wifi_channels"]:
+                side = "FPGA 影像" if iwave["image_wifi"] < count else "libbladeRF"
+                raise ValueError(f"{where}目前的 {side} 一次只能解 {iwave['wifi_channels']} 個 Wi-Fi 頻道")
 
     def _apply(self, channel: int, name: str, value: int) -> None:
         """只在值改變時寫入硬體。"""
@@ -282,6 +441,9 @@ class BladeDevice:
             }
         except (AttributeError, _bladerf.BladeRFError):
             info["spur_cal"] = None
+        info["quick_sweep"] = self._has_profile_sweep
+        info["iwave"] = self._iwave_info = self.iwave_info()
+        info["fpga_images"] = fpga.candidates(fpga.load_table(), info["fpga_size_kle"], info["iwave"])
         return info
 
     def _range(self, getter: str) -> list[float] | None:
@@ -305,16 +467,29 @@ class BladeDevice:
 
     def telemetry(self) -> dict:
         """目前的溫度與 RX 設定值（會讀硬體）。"""
-        data: dict = {"rfic_temp_c": self.handle.get_rfic_temperature(), "rx": []}
+        data: dict = {"rfic_temp_c": self.handle.get_rfic_temperature(), "rx": [], **self._read_power()}
         for channel in range(2):
             ch = _bladerf.CHANNEL_RX(channel)
             data["rx"].append({
                 "frequency_hz": self.handle.get_frequency(ch),
-                "sample_rate": self.handle.get_sample_rate(ch),
+                # 超取樣模式下 libbladeRF 讀回的是兩倍，以實際設定的為準
+                "sample_rate": self._iwave_rate or self.handle.get_sample_rate(ch),
                 "bandwidth_hz": self.handle.get_bandwidth(ch),
                 "gain_db": self.handle.get_gain(ch),
             })
         return data
+
+    def _read_power(self) -> dict:
+        if time.monotonic() - self._power_at >= POWER_INTERVAL_S:
+            self._power_at = time.monotonic()
+            try:
+                self._power = {"power_w": float(self.handle.bus_power),
+                               "power_source": {"DC_Barrel": "DC 插座", "USB_VBUS": "USB"}.get(
+                                   self.handle.power_source.name)}
+            except (AttributeError, _bladerf.BladeRFError) as exc:
+                logger.debug("power monitor unavailable: %s", exc)
+                self._power = {}
+        return self._power
 
     # ── quick tune ─────────────────────────────────────────
     def _clear_quick_tunes(self) -> None:
@@ -327,22 +502,23 @@ class BladeDevice:
 
     def ensure_quick_tunes(self, channel: int, extra_hz: list[int], timer) -> None:
         """確保格點（必須連續排在前面）與 extra_hz 都有 quick tune。"""
+        grid = GRID_HZ if self._has_profile_sweep else ()  # 格點是給 quick sweep 用的
         if channel not in self._grid_channels:
             extra_hz = [*IQ_PRELOAD_HZ, *extra_hz]  # 第一次預載時一併載入 IQ 專用頻率
         missing = [f for f in dict.fromkeys(extra_hz)
-                   if f not in GRID_HZ and (channel, f) not in self._quick_tunes]
+                   if f not in grid and (channel, f) not in self._quick_tunes]
         if channel in self._grid_channels and not missing:
             return
-        needed = len(missing) + (0 if channel in self._grid_channels else len(GRID_HZ))
+        needed = len(missing) + (0 if channel in self._grid_channels else len(grid))
         if len(self._quick_tunes) + needed > PROFILE_SLOTS:
             self._clear_quick_tunes()
-            missing = [f for f in dict.fromkeys([*IQ_PRELOAD_HZ, *extra_hz]) if f not in GRID_HZ]
+            missing = [f for f in dict.fromkeys([*IQ_PRELOAD_HZ, *extra_hz]) if f not in grid]
         self.release_rx()
         with timer("quick tune 預載"):
             # 預載本身會讓裝置上的一般 sweep plan 過期
             self._plan = self._plan_key = None
             if channel not in self._grid_channels:
-                for frequency in GRID_HZ:
+                for frequency in grid:
                     self._capture_quick_tune(channel, frequency)
                 self._grid_channels.add(channel)
             for frequency in missing:
@@ -356,6 +532,10 @@ class BladeDevice:
         不做的話這些工作會落在第一個循環，讓它比穩態慢好幾秒。
         """
         enabled = [s for s in steps if s["enabled"]]
+        if any(map(uses_iwave, enabled)):
+            if all(uses_iwave(s) or s["type"] == "wait" for s in enabled):
+                self._prepare_iwave(enabled, timer)
+            return  # 混用時每個循環都要換手，事先準備沒有用
         general = {_general_key(s) for s in enabled if s["type"] == "sweep" and s["mode"] == "plan"}
         quick: dict[int, list[int]] = {}
         for step in enabled:
@@ -397,6 +577,7 @@ class BladeDevice:
     def capture_iq(self, channel: int, frequency: int, sample_rate: int, bandwidth: int,
                    gain: int, num_samples: int, quick: bool, timer) -> np.ndarray:
         """擷取一段 IQ，回傳 int16 交錯 I/Q 的 view（下次擷取前有效）。"""
+        self._close_receiver()
         if self._stream_channel not in (None, channel):
             self.release_rx()
         with timer("設定 RF 參數"):
@@ -442,12 +623,97 @@ class BladeDevice:
             self.handle.sync_rx(self._rx_buffer, num_samples, SYNC_TIMEOUT_MS)
         return np.frombuffer(self._rx_buffer, dtype=np.int16, count=num_samples * 2)
 
+    def capture_iq_iwave(self, frequency: int, gain: int, num_samples: int, timer):
+        """iWaveRx 的 IQ：76.8 MS/s、兩支天線同一時刻。回傳 (rx1, rx2, info)，int8 的 (n, 2) 陣列。"""
+        with self._iwave(timer) as receiver:
+            if not self._iwave_streaming:
+                with timer("建立串流"):
+                    receiver.begin_iq()
+                self._iwave_streaming = True
+                self._iwave_rate = iwave_rx.RATE_IQ_HZ
+            with timer("IQ 擷取（含換頻）"):
+                capture = receiver.capture_iq(frequency, gain, num_samples)
+        return capture.rx1, capture.rx2, capture.info
+
+    def _prepare_iwave(self, steps: list[dict], timer) -> None:
+        """先接手 RX，並讓每種 sweep 各跑一次：第一次規劃要逐點校正，整段約 2.6 秒。"""
+        sweeps = {(s["start_mhz"], s["stop_mhz"], s["dwell_us"], s["usable_bw_mhz"]): s
+                  for s in steps if s["type"] == "sweep"}
+        with self._iwave(timer) as receiver:
+            for step in sweeps.values():
+                with timer("sweep 規劃"):
+                    self._run_sweep_iwave(receiver, step)
+
+    # ── 解碼 ────────────────────────────────────────────────
+    def decode(self, step: dict, on_event, timer):
+        """一次解碼停留，回傳 ``iwave_rx.DecodeStats``；事件在停留期間送到 on_event。"""
+        band = DECODE_BANDS[step["band"]]
+        channels = step["wifi_channels"]
+        options = {"dsss": step["dsss"], "ofdm": step["ofdm"], "dji_decode": step["dji"],
+                   "antenna": iwave_rx.Antenna(step["channel"]), "gain_db": step["gain_db"],
+                   "dwell_ms": step["dwell_ms"]}
+        if not step["dji"]:
+            options["dji_mask"] = 0
+        if band["dual"]:
+            options["wifi_mask"] = sum(1 << band["wifi"].index(c) for c in channels)
+        else:
+            names = ("wifi_channel", "wifi_channel2", "wifi_channel3")
+            options.update(zip(names, channels))
+        config = iwave_rx.decode_config(iwave_rx.Band(band["id"]), **options)
+        try:
+            with self._iwave(timer) as receiver:
+                self._iwave_streaming = False  # 解碼會自行結束 IQ 串流
+                self._iwave_rate = iwave_rx.RATE_IQ_HZ
+                return receiver.decode(config, on_event).stats
+        except iwave_rx.IWaveRxError as exc:
+            if exc.code == iwave_rx.ErrorCode.NO_DETECTOR:
+                raise DeviceError("FPGA 沒有送出偵測器資料：目前的影像沒有解碼區塊") from exc
+            if exc.code == iwave_rx.ErrorCode.UNSUPPORTED:
+                raise DeviceError("目前的 FPGA 影像不支援這組解碼設定") from exc
+            raise
+
     # ── Sweep ──────────────────────────────────────────────
+    def _run_sweep_iwave(self, receiver, params: dict):
+        start_hz, stop_hz = (int(round(params[k] * 1e6)) for k in ("start_mhz", "stop_mhz"))
+        usable = int(params["usable_bw_mhz"] * 1e6)
+        dwell_us = int(round(params["dwell_us"]))
+        steps = math.ceil((stop_hz - start_hz) / usable) + 1
+        config = iwave_rx.sweep_config(
+            gain_db=int(params["gain_db"]), dwell_us=dwell_us, usable_bandwidth_hz=usable,
+            # 預設 3 秒只夠短 dwell；兩個通道各停留一次，另留換頻時間
+            timeout_ms=3000 + math.ceil(steps * 2 * dwell_us / 1000))
+        self._iwave_streaming = False  # sweep 會自行結束 IQ 串流
+        self._iwave_rate = iwave_rx.RATE_SWEEP_HZ
+        return receiver.sweep([(start_hz, stop_hz)], config)
+
+    def _sweep_iwave(self, params: dict, timer, should_stop):
+        self.last_stream_errors = None
+        for done in range(params["sweeps"]):
+            if should_stop():
+                return
+            with self._iwave(timer) as receiver, timer("sweep 接收" if done else "sweep 首次接收"):
+                result = self._run_sweep_iwave(receiver, params)
+            trace = result.segments[0]
+            flags = result.status_flags & ~SWEEP_SPUR_CAL_APPLIED
+            yield {
+                "avg": trace.mean_dbfs[params["channel"]],
+                "max": trace.max_dbfs[params["channel"]],
+                "start_hz": float(trace.first_bin_hz),
+                "bin_hz": float(trace.bin_width_hz),
+                "flags": int(flags),
+                "steps": int(result.step_count),
+                "completed_steps": None,  # iWaveRx 以旗標回報缺少的步進
+                "ok": not flags & SWEEP_DATA_FLAGS,
+            }
+
     def sweep(self, params: dict, timer, should_stop):
         """執行一個 sweep 步驟，每掃完一次 yield 一筆結果。
 
         yield 的 ``avg`` / ``max`` 是下次掃描會被覆寫的 view。
         """
+        if params["mode"] == "iwave":
+            yield from self._sweep_iwave(params, timer, should_stop)
+            return
         channel = params["channel"]
         gain = int(params["gain_db"])
         quick = params["mode"] == "quick"
@@ -494,7 +760,7 @@ class BladeDevice:
                 done += 1
                 values = np.frombuffer(buffer, dtype=np.float32)
                 bins = plan.output_bin_count
-                flags = result.status_flags & ~_bladerf.BladeRF.SWEEP_STATUS_SPUR_CAL_APPLIED
+                flags = result.status_flags & ~SWEEP_SPUR_CAL_APPLIED
                 yield {
                     "avg": values[:bins],
                     "max": values[bins:2 * bins],
@@ -503,7 +769,7 @@ class BladeDevice:
                     "flags": int(flags),
                     "steps": int(plan.step_count),
                     "completed_steps": int(result.completed_steps),
-                    "ok": not flags and result.completed_steps == plan.step_count,
+                    "ok": not flags & SWEEP_DATA_FLAGS and result.completed_steps == plan.step_count,
                 }
             end = self._stream_stats()
             if baseline is not None and end is not None:

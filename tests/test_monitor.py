@@ -1,21 +1,26 @@
 """不需要硬體的測試：python3 -m unittest -v"""
 
 import base64
+import enum
 import json
+import os
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
+from bladerf_monitor import bench
 from bladerf_monitor import device as device_module
-from bladerf_monitor import dsp
-from bladerf_monitor.chain import DEFAULT_CHAIN, validate_chain
+from bladerf_monitor import dsp, fpga, library
+from bladerf_monitor.chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, validate_chain
+from bladerf_monitor.decode import DecodeCollector, DecodeLog, describe_frame
 from bladerf_monitor.device import capture_samples, drain_samples, grid_los_for
 from bladerf_monitor.server import Monitor, make_server
 from bladerf_monitor.session import Session
@@ -58,6 +63,117 @@ class FakeDevice:
 
     def close(self):
         self.closed = True
+
+
+# ── bladerf.iwave_rx 的替身：只有 Monitor 用到的部分 ──
+class Source(enum.IntEnum):
+    DJI = 0
+    WIFI_DSSS = 1
+    WIFI_OFDM = 2
+
+
+class Phy(enum.IntEnum):
+    WIFI_DSSS = 0
+    WIFI_OFDM = 1
+
+
+class OfdmCode(enum.IntEnum):
+    OK = 0
+    NO_LTF = 2
+
+
+class OdidHas(enum.IntFlag):
+    BASIC_ID = 1
+    LOCATION = 2
+
+
+@dataclass
+class Status:
+    source: Source
+    wifi_channel: int
+    a: int
+    b: int
+    c: int
+    dji_channel: int = -1
+    channel_hz: int = 0
+    antenna: int = 0
+
+
+@dataclass
+class WifiFrame:
+    phy: Phy
+    wifi_channel: int
+    psdu: bytes
+    time_s: float = 0.0
+    antenna: int = 0
+
+
+@dataclass
+class OdidRecord:
+    present: OdidHas = OdidHas.BASIC_ID
+    address: bytes = bytes(6)
+    serial: str = "SN1"
+    lat_deg: float = float("nan")
+
+
+@dataclass
+class OdidEvent:
+    record: OdidRecord = field(default_factory=OdidRecord)
+
+
+@dataclass
+class DecodeStats:
+    ofdm_windows: int = 0
+    ofdm_results: dict = field(default_factory=lambda: {OfdmCode.OK: 0, OfdmCode.NO_LTF: 0})
+    stream_bytes: int = 1_000_000
+    resync_words: int = 0
+    wifi_dsss_frames: int = 0
+    ofdm_windows_incomplete: int = 0
+    ofdm_windows_short: int = 0
+    ofdm_windows_dropped: int = 0
+    dji_packets: int = 0
+    dji_decoded: int = 0
+    dji_decode_dropped: int = 0
+    odid_records: int = 0
+    cancelled: bool = False
+
+
+def beacon(ssid=b"AP"):
+    return (bytes([0x80, 0, 0, 0]) + b"\xff" * 6 + bytes.fromhex("0a0b0c0d0e0f") * 2 + bytes(2) + bytes(12)
+            + bytes([0, len(ssid)]) + ssid + bytes(4))
+
+
+def decode_step(**changes):
+    return validate_chain({"steps": [{"type": "decode", "band": "2.4", "wifi_channels": [1, 6],
+                                      "dwell_ms": 100, **changes}]})["steps"][0]
+
+
+class FakeIwaveDevice(FakeDevice):
+    """會解碼的替身：每次停留回報一個帶 OpenDroneID 的 beacon。"""
+
+    def __init__(self, serial):
+        super().__init__(serial)
+        self.cancelled = threading.Event()
+
+    def open_iwave(self, timer):
+        pass
+
+    def decode(self, step, on_event, timer):
+        on_event(WifiFrame(Phy.WIFI_DSSS, 6, beacon()))
+        on_event(OdidEvent())
+        on_event(Status(Source.WIFI_DSSS, 6, 30, 20, 1))
+        on_event(Status(Source.WIFI_OFDM, 6, 900, 44, 0))
+        cancelled = self.cancelled.wait(step["dwell_ms"] / 1e3)
+        return DecodeStats(ofdm_windows=300, ofdm_results={OfdmCode.OK: 1, OfdmCode.NO_LTF: 199},
+                           ofdm_windows_short=100, odid_records=1, wifi_dsss_frames=1, cancelled=cancelled)
+
+    def capture_iq_iwave(self, freq, gain, count, timer):
+        with timer("IQ 擷取（含換頻）"):
+            iq = np.full((count, 2), 64, np.int8)
+        return iq, iq, mock.Mock(num_samples=count, overrun=False)
+
+    def cancel(self):
+        self.cancelled.set()
 
 
 def wait_until(predicate, timeout=5):
@@ -150,6 +266,109 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(last["run"], runs[0]["run"] + 1)
         self.assertNotIn("partial", runs[0])
         self.assertEqual(stats.snapshot()["kinds"]["iq"]["runs"], 1)   # 合計照樣累加
+
+
+    def test_decode_speeds(self):
+        stats = Stats()
+        counts = dict.fromkeys(("ofdm_ok", "ofdm_incomplete", "ofdm_overflow", "dsss_frames", "odid",
+                                "resync_words"), 0)
+        stats.add_step_run(0, 0.6, kind="decode", dwells=1, dwell_s=0.5, cpu_s=0.3, stream_bytes=5e6,
+                           ofdm_windows=200, ofdm_decoded=150, ofdm_dropped=10, dsss_sfd=50,
+                           dsss_fcs_ok=20, **counts)
+        speeds = stats.snapshot()["kinds"]["decode"]
+        for key, value in (("windows_per_s", 400), ("decoded_per_s", 300), ("dropped_pct", 5),
+                           ("extra_ms", 100), ("cpu_pct", 50), ("stream_mb_s", 10), ("fcs_ok_per_s", 40)):
+            self.assertAlmostEqual(speeds[key], value, msg=key)
+
+
+class DecodeTest(unittest.TestCase):
+    def test_step_validation(self):
+        self.assertEqual(validate_chain(DEFAULT_IWAVE_CHAIN)["steps"][2]["wifi_channels"], [6])
+        self.assertEqual(decode_step(wifi_channels=[11, 1])["wifi_channels"], [11, 1])  # 順序不變
+        for changes in ({"band": "9"}, {"wifi_channels": []}, {"wifi_channels": [1, 1]},
+                        {"wifi_channels": [1, 2, 3, 4]}, {"wifi_channels": [149]}, {"gain_db": -1},
+                        {"band": "5.8", "wifi_channels": [149], "dsss": True}, {"channel": 2},
+                        {"dsss": False, "ofdm": False}, {"dwell_ms": 10_001}):
+            with self.assertRaises(ValueError, msg=changes):
+                decode_step(**changes)
+
+    def test_frame_summary(self):
+        out = describe_frame(beacon(b"home"))
+        self.assertEqual((out["kind"], out["ssid"], out["source"]), ("Beacon", "home", "0a:0b:0c:0d:0e:0f"))
+        self.assertEqual(describe_frame(beacon(bytes(4)))["ssid"], "")   # 隱藏的 SSID
+        self.assertIsNone(describe_frame(b"\x80")["kind"])
+        self.assertIsNone(describe_frame(beacon()[:30])["ssid"])         # 截斷的 IE 不能出錯
+
+    def finish(self, step, statuses, **stats):
+        collector = DecodeCollector(step)
+        for status in statuses:
+            collector.on_event(status)
+        return collector.finish(DecodeStats(**stats), 0.12, 0.03)
+
+    def test_wrapped_window_counter(self):
+        rows = [Status(Source.WIFI_OFDM, channel, 900, 100, 0) for channel in (1, 6)]
+        self.assertFalse(self.finish(decode_step(), rows, ofdm_windows=200)["wrapped"])
+        self.assertTrue(self.finish(decode_step(), rows, ofdm_windows=456)["wrapped"])
+        # 只有一個接收器時，主機收到的數字就是它的，不必標示下限
+        single = self.finish(decode_step(wifi_channels=[1]), rows[:1], ofdm_windows=356)
+        self.assertFalse(single["wrapped"])
+        self.assertEqual(single["wifi"][0]["ofdm"]["windows"], 356)
+
+    def test_log_accumulates_and_numbers_frames(self):
+        log, step = DecodeLog(), decode_step()
+        for _ in range(2):
+            dwell = self.finish(step, [Status(Source.WIFI_DSSS, 1, 5, 3, 0)], ofdm_windows=0)
+            log.add(0, step, dwell, [{"type": "wifi"}])
+        snap = log.snapshot()
+        self.assertEqual(snap["steps"][0]["wifi"][0]["dsss"]["sfd"], 10)
+        self.assertEqual([f["seq"] for f in snap["frames"]], [1, 2])
+        self.assertEqual(len(log.snapshot(1)["frames"]), 1)
+        log.reset()
+        self.assertEqual(log.snapshot(), {"steps": [], "frames": [], "frame_seq": 2})
+
+
+class FpgaTableTest(unittest.TestCase):
+    def test_blocks_add_up_to_the_total(self):
+        table = fpga.load_table()
+        for image in table["images"]:
+            size = table["devices"][image["size"]]
+            for key in ("alm", "m10k", "dsp"):
+                self.assertLessEqual(image["used"][key], size[key], image["id"])
+                if image["blocks"]:
+                    self.assertAlmostEqual(sum(b[key] for b in image["blocks"]), image["used"][key],
+                                           delta=1, msg=(image["id"], key))
+
+    def test_identification(self):
+        table = fpga.load_table()
+
+        def found(size, wifi, points):
+            return fpga.candidates(table, size, {"image_wifi": wifi, "fft_points": points})
+        self.assertEqual(found(49, 3, 1024), ["v1.3.0-xA4"])
+        self.assertEqual(found(49, 2, 256), ["v1.1.0-xA4"])
+        self.assertEqual(found(301, 1, 1024), ["v1.0.0-xA9"])
+        self.assertEqual(found(49, 4, 1024), [])      # 沒看過的影像不猜
+        self.assertEqual(fpga.candidates(table, 49, None), [])
+
+
+class BenchTest(unittest.TestCase):
+    def test_runs_and_checks_results(self):
+        with np.load(bench.VECTORS_PATH) as data:
+            expected = {w.tobytes(): (c, p) for w, c, p in
+                        zip(data["windows"], data["expected"].tolist(), data["psdu"].tolist())}
+        api = mock.MagicMock()
+
+        def decode(window):
+            code, psdu = expected[window.tobytes()]
+            result = mock.Mock(psdu=bytes.fromhex(psdu) or None)
+            result.code.name = code.upper()
+            return result
+        api.ofdm_decode_window.side_effect = decode
+        with mock.patch.object(bench, "WINDOW_PASSES", 2), mock.patch.object(bench, "REPLAY_PASSES", 2):
+            result = bench.run(api)
+        self.assertEqual((result["matched"], result["windows"]), (53, 53))
+        self.assertEqual(sum(c["calls"] for c in result["codes"].values()), 106)
+        self.assertEqual([r["frames_ok"] for r in result["replays"]], [0, 0])   # 沒解出來要看得出來
+        json.dumps(result, allow_nan=False)
 
 
 class SweepStartTest(unittest.TestCase):
@@ -333,7 +552,119 @@ class RfCacheTest(unittest.TestCase):
         self.assertEqual(self.writes(), (2, 2))
 
 
+class IwaveDeviceTest(unittest.TestCase):
+    """iWaveRx 與一般 libbladeRF 之間的切換（假的 handle 與 iwave_rx）。"""
+
+    def setUp(self):
+        RfCacheTest.setUp(self)
+        self.rx = mock.MagicMock()
+        self.rx.IWaveRxError = type("IWaveRxError", (Exception,), {"code": None})
+        self.rx.check_fpga.return_value = mock.Mock(sweep_caps=0xA611F, supported=True, has_sweep=True,
+                                                    tx_removed=True)
+        patcher = mock.patch.object(device_module, "iwave_rx", self.rx)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.handle.get_fpga_size.return_value = 49
+        self.dev._iwave_info = self.dev.iwave_info()
+        self.timer = lambda name: mock.MagicMock()
+
+    def test_capabilities(self):
+        info = self.dev.iwave_info()
+        self.assertEqual((info["image_wifi"], info["library_wifi"], info["fft_points"]), (3, 3, 1024))
+        self.assertNotIn("2.4all", info["bands"])
+        self.rx.check_fpga.return_value.sweep_caps = 0x8410F
+        self.assertEqual((self.dev.iwave_info()["image_wifi"], self.dev.iwave_info()["fft_points"]), (2, 256))
+        self.rx.check_fpga.return_value.sweep_caps = 0x6107
+        self.assertEqual((self.dev.iwave_info()["image_wifi"], self.dev.iwave_info()["fft_points"]), (1, 1024))
+
+    def test_unsupported_steps_are_rejected_before_start(self):
+        self.dev.check_steps([decode_step(wifi_channels=[1, 6, 11])])
+        self.dev._iwave_info["wifi_channels"] = 2
+        with self.assertRaisesRegex(ValueError, "2 個 Wi-Fi"):
+            self.dev.check_steps([decode_step(wifi_channels=[1, 6, 11])])
+        with self.assertRaisesRegex(ValueError, "xA9"):
+            self.dev.check_steps([decode_step(band="2.4all")])
+        self.dev.check_steps(DEFAULT_CHAIN["steps"])
+        self.dev._has_profile_sweep = False
+        with self.assertRaisesRegex(ValueError, "quick tune sweep"):
+            self.dev.check_steps(DEFAULT_CHAIN["steps"])
+        self.dev._iwave_info = None
+        with self.assertRaisesRegex(ValueError, "iWaveRx 介面"):
+            self.dev.check_steps([decode_step()])
+
+    def test_switching_drops_the_other_sides_state(self):
+        RfCacheTest.run_sweep(self, "plan")
+        self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+        self.assertIsNone(self.dev._plan)
+        receiver = self.rx.Receiver.return_value
+        self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+        self.assertEqual((self.rx.Receiver.call_count, receiver.begin_iq.call_count), (1, 1))
+        RfCacheTest.run_sweep(self, "plan")
+        receiver.close.assert_called_once()
+        self.assertEqual(self.handle.sweep_plan.call_count, 2)
+
+    def test_failed_call_releases_the_receiver(self):
+        receiver = self.rx.Receiver.return_value
+        receiver.capture_iq.side_effect = RuntimeError("usb")
+        with self.assertRaises(RuntimeError):
+            self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+        receiver.close.assert_called_once()
+        self.dev.cancel()   # Receiver 已關閉，不能再碰它
+        receiver.cancel.assert_not_called()
+
+    def test_decode_options(self):
+        self.dev.decode(decode_step(wifi_channels=[6, 11], channel=1), None, self.timer)
+        options = self.rx.decode_config.call_args.kwargs
+        self.assertEqual((options["wifi_channel"], options["wifi_channel2"]), (6, 11))
+        self.assertNotIn("wifi_channel3", options)   # 舊版 binding 沒有這個欄位
+        self.assertEqual(options["dji_mask"], 0)
+        self.dev.decode(decode_step(band="2.4all", wifi_channels=[1, 11], dji=True), None, self.timer)
+        options = self.rx.decode_config.call_args.kwargs
+        self.assertEqual(options["wifi_mask"], 0b101)
+        self.assertNotIn("dji_mask", options)
+
+    def test_sweep_timing_flags_are_not_errors(self):
+        trace = mock.Mock(mean_dbfs=np.zeros((2, 4)), max_dbfs=np.ones((2, 4)), first_bin_hz=2.4e9, bin_width_hz=6e4)
+        step = validate_chain({"steps": [{"type": "sweep", "mode": "iwave", "start_mhz": 2400,
+                                          "stop_mhz": 2500, "sweeps": 1}]})["steps"][0]
+        for flags, ok in ((0x80, True), (0x42, True), (0x08, False)):
+            self.rx.Receiver.return_value.sweep.return_value = mock.Mock(
+                segments=[trace], status_flags=flags, step_count=3)
+            self.assertEqual([r["ok"] for r in self.dev.sweep(step, self.timer, lambda: False)], [ok], flags)
+
+
 class SessionTest(unittest.TestCase):
+    def test_decode_chain_reports_counts_frames_and_speed(self):
+        session = Session("abc", FakeIwaveDevice)
+        self.addCleanup(session.close)
+        chain = validate_chain({"loops": 2, "steps": [
+            {"type": "iq", "tune": "iwave", "freqs_mhz": [2440], "duration_ms": 1},
+            decode_step(wifi_channels=[6], dwell_ms=20)]})
+        session.start(chain, source="wifi")
+        wait_until(lambda: not session.running)
+        wait_until(lambda: len(session.live(0, 0, None, None, None, 800)["iq"]) == 2)  # 兩支天線各一張
+        live = session.live(0, 0, None, None, None, 800)
+        self.assertIsNone(live["error"])
+        entry = live["decode"]["steps"][0]
+        self.assertEqual((entry["dwells"], entry["counts"]["ofdm_windows"]), (2, 600))
+        self.assertEqual(entry["results"], {"ok": 2, "no_ltf": 398})
+        frame = live["decode"]["frames"][0]
+        self.assertEqual((frame["ssid"], frame["odid"]["serial"], frame["odid"]["lat_deg"]), ("AP", "SN1", None))
+        self.assertEqual(live["stats"]["kinds"]["decode"]["dwells"], 2)
+        self.assertEqual(live["stats"]["kinds"]["iq"]["overruns"], 0)
+        self.assertAlmostEqual(live["iq"][0]["peak_dbfs"], -6.0, delta=0.1)   # int8 滿刻度 128
+        json.dumps(live, allow_nan=False)
+
+    def test_stop_cancels_a_long_dwell(self):
+        session = Session("abc", FakeIwaveDevice)
+        self.addCleanup(session.close)
+        session.start(validate_chain({"steps": [decode_step(dwell_ms=10_000)]}), source="wifi")
+        time.sleep(0.05)
+        started = time.time()
+        session.stop(wait=5)
+        self.assertLess(time.time() - started, 1)
+        self.assertTrue(session.live(0, 0, None, None, None, 800, runs_since=0)["runs"][-1]["partial"])
+
     def test_chain_runs_and_reports(self):
         session = Session("abc", FakeDevice)
         self.addCleanup(session.close)
@@ -386,6 +717,64 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(session.running)
 
 
+class LibraryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.new = self.prefix("new/.build/host-install")
+        self.bad = self.prefix("bad/.build/package/bad-1.0")
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop(library.ENV, None)
+
+    def prefix(self, name):
+        root = self.root / name
+        (root / "lib").mkdir(parents=True)
+        (root / "lib/libbladeRF.so").touch()
+        (root / "python/bladerf").mkdir(parents=True)
+        return str(root)
+
+    def probe(self, prefix):
+        return {"error": "壞的"} if prefix == self.bad else {"version": "v"}
+
+    def libraries(self):
+        return library.Libraries(self.root / "data/library.json", self.root, self.probe)
+
+    def test_environment_swaps_only_its_own_entries(self):
+        base = {"LD_LIBRARY_PATH": "/mine", "HOME": "/h"}
+        env = library.environment(self.new, base)
+        self.assertEqual(env["LD_LIBRARY_PATH"], f"{self.new}/lib:/mine")
+        self.assertEqual(env["PYTHONPATH"], f"{self.new}/python")
+        other = library.environment(self.bad, env)
+        self.assertEqual(other["LD_LIBRARY_PATH"], f"{self.bad}/lib:/mine")
+        self.assertEqual(library.environment("", other), base)
+
+    def test_select(self):
+        libs = self.libraries()
+        self.assertEqual([lib["id"] for lib in libs.status()["libraries"]], ["", self.new, self.bad])
+        for wrong in ("/etc", None, self.bad, ""):   # 清單外、格式錯誤、不能用、使用中
+            with self.assertRaises(ValueError):
+                libs.select(wrong)
+        libs.select(self.new)
+        self.assertEqual(self.libraries().saved(), self.new)
+        with mock.patch.dict(os.environ, {library.ENV: "/given"}):   # --lib 優先
+            self.assertEqual(self.libraries().saved(), "")
+
+    def test_saved_falls_back(self):
+        self.libraries().select(self.new)
+        (Path(self.new) / "lib/libbladeRF.so").unlink()
+        with self.assertLogs("bladerf_monitor.library", "WARNING"):
+            self.assertEqual(self.libraries().saved(), "")
+
+    def test_given_library_stays_selectable(self):
+        given = self.prefix("elsewhere/deep/er/x")
+        with mock.patch.dict(os.environ, {library.ENV: given}):
+            self.libraries().select("")
+        self.assertIn(given, self.libraries().prefixes())
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -409,7 +798,7 @@ class ServerTest(unittest.TestCase):
             return exc.code, exc.read()
 
     def test_flow(self):
-        for path in ("/", "/app.js", "/style.css", "/api/devices"):
+        for path in ("/", "/app.js", "/wifi.js", "/fpga.js", "/help.js", "/style.css", "/api/devices", "/api/fpga", "/api/bench"):
             self.assertEqual(self.call(path)[0], 200, path)
         self.assertEqual(self.call("/../README.md")[0], 404)
         self.assertEqual(self.call("/api/devices/abc/live")[0], 404)
@@ -421,6 +810,22 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/devices/abc/disconnect", {})[0], 200)
         self.assertEqual(self.call("/api/presets", {"name": "a", "chain": DEFAULT_CHAIN})[0], 200)
         self.assertIn("a", json.loads(self.call("/api/presets")[1])["presets"])
+
+    def test_switch_library(self):
+        restarted = threading.Event()
+        self.monitor.libraries = mock.Mock(instance="x")
+        post = lambda: self.call("/api/libraries/select", {"id": "/lib"})[0]
+        self.assertEqual(post(), 400)   # 不是由 __main__ 啟動
+        self.monitor.request_restart = restarted.set
+        self.call("/api/devices/abc/connect", {})
+        self.call("/api/devices/abc/start", {"chain": {**DEFAULT_CHAIN, "loops": 0}})
+        self.assertEqual(post(), 400)   # 任務執行中
+        self.monitor.libraries.select.assert_not_called()
+        self.call("/api/devices/abc/disconnect", {})
+        self.assertEqual(post(), 200)
+        self.assertTrue(restarted.wait(2))
+        self.assertEqual(self.monitor.next_library, "/lib")
+        self.assertEqual(post(), 400)   # 已在重新啟動
 
     def test_system_and_history(self):
         status, body = self.call("/api/system")

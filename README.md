@@ -1,7 +1,7 @@
 # BladeRF Monitor
 
-用瀏覽器觀察與測試 bladeRF 2.0 micro：即時 Sweep、IQ 擷取、排任務串（IQ / Sweep / 交替），
-看掃頻結果、時頻圖、裝置與軟韌體版本，以及整體與每個任務、每個階段花了多少時間。
+用瀏覽器觀察與測試 bladeRF 2.0 micro：即時 Sweep、IQ 擷取、WiFi（DSSS / OFDM）解碼、排任務串，
+看掃頻結果、時頻圖、解碼計數、FPGA 的 ALM / M10K / DSP 用量、裝置與軟韌體版本，以及每個任務、每個階段花了多少時間。
 介面風格比照 HackRF Monitor。只做接收，不寫 flash、不載入 FPGA。
 
 ## 啟動
@@ -13,19 +13,31 @@
 瀏覽器開 `http://localhost:8090/`，區網其他電腦用啟動時印出的網址。
 參數：`--port`、`--host 127.0.0.1`（只給本機用）、`-v`。
 
-用自編、未安裝的 libbladeRF（例如比較修改前後）：
+用自編、未安裝的 iWaveRx libbladeRF（例如系統裝的是舊版，或要比較兩版）：
 
 ```bash
-./run.sh --lib ~/git_repo/BladeRF2_sweep_FPGA/bladeRF2_sweep_ext-0.16.0-S.2/bladeRF/host/build-host/output
+./run.sh --lib ../iWave_bladeRF2_rx_FPGA/.build/host-install
 ```
 
-`--lib` 必須是第一個參數。實際載入的檔案會印在啟動訊息，也列在「裝置資訊」分頁；
-自編版與安裝版的版本字串相同，要看檔案路徑才分得出來。
+也可以在網頁「總覽」的「改用其他 libbladeRF」直接切換：先在另一個程序試載，可用才切換，Monitor 重新啟動幾秒後會接回原本的裝置。
+選擇存在 `data/library.json`，下次啟動沿用；有給 `--lib` 時以 `--lib` 為準，選的那份不能用時改用系統安裝的。
+清單包含系統安裝的、`--lib` 指定過的，以及旁邊專案的 `.build/host-install` 與 release 套件；不會更動系統安裝的檔案。
+
+`--lib` 必須是第一個參數，可以是 iWaveRx 的安裝前綴（`lib/` 與 `python/` 會一起使用），
+或 `libbladeRF.so` 所在的目錄（Python binding 用系統安裝的）。實際載入的版本與檔案印在啟動訊息，也列在「總覽」。
 
 > 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置。
 
-需求（本機皆已具備）：Python 3.13、numpy、libbladeRF 與 `bladerf` Python binding。
-sweep 需要 sweep revision 的 FPGA 影像；quick tune sweep 另需含 `bladerf_sweep_plan_profiles` 的版本。
+需求：Python 3.10 以上、numpy、libbladeRF 與 `bladerf` Python binding。各功能另外需要：
+
+| 功能 | FPGA 影像 | libbladeRF |
+|---|---|---|
+| iWaveRx 的 IQ、Sweep、解碼（一個 Wi-Fi 頻道） | iWaveRx v1.0.0 以後 | 含 `bladerf.iwave_rx` |
+| 同時解 2 個／3 個 Wi-Fi 頻道 | v1.1.0／v1.3.0 以後 | 同左 |
+| 2.4all、5.8all（雙天線解碼） | xA9 影像，需 5 V DC 供電 | 同上 |
+| quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
+
+做不到的選項不會出現在選單，任務串裡有做不到的步驟時，按開始會說明原因。
 
 ## 和主系統的關係
 
@@ -48,30 +60,61 @@ sudo systemctl start ismartwave.target
 
 | 頁面 | 內容 |
 |---|---|
-| 總覽 | 連接／釋放裝置；裝置資訊（型號、序號、USB、FPGA 容量、Flash、RFIC 溫度）、軟體／韌體版本（FX3 韌體、FPGA、libbladeRF 版本與實際載入的檔案、Python binding、numpy、Python）、主機；RX 能力範圍、目前 RX 狀態、spur 校正；運作速度（數字方塊 + sweep／IQ 速度趨勢圖）、系統負載圖、最近任務 |
-| 即時 Sweep | 設定範圍、增益、dwell、通道、次數，**Quick tune 模式開關**；頻譜（AVG／MAX／Max hold，可拖曳放大）、瀑布圖、峰值、速度方塊、階段耗時 |
-| IQ 擷取 | 設定中心頻率（可多個）、取樣率、頻寬、長度、重複、循環，**Quick tune 換頻開關**；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
-| 任務串 | 排 Sweep／IQ／等待，每步可勾「使用 quick tune」，或一鍵「全部使用 quick tune／一般方式」；儲存、載入、匯出、匯入。執行時看整體運作速度、循環與步驟耗時趨勢、最近一個循環的時間軸、各任務分析（佔循環比例、速度、核心時間比例、每次開銷）、階段耗時、逐次執行明細 |
+| 總覽 | 連接／釋放裝置；裝置資訊（型號、序號、USB、FPGA 容量、Flash、iWaveRx 能力、RFIC 溫度、功耗與供電來源）、軟體／韌體版本（FX3 韌體、FPGA、libbladeRF 版本與實際載入的檔案、Python binding、numpy、Python）、主機；RX 能力範圍、目前 RX 狀態、spur 校正；**FPGA 資源**（ALM／M10K／DSP 用量、各區塊、各版影像比較）；運作速度（數字方塊 + 趨勢圖）、系統負載圖、最近任務 |
+| 即時 Sweep | 設定方式（iWaveRx／`sweep_plan`／quick tune）、範圍、增益、dwell、通道、次數；頻譜（AVG／MAX／Max hold，可拖曳放大）、瀑布圖、峰值、速度方塊、階段耗時 |
+| IQ 擷取 | 設定方式（iWaveRx 雙天線 76.8 MS/s／一般／quick tune 換頻）、中心頻率（可多個）、長度、重複、循環；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
+| WiFi 解碼 | 設定頻段、1–3 個頻道、DSSS／OFDM／DJI、天線、增益、停留時間；各頻道計數、OFDM 視窗的去向、解碼速度與負載趨勢、解出的 frame（含 OpenDroneID）、離線速度測試、Wi-Fi 區塊的 FPGA 用量 |
+| 任務串 | 排 Sweep／IQ／解碼／等待，每步各選方式，或一鍵套用到全部；儲存、載入、匯出、匯入。執行時看整體運作速度、循環與步驟耗時趨勢、最近一個循環的時間軸、各任務分析（佔循環比例、速度、核心時間比例、每次開銷）、階段耗時、逐次執行明細 |
 | 歷史紀錄 | 每次任務結束自動記一筆（設定 + 統計，存在 `data/history.json`，保留 100 筆）。可檢視單筆、載入回任務串、匯出 JSON；**勾選多筆比較不同配置**，每列標出最佳值 |
 | 顯示設定 | 更新間隔、趨勢圖時間範圍、色階與頻譜縱軸範圍（存在瀏覽器） |
+
+加了點狀底線的項目都有說明：滑鼠停留約 0.4 秒（鍵盤 Tab 移到欄位，或觸控長按）會顯示意義、範圍與調整建議，
+按 Esc 或移開就關閉。內容都在 `static/help.js`，以畫面上的標籤對應；新增或改名欄位時要一起改。
 
 ## 操作
 
 1. 「總覽」按「連接」（或上方裝置選單）選一片 bladeRF。
 2. 單純看掃頻或 IQ：到「即時 Sweep」或「IQ 擷取」設定後按開始；次數／循環填 0 表示一直跑。
-3. 比較配置：到「任務串」排好步驟執行，換一種配置（例如切換 quick tune）再執行一次，
+3. 比較配置：到「任務串」排好步驟執行，換一種配置（例如切換方式或 Wi-Fi 頻道數）再執行一次，
    到「歷史紀錄」勾選這幾筆按「比較勾選的紀錄」。
-4. 停止會等目前這一筆擷取或掃描做完。同一片裝置同時只能跑一個任務（三個頁面共用）。
+4. 停止會等目前這一筆擷取或掃描做完。同一片裝置同時只能跑一個任務（各頁面共用）。
 5. 任務串存在 `data/presets.json`。
 
-### 兩種 Sweep
+### WiFi 解碼頁的數字
+
+DSSS 在 FPGA 內解到 FCS，主機只收到帶 OpenDroneID 的 frame，其餘只有計數。OFDM 由 FPGA 切出視窗，
+主機用**一個**執行緒解碼，所以解碼速度的瓶頸在主機。
+
+| 數字 | 意義 |
+|---|---|
+| OFDM 視窗／主機解碼 | FPGA 送來的視窗數，與扣掉太短、缺塊、丟棄之後真正解碼的數量 |
+| 漏接的視窗 | 主機來不及解而丟棄、FPGA 溢位、缺塊的總和，正常應為 0 |
+| 每次停留額外時間 | 實際耗時減停留時間：調頻、啟動偵測器、等佇列解完 |
+| 行程 CPU | 整個 Monitor 行程（含網頁），100% 是一個核心 |
+| 解碼執行緒負載（推算） | 各結果的視窗數 × 速度測試量到的平均時間 ÷ 停留時間；接近 100% 就會開始丟棄。做過速度測試才有 |
+| 標 ≥ 的頻道視窗數 | FPGA 計數只有 8 位元，一次停留超過 255 個會回繞，只能當下限；總數由主機計數，不受影響 |
+
+「解碼速度測試」用內附的 53 個實錄 OFDM 視窗與兩段 RTL 模擬串流（各 12 ms 訊號）量主機的解碼能力，
+並核對結果與預期相同；不需要裝置，約 1 秒，結果存在 `data/bench.json`。要比較主機或 libbladeRF 版本時請在任務停止時執行。
+
+### FPGA 資源
+
+FPGA 不會回報用量。顯示的是影像編譯時固定的配置，取自 Quartus 報告（`bladerf_monitor/fpga_images.json`），
+依裝置的能力位元辨識影像，也可以手動指定；不在表內的影像顯示未知。有新影像時，用
+`tools/fpga_resources.py <xxx.fit.rpt>` 產生分區資料加進表內。
+
+### Sweep 的方式
 
 | 方式 | 做法 | 範圍 | 特性 |
 |---|---|---|---|
+| iWaveRx | 與主系統相同的 `iwave_rx.Receiver.sweep()` | 70–6000 MHz | 第一次規劃全頻段約 2.6 秒，之後沿用 |
 | 一般 `sweep_plan` | libbladeRF 自行規劃 LO | 70–6000 MHz | 第一次規劃全頻段約 3 秒，之後沿用 |
-| quick tune | 比照主系統：75、125…5975 MHz 格點 + `sweep_plan_profiles` | 50–6000 MHz | 第一次要預載 119 個 quick tune，約 2.5 秒 |
+| quick tune | 舊版 libbladeRF：75、125…5975 MHz 格點 + `sweep_plan_profiles` | 50–6000 MHz | 第一次要預載 119 個 quick tune，約 2.5 秒 |
 
 ### 交替執行時要注意的耗時
+
+iWaveRx 的步驟之間可以任意交替，規劃會沿用。iWaveRx 和一般 libbladeRF 的步驟混用時，
+每次輪替都要重新接手 RX（耗時表的「切換到 iWaveRx」，約 0.1 秒）並重新設定與規劃。以下是只用一般 libbladeRF 時的情況。
 
 一般 `sweep_plan` 和 quick tune 共用裝置上的 fastlock profile。任務鏈同時用到兩者時
 （一般 sweep + quick tune 的 IQ 或 sweep），每個循環都得重做預載與規劃，耗時表看得到
@@ -93,16 +136,17 @@ sudo systemctl start ismartwave.target
 | 換頻 | 一般調頻或 quick tune |
 | 建立串流 | `sync_config` + 啟用 RX |
 | 丟棄舊樣本 | 參數變更後清掉 ring buffer 再等穩定。quick tune 換頻與改增益等 3 ms（實測都在 2 ms 內穩定），改取樣率／頻寬、一般換頻或新建串流仍等 10 ms（比照主系統） |
-| IQ 擷取 | 正式的 `sync_rx` |
+| IQ 擷取 | 正式的 `sync_rx`；iWaveRx 的「IQ 擷取（含換頻）」把換頻與穩定時間算在內 |
+| 解碼停留／解碼進出與收尾 | 收聽的時間／調頻、啟動偵測器與解完佇列的時間 |
 | sweep 規劃 / 首次接收 / 接收 / 結束 | 「首次接收」含串流啟動 |
 | 啟動準備：… | 按「開始」後、第一個循環前的一次性工作：套用第一個步驟的取樣率與頻寬、預載 quick tune、規劃 sweep。列在「整體」，不算進任何循環，所以第一個循環就接近穩態 |
 | 時頻圖運算 (背景) | 另一執行緒，不計入步驟時間；忙不過來會略過畫面，不會拖慢擷取 |
 
 速度卡片：IQ 的「MS/s」「MB/s」「有效接收比例」以步驟實際耗時計算（含換頻等所有開銷）；
 sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
-各任務分析的「核心時間」是 IQ 擷取與 sweep 接收（含首次）佔步驟時間的比例，其餘（設定、換頻、
+各任務分析的「核心時間」是 IQ 擷取、sweep 接收（含首次）與解碼停留佔步驟時間的比例，其餘（設定、換頻、
 建立串流、丟棄舊樣本、規劃、結束）算開銷，「開銷 ms/次」是每次執行平均花在這些上的時間。
-「串流錯誤」是 libbladeRF sweep 串流統計中 `frames_corrupt`、`resyncs`、`steps_missing`、
+「串流錯誤」（iWaveRx 沒有這一項，改看狀態旗標）是 libbladeRF sweep 串流統計中 `frames_corrupt`、`resyncs`、`steps_missing`、
 `steps_duplicate`、`fft_overflows`、`sync_timeouts` 在每個步驟內的增量總和，正常應為 0；
 不為 0 時「訊息」區會列出是哪一項。IQ 擷取開頭連續 16 個以上樣本全為 0 時，也會在「訊息」區警告（雜訊很弱時零星的 0 是正常的）。
 
@@ -111,10 +155,12 @@ sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
 
 ## 限制
 
-- 不支援 TX、超取樣（> 61.44 MS/s）、雙 RX 同時擷取。
+- 不支援 TX。雙 RX 同時擷取與 76.8 MS/s 只有 iWaveRx 方式有。
+- xA9 的 2.4all、5.8all 依 API 文件實作，還沒有在 xA9 上測過。
+- 解出的 frame 不存檔，只保留最近 300 筆。
 - IQ 資料不存檔；歷史紀錄只存設定與統計。
 - 時頻圖固定 1024 點 FFT，每格取最大值；Pi 5 上運算約 80–90 ms，畫面更新比擷取慢。
-- 頻譜縮圖每點取區內最大值，放大後可看到原始解析度（約 60 kHz）。
+- 頻譜縮圖每點取區內最大值，放大後可看到原始解析度（1024 點影像約 60 kHz，256 點約 240 kHz）。
 
 ## 開發
 
@@ -123,5 +169,5 @@ python3 -m unittest
 ```
 
 測試不需要硬體。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
-（任務鏈執行）、`chain.py`（任務格式）、`stats.py`（耗時、速度與逐次紀錄）、`system.py`
+（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度與逐次紀錄）、`system.py`
 （主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`static/`（網頁，無外部套件）。
