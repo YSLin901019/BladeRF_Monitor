@@ -1,5 +1,5 @@
 "use strict";
-// WiFi 解碼頁：DSSS / OFDM 的計數、解碼結果、速度與離線測試。
+// WiFi 解碼頁：DSSS / OFDM / DJI 的計數、解碼結果、速度與離線測試。
 // 共用工具在 app.js，這個檔只定義函式與常數，先載入。
 
 const BAND_NAMES = {
@@ -41,9 +41,19 @@ const DECODE_FIELDS = [
   { key: "ofdm", label: "OFDM", kind: "check" },
   { key: "dji", label: "同時收 DJI", kind: "check" },
   { key: "channel", label: "天線", kind: "select", options: antennaOptions, help: "antenna" },
+  { key: "bandwidth_mhz", label: "頻寬 (MHz)", help: "decode_bandwidth" },
   { key: "gain_db", label: "增益 (dB)", help: "decode_gain" }, { key: "dwell_ms", label: "停留時間 (ms)" },
 ];
 const WIFI_SPECS = [...DECODE_FIELDS, { key: "loops", label: "停留次數 (0 = 持續)", help: "dwells" }];
+
+const iwaveBandwidthWarning = (f) => f.bandwidth_mhz !== 56 && state.info?.iwave?.set_bandwidth === false
+  ? "\n▲ 這版 libbladeRF 的 iWaveRx 固定 56 MHz 頻寬" : "";
+
+const WIFI_HALF_WIDTH_MHZ = 8.3;   // 802.11a/g 佔用頻寬的一半
+/** 有一部分落在類比濾波器外的 Wi-Fi 頻道。 */
+function channelsOutside(f, base, centre) {
+  return f.wifi_channels.filter((c) => Math.abs(base + 5 * c - centre) + WIFI_HALF_WIDTH_MHZ > f.bandwidth_mhz / 2);
+}
 
 function wifiCalc(f) {
   const plan = bandPlan(f.band);
@@ -51,8 +61,11 @@ function wifiCalc(f) {
   const iwave = state.info?.iwave;
   const warn = !state.info ? "" : !iwave ? "\n▲ 這版 libbladeRF 沒有 iWaveRx 介面" : !iwave.supported ? "\n▲ 目前的 FPGA 影像不支援 iWaveRx" : "";
   const base = plan.centre_mhz > 5000 ? 5000 : 2407;
+  // 56 MHz 已是最寬，外側頻道的邊緣本來就會衰減一些
+  const outside = f.bandwidth_mhz < 56 ? channelsOutside(f, base, plan.centre_mhz) : [];
+  const narrow = outside.length ? `\n▲ 頻寬 ${f.bandwidth_mhz} MHz 蓋不滿 ch ${outside.join("、")}，這些頻道會變弱` : "";
   return `中心 ${plan.centre_mhz} MHz · 最多同時 ${wifiLimit(f.band)} 個頻道\n` +
-    f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + warn;
+    f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + narrow + iwaveBandwidthWarning(f) + warn;
 }
 
 /** 頻道數被 libbladeRF（不是影像）限制時說明原因。 */
@@ -125,6 +138,12 @@ function wifiTiles(entry) {
     ["DSSS 找到 SFD", setup.dsss ? fx(c.dsss_sfd / s, 1) : null, "個/s"],
     ["DSSS FCS 正確", setup.dsss ? c.dsss_fcs_ok.toLocaleString() : null, "個", { sub: setup.dsss ? `${fx(c.dsss_fcs_ok / s, 1)} 個/s` : "" }],
     ["OpenDroneID", c.odid.toLocaleString(), "筆"],
+    ...(setup.dji ? [
+      ["DJI 封包數", c.dji_packets.toLocaleString(), "個", { sub: `${fx(c.dji_packets / s, 2)} 個/s` }],
+      ["DJI 解出數", c.dji_decoded.toLocaleString(), "個"],
+      ["DJI 解出比例", c.dji_packets ? fx(c.dji_decoded / c.dji_packets * 100, 1) : "—", "%"],
+      ["DJI 主機丟棄", c.dji_dropped.toLocaleString(), "個", { bad: c.dji_dropped > 0 }],
+    ] : []),
     ["漏接的視窗", setup.ofdm ? lost.toLocaleString() : null, "個", { bad: lost > 0 }],
     ["解碼執行緒負載（推算）", load == null || !setup.ofdm ? null : fx(load, 1), "%", { bad: load > 90 }],
     ["行程 CPU", fx(entry.cpu_s / entry.wall_s * 100, 0), "%"],
@@ -134,10 +153,43 @@ function wifiTiles(entry) {
   ];
 }
 
+/** 歷史紀錄的 DJI 計數：沒收 DJI 是 null；收了但舊紀錄沒存是「未知」，不可當成 0。 */
+function djiCount(run, key) {
+  const decode = run.kinds?.decode;
+  if (!decode) return null;
+  const enabled = run.chain?.steps?.some((s) => s.type === "decode" && s.enabled !== false && s.dji);
+  return decode[key] ?? (enabled ? "未知" : null);
+}
+
+function djiRatio(run) {
+  const packets = djiCount(run, "dji_packets"), decoded = djiCount(run, "dji_decoded");
+  if (packets === "未知" || decoded === "未知") return "未知";
+  return packets ? decoded / packets * 100 : null;
+}
+
+/** [標籤, 取值, 哪一邊較好, 格式, 單位]，任務串的數字方塊、歷史紀錄與比較共用。 */
+const DJI_METRICS = [
+  ["DJI 封包數", (r) => djiCount(r, "dji_packets"), null, (v) => v.toLocaleString(), "個"],
+  ["DJI 解出數", (r) => djiCount(r, "dji_decoded"), null, (v) => v.toLocaleString(), "個"],
+  ["DJI 解出比例", djiRatio, "high", (v) => typeof v === "number" ? fx(v, 1) : v, "%"],
+  ["DJI 主機丟棄", (r) => djiCount(r, "dji_dropped"), "low", (v) => v.toLocaleString(), "個"],
+];
+
+/** 沒收 DJI 時沒有方塊。 */
+function djiTiles(run) {
+  if (djiCount(run, "dji_packets") == null) return [];
+  return DJI_METRICS.map(([label, get, , fmt, unit]) => {
+    const v = get(run), known = typeof v === "number";
+    return [label, v == null ? "—" : fmt(v), known ? unit : "", { bad: label === "DJI 主機丟棄" && known && v > 0 }];
+  });
+}
+
+/** 累計的計數，滑鼠停留顯示每秒。 */
+const countCell = (value, seconds, opt = {}) => value == null ? { v: "—", cls: "muted" }
+  : { v: `${opt.prefix || ""}${value.toLocaleString()}`, title: `${fx(value / seconds, 2)} 個/s`, cls: opt.bad && value ? "bad" : "" };
+
 function wifiChannelRows(entry) {
-  const s = entry.dwell_s;
-  const count = (value, opt = {}) => value == null ? { v: "—", cls: "muted" }
-    : { v: `${opt.prefix || ""}${value.toLocaleString()}`, title: `${fx(value / s, 2)} 個/s`, cls: opt.bad && value ? "bad" : "" };
+  const count = (value, opt) => countCell(value, entry.dwell_s, opt);
   return entry.wifi.map((r) => [
     `ch ${r.channel}`, `RX${r.antenna + 1}`,
     count(r.dsss?.sfd), count(r.dsss?.fcs_ok), count(r.dsss?.odid),
@@ -146,6 +198,12 @@ function wifiChannelRows(entry) {
 }
 const WIFI_CHANNEL_HEADERS = ["頻道", "天線", ["DSSS SFD", "num"], ["DSSS FCS 正確", "num"], ["DSSS ODID", "num"],
   ["OFDM 前導", "num"], ["OFDM 視窗", "num"], ["OFDM 溢位", "num"], ["OFDM FCS 正確", "num"]];
+
+function djiChannelRows(entry) {
+  const count = (value, opt) => countCell(value, entry.dwell_s, opt);
+  return entry.dji.map((r) => [fx(r.mhz, 1), `RX${r.antenna + 1}`, count(r.cp), count(r.zc), count(r.dropped, { bad: true })]);
+}
+const DJI_CHANNEL_HEADERS = [["頻率 MHz", "num"], "天線", ["CP 事件", "num"], ["ZC 確認", "num"], ["丟棄", "num"]];
 
 function shareBar(value, total, color = VIZ[0]) {
   return el("div", { className: "share" }, el("i", { style: `width:${total ? value / total * 100 : 0}%;background:${color}` }));
@@ -257,6 +315,8 @@ function renderWifiResults() {
   $("#wifi-src").textContent = entry ? `${stepSummary(entry.setup)} · 累計 ${duration(entry.dwell_s)}` : "";
   fillTable($("#wifi-channels"), WIFI_CHANNEL_HEADERS, entry ? wifiChannelRows(entry) : [], empty);
   $("#wifi-wrap").textContent = entry?.wrapped ? "FPGA 的視窗計數只有 8 位元，有的停留收到超過 255 個而回繞：標 ≥ 的是下限；上方的總數由主機計數，不受影響。縮短停留時間可避免。" : "";
+  $("#wifi-dji-panel").hidden = !entry?.setup.dji;
+  if (entry?.setup.dji) fillTable($("#wifi-dji"), DJI_CHANNEL_HEADERS, djiChannelRows(entry), "沒有收到 DJI 通道的計數");
   fillTable($("#wifi-funnel"), WIFI_FUNNEL_HEADERS, entry?.setup.ofdm ? wifiFunnelRows(entry) : [],
     entry && !entry.setup.ofdm ? "這個步驟沒有開 OFDM" : empty);
   fillTable($("#wifi-frames"), WIFI_FRAME_HEADERS, wifiFrameRows(), "還沒有解出 frame");

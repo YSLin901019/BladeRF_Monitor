@@ -79,6 +79,7 @@ QUICK_SWEEP_RATE = 61_440_000
 QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
 GENERAL_SWEEP_RATE = 61_440_000
+IWAVE_BW_MHZ = 56  # iWaveRx 的預設頻寬；舊版 libbladeRF 只有這個值
 RX_BW_RANGE_HZ = (200_000, 56_000_000)
 POWER_INTERVAL_S = 2.0  # 功耗要走 I2C 讀電源晶片，不必每個步驟都讀
 
@@ -104,6 +105,11 @@ def library_wifi_channels() -> int:
     if hasattr(iwave_rx, "CAP_WIFI3"):
         return 3
     return 2 if hasattr(iwave_rx, "CAP_WIFI2") else 1
+
+
+def library_sets_iwave_bandwidth() -> bool:
+    """這版 libbladeRF 能不能改 iWaveRx 的頻寬；不能時固定 56 MHz。"""
+    return hasattr(getattr(iwave_rx, "Receiver", None), "set_bandwidth")
 
 
 def general_sweep_bandwidth(usable_bw_mhz: float) -> int:
@@ -351,6 +357,7 @@ class BladeDevice:
             "image_wifi": image,
             "library_wifi": library,
             "wifi_channels": min(image, library),
+            "set_bandwidth": library_sets_iwave_bandwidth(),
             "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
             if found.supported else [],
         }
@@ -375,6 +382,9 @@ class BladeDevice:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 iWaveRx 介面，請用 run.sh --lib 指定 iWaveRx 的版本")
             if not iwave["supported"]:
                 raise ValueError(f"{where}目前載入的 FPGA 影像不支援 iWaveRx")
+            if step.get("bandwidth_mhz", IWAVE_BW_MHZ) != IWAVE_BW_MHZ and not iwave["set_bandwidth"]:
+                raise ValueError(f"{where}目前載入的 libbladeRF 不能改 iWaveRx 的頻寬，請設為 {IWAVE_BW_MHZ} MHz，"
+                                 "或在「總覽」改用較新的版本")
             if step["type"] != "decode":
                 continue
             if step["band"] not in iwave["bands"]:
@@ -623,9 +633,15 @@ class BladeDevice:
             self.handle.sync_rx(self._rx_buffer, num_samples, SYNC_TIMEOUT_MS)
         return np.frombuffer(self._rx_buffer, dtype=np.int16, count=num_samples * 2)
 
-    def capture_iq_iwave(self, frequency: int, gain: int, num_samples: int, timer):
+    @staticmethod
+    def _set_iwave_bandwidth(receiver, bandwidth_mhz: float) -> None:
+        if library_sets_iwave_bandwidth():  # 不能設的版本固定 56 MHz，check_steps() 已擋下其他值
+            receiver.set_bandwidth(int(round(bandwidth_mhz * 1e6)))
+
+    def capture_iq_iwave(self, frequency: int, bandwidth_mhz: float, gain: int, num_samples: int, timer):
         """iWaveRx 的 IQ：76.8 MS/s、兩支天線同一時刻。回傳 (rx1, rx2, info)，int8 的 (n, 2) 陣列。"""
         with self._iwave(timer) as receiver:
+            self._set_iwave_bandwidth(receiver, bandwidth_mhz)
             if not self._iwave_streaming:
                 with timer("建立串流"):
                     receiver.begin_iq()
@@ -636,13 +652,18 @@ class BladeDevice:
         return capture.rx1, capture.rx2, capture.info
 
     def _prepare_iwave(self, steps: list[dict], timer) -> None:
-        """先接手 RX，並讓每種 sweep 各跑一次：第一次規劃要逐點校正，整段約 2.6 秒。"""
+        """先接手 RX，並做完第一次才需要的校正：每種 sweep 的規劃（全頻段約 2.6 秒）與每種頻寬（約 65 ms）。"""
         sweeps = {(s["start_mhz"], s["stop_mhz"], s["dwell_us"], s["usable_bw_mhz"]): s
                   for s in steps if s["type"] == "sweep"}
         with self._iwave(timer) as receiver:
             for step in sweeps.values():
                 with timer("sweep 規劃"):
                     self._run_sweep_iwave(receiver, step)
+            for bandwidth in sorted({s["bandwidth_mhz"] for s in steps if "bandwidth_mhz" in s} - {IWAVE_BW_MHZ}):
+                with timer("校正頻寬"):
+                    self._set_iwave_bandwidth(receiver, bandwidth)
+                    receiver.begin_iq()
+                    receiver.end_iq()
 
     # ── 解碼 ────────────────────────────────────────────────
     def decode(self, step: dict, on_event, timer):
@@ -664,6 +685,7 @@ class BladeDevice:
             with self._iwave(timer) as receiver:
                 self._iwave_streaming = False  # 解碼會自行結束 IQ 串流
                 self._iwave_rate = iwave_rx.RATE_IQ_HZ
+                self._set_iwave_bandwidth(receiver, step["bandwidth_mhz"])
                 return receiver.decode(config, on_event).stats
         except iwave_rx.IWaveRxError as exc:
             if exc.code == iwave_rx.ErrorCode.NO_DETECTOR:

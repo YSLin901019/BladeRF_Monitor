@@ -381,7 +381,7 @@ class Session:
                 if self._stop.is_set():
                     break
                 rx1, rx2, info = self.device.capture_iq_iwave(
-                    int(round(freq_mhz * 1e6)), step["gain_db"], count, timer)
+                    int(round(freq_mhz * 1e6)), step["bandwidth_mhz"], step["gain_db"], count, timer)
                 samples += info.num_samples
                 if info.overrun:
                     overruns += 1
@@ -423,7 +423,8 @@ class Session:
             amounts["dwell_s"] += dwell["dwell_s"]
             amounts["cpu_s"] += dwell["cpu_s"]
             for key, value in dwell["counts"].items():
-                amounts[key] = amounts.get(key, 0) + value
+                if step["dji"] or not key.startswith("dji_"):  # 沒收 DJI 的步驟不記，才不會看成收到 0 個
+                    amounts[key] = amounts.get(key, 0) + value
         return amounts
 
     def _warn_decode(self, index: int, dwell: dict) -> None:

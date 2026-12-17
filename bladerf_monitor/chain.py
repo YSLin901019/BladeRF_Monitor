@@ -38,7 +38,8 @@ DEFAULT_IWAVE_CHAIN = {
          "start_mhz": 2400.0, "stop_mhz": 2500.0, "gain_db": 40, "dwell_us": 100.0,
          "sweeps": 5, "usable_bw_mhz": IWAVE_USABLE_BW_MHZ},
         {"type": "decode", "enabled": True, "band": "2.4", "wifi_channels": [6], "dsss": True,
-         "ofdm": True, "dji": False, "channel": 0, "gain_db": 30, "dwell_ms": 500, "repeats": 1},
+         "ofdm": True, "dji": False, "channel": 0, "bandwidth_mhz": 56.0, "gain_db": 30, "dwell_ms": 500,
+         "repeats": 1},
     ],
 }
 
@@ -133,6 +134,7 @@ def _decode_step(step: dict) -> dict:
         "wifi_channels": [int(c) for c in channels],
         "dsss": dsss, "ofdm": ofdm, "dji": dji,
         "channel": _choice(step, "channel", antennas, 0, "天線"),
+        "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
         "gain_db": _integer(step, "gain_db", 0, 60, plan["gain_db"], "增益 (dB)"),
         # 上限 10 秒：停止要等這次停留結束的最壞情況
         "dwell_ms": _integer(step, "dwell_ms", 1, 10_000, 500, "停留時間 (ms)"),

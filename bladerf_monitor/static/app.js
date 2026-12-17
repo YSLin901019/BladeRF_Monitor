@@ -32,7 +32,7 @@ const state = {
   iqForm: Object.assign({ tune: "iwave", freqs_mhz: [2440], sample_rate_msps: 61.44, bandwidth_mhz: 56,
     gain_db: 40, duration_ms: 15, repeats: 1, channel: 0, loops: 0 }, readStorage("iqForm")),
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
-    channel: 0, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
+    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
 };
 
 function readStorage(key) {
@@ -575,7 +575,7 @@ const IQ_SPECS = [
   IQ_MODE,
   { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔多個）", kind: "list", cls: "full" },
   { key: "sample_rate_msps", label: "取樣率 (MS/s)", show: notIwaveIq },
-  { key: "bandwidth_mhz", label: "頻寬 (MHz)", show: notIwaveIq },
+  { key: "bandwidth_mhz", label: "頻寬 (MHz)" },
   { key: "duration_ms", label: "擷取長度 (ms)" }, { key: "repeats", label: "每頻率重複次數" },
   { key: "gain_db", label: "增益 (dB)" },
   { key: "channel", label: "RX 通道", kind: "select", options: CHANNELS, show: notIwaveIq },
@@ -610,7 +610,7 @@ function iqCalc(f) {
     : Math.max(1, Math.floor(rate * f.duration_ms / 1000 / 8192)) * 8192;
   const k = f.freqs_mhz.length * f.repeats;
   return (iwave ? "76.8 MS/s · RX1 + RX2\n" : "") + `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * 4 / 1e6, 2)} MB\n` +
-    `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * 4 / 1e6, 1)} MB`;
+    `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * 4 / 1e6, 1)} MB` + (iwave ? iwaveBandwidthWarning(f) : "");
 }
 
 function renderForms() {
@@ -671,7 +671,7 @@ const NEW_STEP = {
   sweep: { type: "sweep", enabled: true, mode: "quick", channel: 0, start_mhz: 2400, stop_mhz: 2500,
     gain_db: 40, dwell_us: 100, sweeps: 5, usable_bw_mhz: 40 },
   decode: { type: "decode", enabled: true, band: "2.4", wifi_channels: [6], dsss: true, ofdm: true, dji: false,
-    channel: 0, gain_db: 30, dwell_ms: 500, repeats: 1 },
+    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, repeats: 1 },
   wait: { type: "wait", enabled: true, duration_ms: 100 },
 };
 /** 新步驟用這片裝置能用的第一種方式。 */
@@ -694,7 +694,7 @@ const STEP_SPECS = {
     { ...IQ_MODE, hint: null, cls: "" },
     { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔）", kind: "list", cls: "wide" },
     { key: "sample_rate_msps", label: "取樣率 MS/s", show: notIwaveIq },
-    { key: "bandwidth_mhz", label: "頻寬 MHz", show: notIwaveIq },
+    { key: "bandwidth_mhz", label: "頻寬 MHz" },
     { key: "duration_ms", label: "擷取長度 ms" }, { key: "repeats", label: "重複次數" },
     { key: "gain_db", label: "增益 dB" },
     { key: "channel", label: "通道", kind: "select", options: CHANNELS, show: notIwaveIq },
@@ -716,10 +716,10 @@ function stepSummary(s) {
   const antenna = s.channel === 2 || (s.type === "iq" && isIwave(s)) ? "RX1 + RX2" : `RX${s.channel + 1}`;
   if (s.type === "decode") {
     const kinds = ["dsss", "ofdm", "dji"].filter((k) => s[k]).join("+").toUpperCase();
-    return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;
+    return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;
   }
   if (s.type === "iq") {
-    return `${s.freqs_mhz.join(", ")} MHz · ${s.sample_rate_msps} MS/s · ${isIwave(s) ? "" : `BW ${s.bandwidth_mhz} MHz · `}` +
+    return `${s.freqs_mhz.join(", ")} MHz · ${s.sample_rate_msps} MS/s · BW ${s.bandwidth_mhz} MHz · ` +
       `${s.duration_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;
   }
   if (s.type === "sweep") {
@@ -1437,6 +1437,7 @@ function chainTiles(status, stats) {
     ["IQ 有效速率", iq ? fx(iq.effective_msps) : null, "MS/s"],
     ["OFDM 視窗", dec ? fx(dec.windows_per_s, 0) : null, "個/s"],
     ["解碼額外時間", dec ? ms(dec.extra_ms) : null, "ms/次"],
+    ...djiTiles({ kinds: stats.kinds, chain: status.chain }),
     ["錯誤 / 異常", counted.length ? errors : null, "", { bad: errors > 0 }],
   ];
 }
@@ -1625,6 +1626,7 @@ function renderCompare(view, runs) {
     metric("解碼 OFDM 視窗/s", (r) => kinds(r, "decode", "windows_per_s"), null, (v) => fx(v, 0)),
     metric("解碼 DSSS FCS 正確/s", (r) => kinds(r, "decode", "fcs_ok_per_s"), null, (v) => fx(v, 1)),
     metric("解碼丟棄的視窗 %", (r) => kinds(r, "decode", "dropped_pct"), "low", (v) => fx(v, 2)),
+    ...DJI_METRICS.map(([label, get, better, fmt]) => metric(label === "DJI 解出比例" ? `${label} %` : label, get, better, fmt)),
     metric("解碼額外時間 ms/次", (r) => kinds(r, "decode", "extra_ms"), "low", ms),
     metric("解碼行程 CPU %", (r) => kinds(r, "decode", "cpu_pct"), "low", (v) => fx(v, 0)),
   ];

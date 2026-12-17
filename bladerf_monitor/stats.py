@@ -97,7 +97,7 @@ class Stats:
         ``air_s``（樣本涵蓋的時間）、``bytes``、``sweeps``、``sweep_run_s``、
         ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）、
         ``overruns``（iWaveRx IQ 掉樣本的筆數），以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
-        ``DecodeCollector.finish()`` 的 counts。
+        ``DecodeCollector.finish()`` 的 counts（沒收 DJI 時不含 ``dji_*``）。
         partial 表示這次被停止打斷（只做了一部分）：照樣累加，逐次紀錄標記 partial，
         趨勢圖不畫這點，免得最後一次的速度看起來掉下去。
         """
@@ -202,4 +202,7 @@ def _speeds(total: dict) -> dict:
         for key in ("ofdm_windows", "ofdm_ok", "ofdm_dropped", "ofdm_incomplete", "ofdm_overflow",
                     "dsss_fcs_ok", "dsss_frames", "odid", "resync_words"):
             out[key] = int(total[key])
+        for key in ("dji_packets", "dji_decoded", "dji_dropped"):
+            if key in total:  # 有收 DJI 才有；沒收不能寫成 0 個
+                out[key] = int(total[key])
     return out

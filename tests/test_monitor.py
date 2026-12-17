@@ -4,6 +4,8 @@ import base64
 import enum
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -167,7 +169,7 @@ class FakeIwaveDevice(FakeDevice):
         return DecodeStats(ofdm_windows=300, ofdm_results={OfdmCode.OK: 1, OfdmCode.NO_LTF: 199},
                            ofdm_windows_short=100, odid_records=1, wifi_dsss_frames=1, cancelled=cancelled)
 
-    def capture_iq_iwave(self, freq, gain, count, timer):
+    def capture_iq_iwave(self, freq, bandwidth_mhz, gain, count, timer):
         with timer("IQ 擷取（含換頻）"):
             iq = np.full((count, 2), 64, np.int8)
         return iq, iq, mock.Mock(num_samples=count, overrun=False)
@@ -279,6 +281,19 @@ class HelperTest(unittest.TestCase):
         for key, value in (("windows_per_s", 400), ("decoded_per_s", 300), ("dropped_pct", 5),
                            ("extra_ms", 100), ("cpu_pct", 50), ("stream_mb_s", 10), ("fcs_ok_per_s", 40)):
             self.assertAlmostEqual(speeds[key], value, msg=key)
+        self.assertFalse([k for k in speeds if k.startswith("dji")])   # 沒收 DJI 不能寫成 0 個
+        # 同類型合計只加有收 DJI 的步驟；收了但沒有封包才是 0
+        amounts = dict(dwells=1, dwell_s=0.5, cpu_s=0.3, stream_bytes=5e6, ofdm_windows=0, ofdm_decoded=0,
+                       ofdm_dropped=0, dsss_sfd=0, dsss_fcs_ok=0, **counts)
+        stats.add_step_run(1, 0.6, kind="decode", dji_packets=5, dji_decoded=3, dji_dropped=1, **amounts)
+        stats.add_step_run(1, 0.6, kind="decode", dji_packets=2, dji_decoded=1, dji_dropped=0, **amounts)
+        stats.add_step_run(2, 0.6, kind="decode", dji_packets=0, dji_decoded=0, dji_dropped=0, **amounts)
+        snap = stats.snapshot()
+        dji = lambda row: [row.get(k) for k in ("dji_packets", "dji_decoded", "dji_dropped")]
+        self.assertEqual(dji(snap["steps"]["0"]), [None] * 3)
+        self.assertEqual(dji(snap["steps"]["1"]), [7, 4, 1])
+        self.assertEqual(dji(snap["steps"]["2"]), [0, 0, 0])
+        self.assertEqual(dji(snap["kinds"]["decode"]), [7, 4, 1])
 
 
 class DecodeTest(unittest.TestCase):
@@ -594,20 +609,50 @@ class IwaveDeviceTest(unittest.TestCase):
 
     def test_switching_drops_the_other_sides_state(self):
         RfCacheTest.run_sweep(self, "plan")
-        self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
         self.assertIsNone(self.dev._plan)
         receiver = self.rx.Receiver.return_value
-        self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
         self.assertEqual((self.rx.Receiver.call_count, receiver.begin_iq.call_count), (1, 1))
         RfCacheTest.run_sweep(self, "plan")
         receiver.close.assert_called_once()
         self.assertEqual(self.handle.sweep_plan.call_count, 2)
 
+    def test_iq_and_decode_use_their_own_bandwidth(self):
+        receiver = self.rx.Receiver.return_value
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
+        self.dev.decode(decode_step(bandwidth_mhz=18), None, self.timer)
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
+        calls = [(name, *args) for name, args, _ in receiver.method_calls if name in ("set_bandwidth", "begin_iq", "decode")]
+        self.assertEqual([c[:2] if c[0] == "set_bandwidth" else c[0] for c in calls],
+                         [("set_bandwidth", 56_000_000), "begin_iq", ("set_bandwidth", 18_000_000), "decode",
+                          ("set_bandwidth", 56_000_000), "begin_iq"])
+
+    def test_bandwidths_are_calibrated_before_the_first_loop(self):
+        receiver = self.rx.Receiver.return_value
+        steps = validate_chain({"steps": [
+            {"type": "iq", "tune": "iwave", "freqs_mhz": [2440]},
+            {"type": "decode", "band": "2.4", "wifi_channels": [6], "bandwidth_mhz": 18},
+            {"type": "decode", "band": "2.4", "wifi_channels": [6], "bandwidth_mhz": 18}]})["steps"]
+        self.dev.prepare(steps, self.timer)
+        receiver.set_bandwidth.assert_called_once_with(18_000_000)   # 56 MHz 是預設值，不用另外校正
+        receiver.end_iq.assert_called_once()
+
+    def test_library_without_bandwidth_control(self):
+        self.rx.Receiver = mock.Mock(spec=["return_value"])
+        receiver = self.rx.Receiver.return_value = mock.MagicMock()
+        self.dev._iwave_info = self.dev.iwave_info()
+        self.dev.check_steps([decode_step()])
+        with self.assertRaisesRegex(ValueError, "不能改 iWaveRx 的頻寬"):
+            self.dev.check_steps([decode_step(bandwidth_mhz=18)])
+        self.dev.decode(decode_step(), None, self.timer)
+        receiver.set_bandwidth.assert_not_called()
+
     def test_failed_call_releases_the_receiver(self):
         receiver = self.rx.Receiver.return_value
         receiver.capture_iq.side_effect = RuntimeError("usb")
         with self.assertRaises(RuntimeError):
-            self.dev.capture_iq_iwave(2_440_000_000, 40, 1000, self.timer)
+            self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
         receiver.close.assert_called_once()
         self.dev.cancel()   # Receiver 已關閉，不能再碰它
         receiver.cancel.assert_not_called()
@@ -654,6 +699,29 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(live["stats"]["kinds"]["iq"]["overruns"], 0)
         self.assertAlmostEqual(live["iq"][0]["peak_dbfs"], -6.0, delta=0.1)   # int8 滿刻度 128
         json.dumps(live, allow_nan=False)
+
+    def test_dji_counts_reach_the_summary_only_when_enabled(self):
+        class DjiDevice(FakeIwaveDevice):
+            def decode(self, step, on_event, timer):
+                on_event(Status(Source.DJI, 0, 40, 5, 1, dji_channel=1, channel_hz=2_429_500_000))
+                stats = super().decode(step, on_event, timer)
+                stats.dji_packets, stats.dji_decoded, stats.dji_decode_dropped = 5, 3, 1
+                return stats
+
+        session = Session("abc", DjiDevice)
+        self.addCleanup(session.close)
+        summaries = []
+        session.on_finish = summaries.append
+        session.start(validate_chain({"loops": 2, "steps": [
+            decode_step(dwell_ms=20, dji=True), decode_step(dwell_ms=20)]}), source="chain")
+        wait_until(lambda: summaries)
+        summary = json.loads(json.dumps(summaries[0], allow_nan=False))   # 與存進 history.json 的相同
+        for row in (summary["steps"]["0"], summary["kinds"]["decode"]):
+            self.assertEqual([row.get(k) for k in ("dji_packets", "dji_decoded", "dji_dropped")], [10, 6, 2])
+        self.assertNotIn("dji_packets", summary["steps"]["1"])
+        steps = session.live(0, 0, None, None, None, 800)["decode"]["steps"]
+        self.assertEqual(steps[0]["dji"], [{"channel": 1, "mhz": 2429.5, "antenna": 0, "cp": 80, "zc": 10, "dropped": 2}])
+        self.assertEqual(steps[1]["dji"], [])
 
     def test_stop_cancels_a_long_dwell(self):
         session = Session("abc", FakeIwaveDevice)
@@ -715,6 +783,68 @@ class SessionTest(unittest.TestCase):
             session.start(validate_chain(DEFAULT_CHAIN))
         session.stop(wait=5)
         self.assertFalse(session.running)
+
+
+@unittest.skipUnless(shutil.which("node"), "需要 node 才能執行網頁的程式")
+class DjiPageTest(unittest.TestCase):
+    """直接執行 static/ 的 JavaScript，確認 DJI 的數字怎麼顯示。"""
+
+    def run_js(self, expression):
+        static = Path(device_module.__file__).with_name("static")
+        script = """
+            const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
+            const context = vm.createContext({});
+            vm.runInContext(`const state = {}, CHANNELS = [];
+              const fx = (v, d = 2) => v == null || !isFinite(v) ? "—" : Number(v).toFixed(d);
+              const ms = (v) => fx(v, 1);`, context);
+            for (const name of ["help.js", "wifi.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
+            console.log(JSON.stringify(vm.runInContext(expression, context)));
+        """
+        done = subprocess.run(["node", "-e", script, str(static), expression], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def entry(self, dji):
+        counts = dict.fromkeys(("ofdm_windows", "ofdm_decoded", "ofdm_ok", "ofdm_dropped", "ofdm_overflow",
+                                "ofdm_incomplete", "dsss_sfd", "dsss_fcs_ok", "odid", "stream_bytes"), 0)
+        rows = [{"channel": 1, "mhz": 2429.5, "antenna": 0, "cp": 80, "zc": 10, "dropped": 2}] if dji else []
+        return {"step": 0, "setup": decode_step(dji=dji), "dwells": 1, "dwell_s": 2.0, "wall_s": 2.1, "cpu_s": 1.0,
+                "results": {}, "wifi": [], "dji": rows,
+                "counts": {**counts, "dji_packets": 8, "dji_decoded": 6, "dji_dropped": 1}}
+
+    def tiles(self, entry):
+        tiles = self.run_js(f"wifiTiles({json.dumps(entry)})")
+        return {t[0]: t[1:] for t in tiles if t[0].startswith("DJI") and t[1] is not None}
+
+    def test_tiles_and_channels(self):
+        tiles = self.tiles(self.entry(True))
+        self.assertEqual({k: v[0] for k, v in tiles.items()},
+                         {"DJI 封包數": "8", "DJI 解出數": "6", "DJI 解出比例": "75.0", "DJI 主機丟棄": "1"})
+        self.assertTrue(tiles["DJI 主機丟棄"][2]["bad"])
+        quiet = self.entry(True)
+        quiet["counts"].update(dji_packets=0, dji_decoded=0, dji_dropped=0)
+        self.assertEqual(self.tiles(quiet)["DJI 解出比例"][0], "—")   # 沒有封包就沒有比例
+        row = self.run_js(f"djiChannelRows({json.dumps(self.entry(True))})")[0]
+        self.assertEqual([c["v"] if isinstance(c, dict) else c for c in row], ["2429.5", "RX1", "80", "10", "2"])
+        self.assertEqual(self.tiles(self.entry(False)), {})
+
+    def test_old_records_are_unknown_not_zero(self):
+        def shown(dji, decode):
+            run = {"chain": {"steps": [decode_step(dji=dji)]}, "kinds": {"decode": decode} if decode else {}}
+            return self.run_js(f"DJI_METRICS.map(([, get, , fmt]) => {{ const v = get({json.dumps(run)}); "
+                               "return v == null ? '—' : fmt(v); })")
+
+        self.assertEqual(shown(True, {"dji_packets": 8, "dji_decoded": 6, "dji_dropped": 0}), ["8", "6", "75.0", "0"])
+        self.assertEqual(shown(True, {"dji_packets": 0, "dji_decoded": 0, "dji_dropped": 0}), ["0", "0", "—", "0"])
+        self.assertEqual(shown(True, {"dwells": 3}), ["未知"] * 4)     # 開了 DJI 的舊紀錄
+        self.assertEqual(shown(False, {"dwells": 3}), ["—"] * 4)       # 沒開 DJI
+        self.assertEqual(shown(True, None), ["—"] * 4)                 # 沒有完成任何停留
+
+    def test_labels_have_help(self):
+        missing = self.run_js("""[...DJI_METRICS.flatMap(([label]) => [`tile/${label}`, `cmp/${label}${label === "DJI 解出比例" ? " %" : ""}`]), "wifi/dji",
+            ...DJI_CHANNEL_HEADERS.map((x) => [].concat(x)[0]).map((t) => HELP[`col#wifi-dji/${t}`] ? `col#wifi-dji/${t}` : `col/${t}`),
+            ].filter((key) => !HELP[key])""")
+        self.assertEqual(missing, [])
 
 
 class LibraryTest(unittest.TestCase):
@@ -826,6 +956,14 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(restarted.wait(2))
         self.assertEqual(self.monitor.next_library, "/lib")
         self.assertEqual(post(), 400)   # 已在重新啟動
+
+    def test_old_history_is_served_unchanged(self):
+        old = {"id": "old", "chain": {"steps": [decode_step(dji=True)]}, "kinds": {"decode": {"dwells": 3}}}
+        self.monitor._history_path.write_text(json.dumps([old]), encoding="utf-8")
+        self.assertEqual(json.loads(self.call("/api/history")[1])["runs"], [old])   # 不補 0
+        self.monitor.add_history({"kinds": {"decode": {"dwells": 1, "dji_packets": 4}}})
+        runs = json.loads(self.call("/api/history")[1])["runs"]
+        self.assertEqual([r["kinds"]["decode"].get("dji_packets") for r in runs], [None, 4])
 
     def test_system_and_history(self):
         status, body = self.call("/api/system")
