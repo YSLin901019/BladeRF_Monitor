@@ -31,7 +31,7 @@ const state = {
   sweepForm: Object.assign({ mode: "iwave", start_mhz: 2400, stop_mhz: 2500, gain_db: 40, dwell_us: 100,
     usable_bw_mhz: 44.8, channel: 0, count: 0 }, readStorage("sweepForm")),
   iqForm: Object.assign({ tune: "iwave", freqs_mhz: [2440], sample_rate_msps: 61.44, bandwidth_mhz: 56,
-    gain_db: 40, duration_ms: 15, repeats: 1, channel: 0, loops: 0 }, readStorage("iqForm")),
+    gain_db: 40, duration_ms: 15, repeats: 1, channel: 0, antenna: 2, loops: 0 }, readStorage("iqForm")),
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
     channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
 };
@@ -531,7 +531,7 @@ const METHOD_HINTS = {
     quick: "75、125…5975 MHz 格點 + sweep_plan_profiles；第一次預載約 2.5 s",
   },
   iq: {
-    iwave: "與主系統相同：76.8 MS/s、int8、兩支天線同時收",
+    iwave: "與主系統相同：76.8 MS/s、int8，可只收一支天線或兩支同時收",
     normal: "SC16 單天線、一般調頻（每次約 110 ms，穩定時間 10 ms）",
     quick: "SC16 單天線、換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
   },
@@ -563,6 +563,11 @@ const IQ_MODE = {
   },
 };
 const notIwaveIq = (f) => f.tune !== "iwave";
+/** iWaveRx IQ 的天線；這版 libbladeRF 不能只收一支時只剩兩支。 */
+const iqAntennaOptions = () => state.info?.iwave?.iq_antenna === false
+  ? [[2, "RX1 + RX2"]] : [[2, "RX1 + RX2"], ...CHANNELS];
+const IQ_ANTENNA = { key: "antenna", label: "天線", kind: "select", options: iqAntennaOptions, show: (f) => !notIwaveIq(f),
+  help: "iq_antenna" };
 
 const SWEEP_SPECS = [
   SWEEP_MODE,
@@ -580,6 +585,7 @@ const IQ_SPECS = [
   { key: "duration_ms", label: "擷取長度 (ms)" }, { key: "repeats", label: "每頻率重複次數" },
   { key: "gain_db", label: "增益 (dB)" },
   { key: "channel", label: "RX 通道", kind: "select", options: CHANNELS, show: notIwaveIq },
+  IQ_ANTENNA,
   { key: "loops", label: "循環次數 (0 = 持續)" },
 ];
 const GRID_MHZ = Array.from({ length: 119 }, (_, i) => 75 + 50 * i);
@@ -604,14 +610,18 @@ function sweepCalc(f) {
   return `一般 sweep_plan · 約 ${steps} 步 · 每步可用 ${f.usable_bw_mhz} MHz\n${grid} · RF 頻寬 ${fx(bw, 1)} MHz${warn}`;
 }
 
+const iqAntennaName = (antenna) => antenna === 0 || antenna === 1 ? `只有 RX${antenna + 1}` : "RX1 + RX2";
+
 function iqCalc(f) {
   const iwave = f.tune === "iwave";
   const rate = f.sample_rate_msps * 1e6;
   const n = iwave ? Math.floor(rate * f.duration_ms / 1000)
     : Math.max(1, Math.floor(rate * f.duration_ms / 1000 / 8192)) * 8192;
   const k = f.freqs_mhz.length * f.repeats;
-  return (iwave ? "76.8 MS/s · RX1 + RX2\n" : "") + `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * 4 / 1e6, 2)} MB\n` +
-    `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * 4 / 1e6, 1)} MB` + (iwave ? iwaveBandwidthWarning(f) : "");
+  // iWaveRx 每支天線每點 2 位元組；一般方式單天線 16 位元 I、Q 共 4 位元組
+  const bytes = iwave ? (f.antenna === 2 ? 4 : 2) : 4;
+  return (iwave ? `76.8 MS/s · ${iqAntennaName(f.antenna)}\n` : "") + `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * bytes / 1e6, 2)} MB\n` +
+    `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * bytes / 1e6, 1)} MB` + (iwave ? iwaveBandwidthWarning(f) : "");
 }
 
 function renderForms() {
@@ -651,7 +661,7 @@ function iqChain() {
   const f = state.iqForm;
   return {
     chain: { loops: Math.max(0, Math.round(f.loops)), continue_on_error: false, steps: [{
-      type: "iq", enabled: true, channel: f.channel, freqs_mhz: f.freqs_mhz, sample_rate_msps: f.sample_rate_msps,
+      type: "iq", enabled: true, channel: f.channel, antenna: f.antenna, freqs_mhz: f.freqs_mhz, sample_rate_msps: f.sample_rate_msps,
       bandwidth_mhz: f.bandwidth_mhz, gain_db: f.gain_db, duration_ms: f.duration_ms, repeats: f.repeats,
       tune: f.tune }] },
     label: `${f.freqs_mhz.join(", ")} MHz · ${f.sample_rate_msps} MS/s · ${METHOD_NAMES[f.tune]}`,
@@ -667,7 +677,7 @@ async function start(chain, source, label) {
 
 // ── 任務串編輯器 ────────────────────────────────────────
 const NEW_STEP = {
-  iq: { type: "iq", enabled: true, channel: 0, freqs_mhz: [2440], sample_rate_msps: 61.44,
+  iq: { type: "iq", enabled: true, channel: 0, antenna: 2, freqs_mhz: [2440], sample_rate_msps: 61.44,
     bandwidth_mhz: 56, gain_db: 40, duration_ms: 15, repeats: 1, tune: "normal" },
   sweep: { type: "sweep", enabled: true, mode: "quick", channel: 0, start_mhz: 2400, stop_mhz: 2500,
     gain_db: 40, dwell_us: 100, sweeps: 5, usable_bw_mhz: 40 },
@@ -699,6 +709,7 @@ const STEP_SPECS = {
     { key: "duration_ms", label: "擷取長度 ms" }, { key: "repeats", label: "重複次數" },
     { key: "gain_db", label: "增益 dB" },
     { key: "channel", label: "通道", kind: "select", options: CHANNELS, show: notIwaveIq },
+    IQ_ANTENNA,
   ],
   sweep: [
     { ...SWEEP_MODE, hint: null, cls: "" },
@@ -714,7 +725,7 @@ const STEP_NAMES = { iq: "IQ 擷取", sweep: "Sweep", decode: "解碼", wait: "�
 
 function stepSummary(s) {
   if (!s) return "";
-  const antenna = s.channel === 2 || (s.type === "iq" && isIwave(s)) ? "RX1 + RX2" : `RX${s.channel + 1}`;
+  const antenna = s.type === "iq" && isIwave(s) ? iqAntennaName(s.antenna) : s.channel === 2 ? "RX1 + RX2" : `RX${s.channel + 1}`;
   if (s.type === "decode") {
     const kinds = ["dsss", "ofdm", "dji"].filter((k) => s[k]).join("+").toUpperCase();
     return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;

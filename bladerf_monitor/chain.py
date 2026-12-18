@@ -31,7 +31,7 @@ DEFAULT_IWAVE_CHAIN = {
     "loops": 0,
     "continue_on_error": False,
     "steps": [
-        {"type": "iq", "enabled": True, "channel": 0, "freqs_mhz": [2440.0],
+        {"type": "iq", "enabled": True, "channel": 0, "antenna": BOTH_ANTENNAS, "freqs_mhz": [2440.0],
          "sample_rate_msps": IWAVE_RATE_MSPS, "bandwidth_mhz": 56.0, "gain_db": 40,
          "duration_ms": 15.0, "repeats": 3, "tune": "iwave"},
         {"type": "sweep", "enabled": True, "mode": "iwave", "channel": 0,
@@ -74,6 +74,8 @@ def _iq_step(step: dict) -> dict:
     iwave = tune == "iwave"
     return {
         "channel": _choice(step, "channel", (0, 1), 0, "RX 通道"),
+        # iWaveRx 的天線；預設兩支，所以加這個欄位之前存的任務串照舊收兩支
+        "antenna": _choice(step, "antenna", (0, 1, BOTH_ANTENNAS), BOTH_ANTENNAS, "天線"),
         "freqs_mhz": [_number({"f": f}, "f", 70, 6000, 0, "中心頻率 (MHz)") for f in freqs],
         "sample_rate_msps": IWAVE_RATE_MSPS if iwave else
         _number(step, "sample_rate_msps", 0.521, 61.44, 61.44, "取樣率 (MS/s)"),

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import threading
@@ -18,7 +19,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from . import fpga
-from .decode import DECODE_BANDS
+from .decode import BOTH_ANTENNAS, DECODE_BANDS
 
 logger = logging.getLogger("bladerf_monitor.device")
 
@@ -110,6 +111,15 @@ def library_wifi_channels() -> int:
 def library_sets_iwave_bandwidth() -> bool:
     """這版 libbladeRF 能不能改 iWaveRx 的頻寬；不能時固定 56 MHz。"""
     return hasattr(getattr(iwave_rx, "Receiver", None), "set_bandwidth")
+
+
+def library_selects_iq_antenna() -> bool:
+    """這版 libbladeRF 的 iWaveRx IQ 能不能只收一支天線；不能時一律兩支。"""
+    capture = getattr(getattr(iwave_rx, "Receiver", None), "capture_iq", None)
+    try:
+        return capture is not None and "antenna" in inspect.signature(capture).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def general_sweep_bandwidth(usable_bw_mhz: float) -> int:
@@ -358,6 +368,7 @@ class BladeDevice:
             "library_wifi": library,
             "wifi_channels": min(image, library),
             "set_bandwidth": library_sets_iwave_bandwidth(),
+            "iq_antenna": library_selects_iq_antenna(),
             "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
             if found.supported else [],
         }
@@ -384,6 +395,9 @@ class BladeDevice:
                 raise ValueError(f"{where}目前載入的 FPGA 影像不支援 iWaveRx")
             if step.get("bandwidth_mhz", IWAVE_BW_MHZ) != IWAVE_BW_MHZ and not iwave["set_bandwidth"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 不能改 iWaveRx 的頻寬，請設為 {IWAVE_BW_MHZ} MHz，"
+                                 "或在「總覽」改用較新的版本")
+            if step["type"] == "iq" and step["antenna"] != BOTH_ANTENNAS and not iwave["iq_antenna"]:
+                raise ValueError(f"{where}目前載入的 libbladeRF 的 iWaveRx IQ 只能兩支天線同時收，請選 RX1 + RX2，"
                                  "或在「總覽」改用較新的版本")
             if step["type"] != "decode":
                 continue
@@ -638,8 +652,14 @@ class BladeDevice:
         if library_sets_iwave_bandwidth():  # 不能設的版本固定 56 MHz，check_steps() 已擋下其他值
             receiver.set_bandwidth(int(round(bandwidth_mhz * 1e6)))
 
-    def capture_iq_iwave(self, frequency: int, bandwidth_mhz: float, gain: int, num_samples: int, timer):
-        """iWaveRx 的 IQ：76.8 MS/s、兩支天線同一時刻。回傳 (rx1, rx2, info)，int8 的 (n, 2) 陣列。"""
+    def capture_iq_iwave(self, frequency: int, bandwidth_mhz: float, gain: int, num_samples: int, timer,
+                         antenna: int = BOTH_ANTENNAS):
+        """iWaveRx 的 IQ：76.8 MS/s，antenna 是 0（RX1）、1（RX2）或 BOTH_ANTENNAS（兩支同一時刻）。
+
+        回傳 (rx1, rx2, info)，int8 的 (n, 2) 陣列；沒有收的天線是 None。
+        """
+        # 舊版 binding 沒有 antenna 參數，兩支時不傳；只收一支的步驟已由 check_steps() 擋下
+        options = {} if antenna == BOTH_ANTENNAS else {"antenna": iwave_rx.Antenna(antenna)}
         with self._iwave(timer) as receiver:
             self._set_iwave_bandwidth(receiver, bandwidth_mhz)
             if not self._iwave_streaming:
@@ -648,7 +668,7 @@ class BladeDevice:
                 self._iwave_streaming = True
                 self._iwave_rate = iwave_rx.RATE_IQ_HZ
             with timer("IQ 擷取（含換頻）"):
-                capture = receiver.capture_iq(frequency, gain, num_samples)
+                capture = receiver.capture_iq(frequency, gain, num_samples, **options)
         return capture.rx1, capture.rx2, capture.info
 
     def _prepare_iwave(self, steps: list[dict], timer) -> None:

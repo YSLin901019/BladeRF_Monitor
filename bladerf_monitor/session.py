@@ -10,7 +10,7 @@ from collections import deque
 import numpy as np
 
 from . import dsp
-from .decode import DecodeCollector, DecodeLog
+from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
 from .device import BladeDevice, capture_samples, sweep_flag_names
 from .stats import Stats
 
@@ -381,20 +381,24 @@ class Session:
                 if self._stop.is_set():
                     break
                 rx1, rx2, info = self.device.capture_iq_iwave(
-                    int(round(freq_mhz * 1e6)), step["bandwidth_mhz"], step["gain_db"], count, timer)
+                    int(round(freq_mhz * 1e6)), step["bandwidth_mhz"], step["gain_db"], count, timer,
+                    step.get("antenna", BOTH_ANTENNAS))
                 samples += info.num_samples
                 if info.overrun:
                     overruns += 1
                     self.log("warning", f"步驟 {index + 1} IQ {freq_mhz:g} MHz 掉樣本："
                                         f"只收到 {info.num_samples:,} / {count:,} 點")
                 for channel, raw in enumerate((rx1, rx2)):
+                    if raw is None:
+                        continue
                     self.spectrograms.submit(f"{index}:{freq_mhz:g}:{channel}", raw, {
                         "step": index, "freq_mhz": freq_mhz, "sample_rate": rate, "channel": channel,
                         "duration_ms": info.num_samples / rate * 1e3, "overrun": info.overrun,
                         "time": time.time(),
                     })
-        # 樣本數以單支天線計；每點兩支天線各 2 位元組
-        return {"samples": samples, "bytes": samples * 4, "air_s": samples / rate, "overruns": overruns}
+        # 樣本數以單支天線計；每點每支天線 2 位元組
+        antennas = 2 if step.get("antenna", BOTH_ANTENNAS) == BOTH_ANTENNAS else 1
+        return {"samples": samples, "bytes": samples * 2 * antennas, "air_s": samples / rate, "overruns": overruns}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:
         amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}

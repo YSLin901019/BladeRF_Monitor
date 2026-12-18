@@ -35,6 +35,7 @@
 | iWaveRx 的 IQ、Sweep、解碼（一個 Wi-Fi 頻道） | iWaveRx v1.0.0 以後 | 含 `bladerf.iwave_rx` |
 | 同時解 2 個／3 個 Wi-Fi 頻道 | v1.1.0／v1.3.0 以後 | 同左 |
 | 2.4all、5.8all（雙天線解碼） | xA9 影像，需 5 V DC 供電 | 同上 |
+| iWaveRx 的 IQ 只收一支天線 | 同 iWaveRx 的 IQ | `capture_iq()` 有 `antenna` 參數的版本；舊版只能兩支 |
 | quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
 
 做不到的選項不會出現在選單，任務串裡有做不到的步驟時，按開始會說明原因。
@@ -62,7 +63,7 @@ sudo systemctl start ismartwave.target
 |---|---|
 | 總覽 | 連接／釋放裝置；裝置資訊（型號、序號、USB、FPGA 容量、Flash、iWaveRx 能力、RFIC 溫度、功耗與供電來源）、軟體／韌體版本（FX3 韌體、FPGA、libbladeRF 版本與實際載入的檔案、Python binding、numpy、Python）、主機；RX 能力範圍、目前 RX 狀態、spur 校正；**FPGA 資源**（ALM／M10K／DSP 用量、各區塊、各版影像比較）；運作速度（數字方塊 + 趨勢圖）、系統負載圖、最近任務 |
 | 即時 Sweep | 設定方式（iWaveRx／`sweep_plan`／quick tune）、範圍、增益、dwell、通道、次數；頻譜（AVG／MAX／Max hold，可拖曳放大）、瀑布圖、峰值、速度方塊、階段耗時 |
-| IQ 擷取 | 設定方式（iWaveRx 雙天線 76.8 MS/s／一般／quick tune 換頻）、中心頻率（可多個）、長度、重複、循環；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
+| IQ 擷取 | 設定方式（iWaveRx 76.8 MS/s，可選 RX1、RX2 或兩支／一般／quick tune 換頻）、中心頻率（可多個）、長度、重複、循環；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
 | WiFi 解碼 | 設定頻段、1–3 個頻道、DSSS／OFDM／DJI、天線、頻寬、增益、停留時間。結果分兩個檢視，在標題旁切換：**目標**（收到的無人機一架一列：識別碼、位置、高度、速度、操作者，與解出的 frame）；**運行狀況**（各頻道計數、DJI 封包與解出數、OFDM 視窗的去向、解碼速度與負載趨勢、離線速度測試、Wi-Fi 區塊的 FPGA 用量） |
 | 任務串 | 排 Sweep／IQ／解碼／等待，每步各選方式，或一鍵套用到全部；儲存、載入、匯出、匯入。執行時看整體運作速度、循環與步驟耗時趨勢、最近一個循環的時間軸、各任務分析（佔循環比例、速度、核心時間比例、每次開銷）、階段耗時、逐次執行明細 |
 | 歷史紀錄 | 每次任務結束自動記一筆（設定 + 統計，存在 `data/history.json`，保留 100 筆）。可檢視單筆、載入回任務串、匯出 JSON；**勾選多筆比較不同配置**（含 DJI 封包數、解出數、解出比例與主機丟棄），每列標出最佳值 |
