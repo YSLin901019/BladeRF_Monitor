@@ -531,7 +531,7 @@ const METHOD_HINTS = {
     quick: "75、125…5975 MHz 格點 + sweep_plan_profiles；第一次預載約 2.5 s",
   },
   iq: {
-    iwave: "與主系統相同：76.8 MS/s、int8，可只收一支天線或兩支同時收",
+    iwave: "與主系統相同：76.8 MS/s，可只收一支天線或兩支同時收；只收一支時 16 位元，兩支 8 位元",
     normal: "SC16 單天線、一般調頻（每次約 110 ms，穩定時間 10 ms）",
     quick: "SC16 單天線、換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
   },
@@ -611,6 +611,10 @@ function sweepCalc(f) {
 }
 
 const iqAntennaName = (antenna) => antenna === 0 || antenna === 1 ? `只有 RX${antenna + 1}` : "RX1 + RX2";
+/** iWaveRx IQ 的位元數：只收一支時新版 libbladeRF 自動用 16 位元，兩支一律 8 位元（USB 頻寬不夠兩支都用 16 位元）。 */
+const iqBits = (antenna) => antenna !== 2 && state.info?.iwave?.iq_16bit !== false ? 16 : 8;
+const iqBitsNote = (antenna) => iqBits(antenna) === 16 ? "16 位元（ADC 12 位元全保留）"
+  : antenna === 2 ? "8 位元（兩支同時收，USB 頻寬不夠 16 位元）" : "8 位元（這版 libbladeRF 不支援 16 位元）";
 
 function iqCalc(f) {
   const iwave = f.tune === "iwave";
@@ -618,9 +622,9 @@ function iqCalc(f) {
   const n = iwave ? Math.floor(rate * f.duration_ms / 1000)
     : Math.max(1, Math.floor(rate * f.duration_ms / 1000 / 8192)) * 8192;
   const k = f.freqs_mhz.length * f.repeats;
-  // iWaveRx 每支天線每點 2 位元組；一般方式單天線 16 位元 I、Q 共 4 位元組
-  const bytes = iwave ? (f.antenna === 2 ? 4 : 2) : 4;
-  return (iwave ? `76.8 MS/s · ${iqAntennaName(f.antenna)}\n` : "") + `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * bytes / 1e6, 2)} MB\n` +
+  // iWaveRx 兩支天線各 8 位元 I、Q 共 4 位元組，一支 16 位元也是 4 位元組；一般方式單天線 16 位元 4 位元組
+  const bytes = iwave ? (f.antenna === 2 ? 4 : iqBits(f.antenna) / 4) : 4;
+  return (iwave ? `76.8 MS/s · ${iqAntennaName(f.antenna)} · ${iqBitsNote(f.antenna)}\n` : "") + `每次 ${n.toLocaleString()} 樣本 = ${fx(n / rate * 1e3, 2)} ms · ${fx(n * bytes / 1e6, 2)} MB\n` +
     `每循環 ${f.freqs_mhz.length} 頻率 × ${f.repeats} 次 = ${k} 次擷取 · ${fx(k * n * bytes / 1e6, 1)} MB` + (iwave ? iwaveBandwidthWarning(f) : "");
 }
 
@@ -1092,7 +1096,7 @@ function updateIq(frames, keys) {
     card.frame = { ...frame, codes: decode(frame.image), line: decode(frame.spectrum) };
     card.title.textContent = `${stepLabel(frame.step)} · RX${frame.channel + 1} · ${frame.freq_mhz} MHz`;
     card.meta.textContent = `RMS ${frame.rms_dbfs.toFixed(1)} · 峰值 ${frame.peak_dbfs.toFixed(1)} dBFS · 削波 ${frame.clip_pct.toFixed(2)}%`
-      + (frame.overrun ? " · 掉樣本" : "");
+      + (frame.bits ? ` · ${frame.bits === 12 ? 16 : 8} 位元` : "") + (frame.overrun ? " · 掉樣本" : "");
     card.meta.className = frame.clip_pct > 0.1 || frame.overrun ? "clip" : "muted";
     const half = frame.sample_rate / 2e6;
     card.left.textContent = `${(frame.freq_mhz - half).toFixed(2)} MHz`;

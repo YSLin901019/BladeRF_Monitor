@@ -113,6 +113,12 @@ def library_sets_iwave_bandwidth() -> bool:
     return hasattr(getattr(iwave_rx, "Receiver", None), "set_bandwidth")
 
 
+def library_iq_16bit() -> bool:
+    """這版 libbladeRF 的 iWaveRx IQ 只收一支天線時會不會自動用 16 位元；不會時一律 8 位元。"""
+    fields = getattr(getattr(iwave_rx, "IqInfo", None), "__dataclass_fields__", {})
+    return "sample_bits" in fields
+
+
 def library_selects_iq_antenna() -> bool:
     """這版 libbladeRF 的 iWaveRx IQ 能不能只收一支天線；不能時一律兩支。"""
     capture = getattr(getattr(iwave_rx, "Receiver", None), "capture_iq", None)
@@ -369,6 +375,7 @@ class BladeDevice:
             "wifi_channels": min(image, library),
             "set_bandwidth": library_sets_iwave_bandwidth(),
             "iq_antenna": library_selects_iq_antenna(),
+            "iq_16bit": library_iq_16bit(),
             "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
             if found.supported else [],
         }
@@ -656,7 +663,8 @@ class BladeDevice:
                          antenna: int = BOTH_ANTENNAS):
         """iWaveRx 的 IQ：76.8 MS/s，antenna 是 0（RX1）、1（RX2）或 BOTH_ANTENNAS（兩支同一時刻）。
 
-        回傳 (rx1, rx2, info)，int8 的 (n, 2) 陣列；沒有收的天線是 None。
+        回傳 (rx1, rx2, info)，(n, 2) 陣列；沒有收的天線是 None。新版 libbladeRF 只收一支時是 int16
+        （12 位元），兩支時是 int8（USB 頻寬不夠兩支都用 16 位元），info.sample_bits 是 12 或 8；舊版一律 int8。
         """
         # 舊版 binding 沒有 antenna 參數，兩支時不傳；只收一支的步驟已由 check_steps() 擋下
         options = {} if antenna == BOTH_ANTENNAS else {"antenna": iwave_rx.Antenna(antenna)}

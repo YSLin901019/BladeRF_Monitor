@@ -170,10 +170,11 @@ class FakeIwaveDevice(FakeDevice):
                            ofdm_windows_short=100, odid_records=1, wifi_dsss_frames=1, cancelled=cancelled)
 
     def capture_iq_iwave(self, freq, bandwidth_mhz, gain, count, timer, antenna=2):
+        # 和 libbladeRF 一樣：只收一支是 int16（12 位元），兩支是 int8；兩種都是滿刻度的一半
         with timer("IQ 擷取（含換頻）"):
-            iq = np.full((count, 2), 64, np.int8)
+            iq = np.full((count, 2), 64, np.int8) if antenna == 2 else np.full((count, 2), 1024, np.int16)
         return (iq if antenna != 1 else None, iq if antenna != 0 else None,
-                mock.Mock(num_samples=count, overrun=False))
+                mock.Mock(num_samples=count, overrun=False, sample_bits=8 if antenna == 2 else 12))
 
     def cancel(self):
         self.cancelled.set()
@@ -793,6 +794,8 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(live["stats"]["kinds"]["decode"]["dwells"], 2)
         self.assertEqual(live["stats"]["kinds"]["iq"]["overruns"], 0)
         self.assertAlmostEqual(live["iq"][0]["peak_dbfs"], -6.0, delta=0.1)   # int8 滿刻度 128
+        self.assertEqual({f["bits"] for f in live["iq"]}, {8})
+        self.assertAlmostEqual(live["stats"]["kinds"]["iq"]["mb"], 2 * 76_800 * 2 * 2 / 1e6)   # 2 筆 × 兩支 × 2 位元組
         json.dumps(live, allow_nan=False)
 
     def test_iq_with_one_antenna_shows_only_that_antenna(self):
@@ -806,7 +809,9 @@ class SessionTest(unittest.TestCase):
         live = session.live(0, 0, None, None, None, 800)
         self.assertIsNone(live["error"])
         self.assertEqual([f["channel"] for f in live["iq"]], [1])
-        self.assertAlmostEqual(live["stats"]["kinds"]["iq"]["mb"], 76_800 * 2 / 1e6)   # 一支天線每點 2 位元組
+        self.assertEqual(live["iq"][0]["bits"], 12)
+        self.assertAlmostEqual(live["iq"][0]["peak_dbfs"], -6.0, delta=0.1)   # int16 滿刻度 2048
+        self.assertAlmostEqual(live["stats"]["kinds"]["iq"]["mb"], 76_800 * 4 / 1e6)   # 一支天線 16 位元每點 4 位元組
 
     def test_dji_counts_reach_the_summary_only_when_enabled(self):
         class DjiDevice(FakeIwaveDevice):

@@ -84,7 +84,7 @@ class SpectrogramWorker:
         self._thread.join(timeout=2)
 
 
-IWAVE_FULL_SCALE = 128.0  # iWaveRx 的 IQ 是 int8
+IWAVE_FULL_SCALE = 128.0  # iWaveRx 兩支天線時的 int8 IQ；只收一支的 int16 用 dsp.FULL_SCALE
 # IQ 擷取開頭連續幾個全零樣本以上才警告
 ZERO_RUN_WARN = 16
 
@@ -375,7 +375,7 @@ class Session:
     def _run_iq_iwave(self, index: int, step: dict, timer) -> dict:
         rate = int(round(step["sample_rate_msps"] * 1e6))
         count = int(rate * step["duration_ms"] / 1000.0)
-        samples = overruns = 0
+        samples = overruns = data_bytes = 0
         for _ in range(step["repeats"]):
             for freq_mhz in step["freqs_mhz"]:
                 if self._stop.is_set():
@@ -384,6 +384,9 @@ class Session:
                     int(round(freq_mhz * 1e6)), step["bandwidth_mhz"], step["gain_db"], count, timer,
                     step.get("antenna", BOTH_ANTENNAS))
                 samples += info.num_samples
+                # 舊版 binding 沒有 sample_bits，一律 8 位元：每點每支天線 2 位元組，16 位元時 4 位元組
+                bits = getattr(info, "sample_bits", 8)
+                data_bytes += info.num_samples * (4 if bits == 12 else 2) * sum(r is not None for r in (rx1, rx2))
                 if info.overrun:
                     overruns += 1
                     self.log("warning", f"步驟 {index + 1} IQ {freq_mhz:g} MHz 掉樣本："
@@ -393,12 +396,11 @@ class Session:
                         continue
                     self.spectrograms.submit(f"{index}:{freq_mhz:g}:{channel}", raw, {
                         "step": index, "freq_mhz": freq_mhz, "sample_rate": rate, "channel": channel,
-                        "duration_ms": info.num_samples / rate * 1e3, "overrun": info.overrun,
+                        "duration_ms": info.num_samples / rate * 1e3, "overrun": info.overrun, "bits": bits,
                         "time": time.time(),
                     })
-        # 樣本數以單支天線計；每點每支天線 2 位元組
-        antennas = 2 if step.get("antenna", BOTH_ANTENNAS) == BOTH_ANTENNAS else 1
-        return {"samples": samples, "bytes": samples * 2 * antennas, "air_s": samples / rate, "overruns": overruns}
+        # 樣本數以單支天線計
+        return {"samples": samples, "bytes": data_bytes, "air_s": samples / rate, "overruns": overruns}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:
         amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}
