@@ -32,6 +32,11 @@ FRAME_LIMIT = 300  # 保留最近幾筆解出的 frame
 TARGET_LIMIT = 100  # 超過時移除最久沒收到的目標
 # 收聽這麼久都沒收到就當作消失。實測持續發送的目標，間隔 95% 在 4 秒內，偶爾超過 8 秒
 TARGET_LOST_S = 10.0
+# 內容解不開的 DJI 封包，同步符號（ZC600）的相關分數低於這個值就當成 FPGA 誤觸發，不列為目標。
+# 實測誤觸發約 0.1、純雜訊 500 個視窗最高 0.262，空中收到的弱封包在 0.28 以上
+DJI_MIN_SCORE = 0.27
+
+DJI_ENCRYPTED = ("INFP", "CRYP")  # 加密的 DJI 封包種類，同一架會輪流送
 
 _MGMT_SUBTYPES = {0: "Association Request", 1: "Association Response", 2: "Reassociation Request",
                   3: "Reassociation Response", 4: "Probe Request", 5: "Probe Response", 8: "Beacon",
@@ -134,7 +139,8 @@ class DecodeCollector:
                        channel=event.wifi_channel, odid=None, **describe_frame(event.psdu))
         else:
             row.update(type="dji", phy="dji", channel=event.dji_channel, mhz=event.channel_hz / 1e6,
-                       valid=event.result.valid, aircraft_id=event.result.aircraft_id)
+                       valid=event.result.valid, crc24_ok=event.result.crc24_ok, score=event.result.zc600_score,
+                       aircraft_id=event.result.aircraft_id)
         self.frames.append(row)
 
     def finish(self, stats, wall_s: float, cpu_s: float) -> dict:
@@ -182,10 +188,18 @@ class DecodeCollector:
         }
 
 
+def _dji_id(frame: dict) -> tuple[str, bool]:
+    """DJI 的機身編號與內容是否加密。INFP 與 CRYP 只取後面相同的編號。"""
+    kind, _, number = frame["aircraft_id"].partition(":")
+    return (number, True) if kind in DJI_ENCRYPTED else (frame["aircraft_id"], False)
+
+
 def _target_key(frame: dict) -> str | None:
-    """這個 frame 來自哪個目標（無人機）；一般 Wi-Fi 與解碼失敗的 DJI 封包不是目標。"""
+    """這個 frame 來自哪個目標（無人機）；一般 Wi-Fi 與 DJI 誤觸發不是目標。"""
     if frame["type"] == "dji":
-        return f"dji:{frame['aircraft_id']}" if frame["valid"] else None
+        if not frame["crc24_ok"] and frame["score"] < DJI_MIN_SCORE:
+            return None
+        return f"dji:{_dji_id(frame)[0]}"  # 沒有識別碼的（含解碼失敗）分不出是哪一架，合併成一列
     return f"odid:{frame['source']}" if frame.get("odid") else None
 
 
@@ -194,7 +208,14 @@ def _update_target(target: dict, frame: dict) -> None:
     target["count"] = target.get("count", 0) + 1
     target.update({k: frame[k] for k in ("t", "type", "phy", "channel", "antenna")})
     if frame["type"] == "dji":
-        target.update(mhz=frame["mhz"], id=frame["aircraft_id"])
+        number, encrypted = _dji_id(frame)
+        target.update(mhz=frame["mhz"], id=number or None, encrypted=encrypted)
+        if encrypted:
+            kinds = target.setdefault("kinds", {k: {"count": 0, "t": None} for k in DJI_ENCRYPTED})
+            kind = kinds[frame["aircraft_id"][:4]]
+            kind.update(count=kind["count"] + 1, t=frame["t"])
+        if not number:
+            target["intact"] = target.get("intact", 0) + frame["crc24_ok"]  # 完整收到、只是認不出內容的筆數
         return
     odid = target.setdefault("odid", {})
     odid.update({k: v for k, v in frame["odid"].items() if v not in (None, "")})
@@ -215,7 +236,7 @@ class DecodeLog:
             self._seq = 0
             self._steps: dict[int, dict] = {}
             self._listen_s = 0.0  # 所有解碼步驟的收聽時間
-            self._targets: dict[str, dict] = {}  # 依最後收到的時間排列，最新的在最後
+            self._targets: dict[str, dict] = {}  # 依第一次收到的次序，畫面上的列才不會互換
             self._frames.clear()  # 序號繼續遞增，瀏覽器據此只取新的
 
     def add(self, index: int, step: dict, dwell: dict, frames: list[dict]) -> None:
@@ -243,12 +264,11 @@ class DecodeLog:
                 key = _target_key(frame)
                 if key is None:
                     continue
-                target = self._targets.pop(key, {"key": key, "since_s": started})
+                target = self._targets.setdefault(key, {"key": key, "since_s": started})
                 _update_target(target, frame)
                 target["last_s"] = self._listen_s
-                self._targets[key] = target
                 if len(self._targets) > TARGET_LIMIT:
-                    del self._targets[next(iter(self._targets))]
+                    del self._targets[min(self._targets, key=lambda k: self._targets[k]["t"])]
 
     def snapshot(self, frames_since: int = 0) -> dict:
         with self._lock:
@@ -258,8 +278,9 @@ class DecodeLog:
                           for _, e in sorted(self._steps.items())],
                 "targets": [{**t, "per_s": t["count"] / (self._listen_s - t["since_s"]),
                              "lost": self._listen_s - t["last_s"] >= TARGET_LOST_S,
-                             **({"odid": dict(t["odid"])} if "odid" in t else {})}
-                            for t in reversed(self._targets.values())],
+                             **({"odid": dict(t["odid"])} if "odid" in t else {}),
+                             **({"kinds": {k: dict(v) for k, v in t["kinds"].items()}} if "kinds" in t else {})}
+                            for t in self._targets.values()],
                 "frames": [f for f in self._frames if f["seq"] > frames_since],
                 "frame_seq": self._frame_seq,
             }

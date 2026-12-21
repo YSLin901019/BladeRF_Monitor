@@ -365,8 +365,9 @@ class TargetTest(unittest.TestCase):
     def wifi(self, t, source, odid, phy="dsss"):
         return {"type": "wifi", "t": t, "phy": phy, "channel": 6, "source": source, "odid": odid}
 
-    def dji(self, t, aircraft_id, valid=True):
-        return {"type": "dji", "t": t, "phy": "dji", "channel": 1, "mhz": 2429.5, "valid": valid, "aircraft_id": aircraft_id}
+    def dji(self, t, aircraft_id, valid=True, crc24_ok=True, score=0.9):
+        return {"type": "dji", "t": t, "phy": "dji", "channel": 1, "mhz": 2429.5, "valid": valid,
+                "crc24_ok": crc24_ok, "score": score, "aircraft_id": aircraft_id}
 
     def test_partial_messages_are_merged(self):
         log = DecodeLog()
@@ -398,9 +399,41 @@ class TargetTest(unittest.TestCase):
 
     def test_only_drones_are_targets(self):
         log = DecodeLog()
-        self.add(log, self.wifi(1, "router", None), self.dji(2, "", valid=False))
+        self.add(log, self.wifi(1, "router", None), self.dji(2, "", valid=False, crc24_ok=False, score=0.12))
         snap = log.snapshot()
         self.assertEqual((snap["targets"], len(snap["frames"])), ([], 2))
+
+    def test_dji_without_an_id_shares_one_row(self):
+        log = DecodeLog()
+        self.add(log, self.dji(1, "", valid=False), self.dji(2, "INFP:c607469f"),
+                 self.dji(3, "", valid=False, crc24_ok=False, score=0.3), self.dji(4, ""),
+                 self.dji(5, "", valid=False, crc24_ok=False, score=0.2))   # 誤觸發不算
+        self.assertEqual([(t["id"], t["count"], t.get("intact"), t["t"]) for t in log.snapshot()["targets"]],
+                         [(None, 3, 2, 4), ("c607469f", 1, None, 2)])
+
+    def test_encrypted_dji_kinds_share_one_row(self):
+        log = DecodeLog()
+        self.add(log, self.dji(1, "INFP:c607469f"), self.dji(2, "CRYP:c607469f"), self.dji(3, "INFP:8417d66f"),
+                 self.dji(4, "1581F4AB"))
+        snap = log.snapshot()
+        self.assertEqual([(t["id"], t["count"], t["encrypted"]) for t in snap["targets"]],
+                         [("c607469f", 2, True), ("8417d66f", 1, True), ("1581F4AB", 1, False)])
+        self.assertEqual(snap["frames"][1]["aircraft_id"], "CRYP:c607469f")
+        self.add(log, self.dji(5, "CRYP:c607469f"))
+        self.assertEqual([t.get("kinds") for t in snap["targets"]],     # 快照不受之後收到的影響
+                         [{"INFP": {"count": 1, "t": 1}, "CRYP": {"count": 1, "t": 2}},
+                          {"INFP": {"count": 1, "t": 3}, "CRYP": {"count": 0, "t": None}}, None])
+        self.assertEqual(log.snapshot()["targets"][0]["kinds"]["CRYP"], {"count": 2, "t": 5})
+
+    def test_failed_dji_event_becomes_a_frame(self):
+        event = type("DjiDecoded", (), {})()
+        event.antenna, event.time_s, event.dji_channel, event.channel_hz = 0, 0.1, 1, 2_429_500_000
+        event.result = mock.Mock(valid=False, crc24_ok=True, zc600_score=0.95, aircraft_id="")
+        collector = DecodeCollector(decode_step(dji=True))
+        collector.on_event(event)
+        log = DecodeLog()
+        self.add(log, *collector.frames)
+        self.assertEqual([(t["id"], t["intact"], t["mhz"]) for t in log.snapshot()["targets"]], [(None, 1, 2429.5)])
 
     def test_targets_outlive_their_frames_but_are_bounded(self):
         log = DecodeLog()
@@ -408,7 +441,15 @@ class TargetTest(unittest.TestCase):
         self.assertEqual([t["id"] for t in log.snapshot()["targets"]], ["A"])   # frame 只留 300 筆
         self.add(log, *(self.wifi(2, f"m{i}", {"serial": str(i)}) for i in range(100)))
         targets = log.snapshot()["targets"]
-        self.assertEqual((len(targets), targets[0]["id"], targets[-1]["id"]), (100, "99", "0"))
+        self.assertEqual((len(targets), targets[0]["id"], targets[-1]["id"]), (100, "0", "99"))
+
+    def test_rows_keep_their_place(self):
+        log, ids = DecodeLog(), lambda: [t["id"] for t in log.snapshot()["targets"]]
+        self.add(log, self.wifi(1, "aa", {"serial": "A"}), self.wifi(2, "bb", {"serial": "B"}))
+        self.add(log, self.wifi(3, "bb", {"serial": "B"}), self.wifi(4, "aa", {"serial": "A"}), self.dji(5, "C"))
+        self.assertEqual(ids(), ["A", "B", "C"])
+        self.add(log, *(self.wifi(6, f"m{i}", {"serial": str(i)}) for i in range(98)))
+        self.assertEqual(ids()[:3], ["A", "C", "0"])    # 滿了移除最久沒收到的 B，不是最早出現的 A
 
 
 class FpgaTableTest(unittest.TestCase):
@@ -963,11 +1004,19 @@ class DjiPageTest(unittest.TestCase):
     def test_target_rows(self):
         base = {"t": 1, "phy": "dsss", "channel": 6, "antenna": 0, "count": 2, "per_s": 1.5, "lost": False}
         targets = [{**base, "type": "wifi", "id": None, "source": "aa", "odid": {"lat_deg": 0, "lon_deg": 0, "speed_h_mps": 0}},
-                   {**base, "type": "dji", "id": "1581F", "mhz": 2429.5}]
+                   {**base, "type": "dji", "id": "1581F", "mhz": 2429.5},
+                   {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 3},
+                   {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 0}]
         rows = self.run_js(f"(globalThis.clock = String, targetRows({json.dumps(targets)}))")
-        wifi, dji = ([c["v"] if isinstance(c, dict) else c for c in row] for row in rows)
+        wifi, dji, mixed, weak = ([c["v"] if isinstance(c, dict) else c for c in row] for row in rows)
         self.assertEqual(wifi[1:10], ["未提供", "OpenDroneID（DSSS）", "2", "1.50", "未知", "—", "0.0", "—", None])   # 0 是數值，不是沒收到
         self.assertEqual((dji[1:6], dji[10]), (["1581F", "DJI DroneID", "2", "1.50", None], "2429.5 MHz · RX1"))
+        encrypted = self.run_js(f"(globalThis.clock = String, targetRows([{json.dumps({**targets[1], 'encrypted': True, 'kinds': {'INFP': {'count': 1200, 't': 7}, 'CRYP': {'count': 0, 't': None}}})}]))")
+        self.assertEqual((encrypted[0][2]["v"], encrypted[0][-1]["v"]), ("DJI DroneID（加密）", "INFP：1,200 筆，最後 7\nCRYP：尚未收到"))
+        self.assertEqual((mixed[1], mixed[-1]), ("無法識別", "內容完整但無法識別 3 筆 · 訊號解不開 2 筆"))
+        self.assertEqual((dji[-1], weak[-1]), ("—", "訊號解不開 5 筆"))
+        tiles = self.run_js("""(globalThis.clock = String, targetTiles({ steps: [], targets: [{ t: 1 }, { t: 3 }, { t: 2 }] }))""")
+        self.assertEqual(tiles[1][:2], ["最近收到", "3"])
         states = self.run_js("""[[true, false], [true, true], [false, false], [false, true]].map(([running, lost]) =>
             (state.running = running, targetState({ lost })))""")
         self.assertEqual(states, ["live", "lost", "idle", "lost"])

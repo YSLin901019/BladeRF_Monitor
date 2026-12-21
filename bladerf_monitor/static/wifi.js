@@ -251,6 +251,15 @@ function odidSummary(o) {
 const position = (lat, lon) => lat == null || lon == null ? null
   : { v: lat || lon ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : "未知", cls: lat || lon ? "fold" : "muted" };
 
+/** 沒有識別碼的 DJI 封包合併成一列，說明欄分開列出認不出內容與解不開的筆數。 */
+const unidentified = (t) => t.type === "dji" && !t.id;
+const unidentifiedNote = (t) => [t.intact && `內容完整但無法識別 ${t.intact.toLocaleString()} 筆`,
+  t.count > t.intact && `訊號解不開 ${(t.count - t.intact).toLocaleString()} 筆`].filter(Boolean).join(" · ");
+
+/** 加密的 DJI：INFP 與 CRYP 各一行，沒收到的也列出，列高才不會變。 */
+const kindsNote = (t) => Object.entries(t.kinds).map(([name, k]) =>
+  `${name}：${k.count ? `${k.count.toLocaleString()} 筆，最後 ${clock(k.t)}` : "尚未收到"}`).join("\n");
+
 /** 目標現在還收不收得到。停止收聽後無從判斷，不能說成消失。 */
 const targetState = (t) => t.lost ? "lost" : state.running ? "live" : "idle";
 const TARGET_STATES = { live: "● 收到中", lost: "○ 已消失", idle: "■ 已停止" };
@@ -261,7 +270,7 @@ function targetTiles(decode) {
     .filter(([, n]) => n).map(([name, n]) => `${name} ${n}`).join(" · ");
   return [
     ["目標數", targets.length.toLocaleString(), "個", { big: true, sub: targets.length ? states : "" }],
-    ["最近收到", targets.length ? clock(targets[0].t) : "—", ""],
+    ["最近收到", targets.length ? clock(Math.max(...targets.map((t) => t.t))) : "—", ""],
     ["OpenDroneID", total("odid").toLocaleString(), "筆"],
     ["DJI 解出數", decode.steps.some((s) => s.setup.dji) ? total("dji_decoded").toLocaleString() : null, "個"],
   ];
@@ -270,14 +279,14 @@ function targetTiles(decode) {
 function targetRows(targets) {
   return targets.map((t) => {
     const o = t.odid || {};
-    const notes = [o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id].filter(Boolean).join(" · ");
+    const notes = [t.kinds && kindsNote(t), unidentified(t) && unidentifiedNote(t), o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id].filter(Boolean).join(" · ");
     const now = targetState(t);
-    const row = [{ v: `${TARGET_STATES[now]}\n${clock(t.t)}`, cls: `state ${now}` }, t.id || { v: "未提供", cls: "muted" },
-      { v: t.type === "dji" ? "DJI DroneID" : `OpenDroneID（${t.phy.toUpperCase()}）`, cls: "fold" }, t.count.toLocaleString(), fx(t.per_s, 2),
+    const row = [{ v: `${TARGET_STATES[now]}\n${clock(t.t)}`, cls: `state ${now}` }, t.id || { v: unidentified(t) ? "無法識別" : "未提供", cls: "muted" },
+      { v: t.type === "dji" ? `DJI DroneID${t.encrypted ? "（加密）" : ""}` : `OpenDroneID（${t.phy.toUpperCase()}）`, cls: "fold" }, t.count.toLocaleString(), fx(t.per_s, 2),
       position(o.lat_deg, o.lon_deg), o.alt_geo_m == null ? "—" : fx(o.alt_geo_m, 1), o.speed_h_mps == null ? "—" : fx(o.speed_h_mps, 1),
       o.direction_deg == null ? "—" : fx(o.direction_deg, 0), position(o.operator_lat_deg, o.operator_lon_deg),
       `${t.type === "dji" ? `${fx(t.mhz, 1)} MHz` : `ch ${t.channel}`} · RX${t.antenna + 1}`,
-      t.source, notes ? { v: notes, cls: "wrap" } : "—"];
+      t.source, notes ? { v: notes, cls: t.kinds ? "lines" : "wrap" } : "—"];
     return Object.assign(row, { rowClass: now === "lost" ? "lost" : "" });
   });
 }
@@ -291,7 +300,7 @@ function renderWifiTargets(empty) {
   const decode = state.live?.decode;
   const targets = decode?.targets || [];
   fillTiles($("#wifi-target-tiles"), decode?.steps.length ? targetTiles(decode) : [], empty);
-  fillTable($("#wifi-targets"), TARGET_HEADERS, targetRows(targets), decode?.steps.length ? "還沒有收到帶 OpenDroneID 或 DJI DroneID 的目標" : empty);
+  fillTable($("#wifi-targets"), TARGET_HEADERS, targetRows(targets), decode?.steps.length ? "還沒有收到 OpenDroneID 或 DJI DroneID" : empty);
   const frames = state.wifiAllFrames ? state.wifiFrames : state.wifiFrames.filter(isDroneFrame);
   const others = state.wifiFrames.length - frames.length;
   $("#wifi-frames-note").textContent = `最近 ${WIFI_FRAME_LIMIT} 筆` + (others ? `，其中 ${others} 筆一般 Wi-Fi 未列出` : "");

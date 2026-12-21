@@ -175,6 +175,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
 td.wrap { white-space: normal; min-width: 180px; }
 td.fold { white-space: normal; }
 td.state { white-space: pre-line; }
+td.lines { white-space: pre; }
 td.state.live::first-line { color: var(--ok); font-weight: 600; }
 td.state.lost::first-line { color: var(--warn); font-weight: 600; }
 tr.lost td:not(.state) { color: var(--muted); }
