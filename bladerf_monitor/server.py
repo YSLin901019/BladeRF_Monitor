@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import threading
 import time
 import uuid
@@ -25,14 +26,20 @@ logger = logging.getLogger("bladerf_monitor.server")
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/detections": ("index.html", "text/html; charset=utf-8"),  # 多頻點偵測的全螢幕版面
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/help.js": ("help.js", "text/javascript; charset=utf-8"),
     "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
+    "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
+    "/yolo.js": ("yolo.js", "text/javascript; charset=utf-8"),
+    "/yolo-help.js": ("yolo-help.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 MAX_BODY = 256 * 1024
 HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
+YOLO_PREFIX = "/api/yolo/"
+YOLO_NAME = "YOLO 辨識"
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
 
 
@@ -40,17 +47,26 @@ class NotFound(Exception):
     pass
 
 
+class YoloUnavailable(ValueError):
+    """缺少 YOLO 需要的套件；其他功能不受影響。"""
+
+
 class Monitor:
-    """所有裝置的工作階段與已儲存的任務鏈。"""
+    """所有裝置的工作階段、已儲存的任務鏈，以及 YOLO 辨識。"""
 
     def __init__(self, presets_path: Path, session_factory=Session, list_devices=device.list_devices,
-                 history_path: Path | None = None):
+                 history_path: Path | None = None, yolo_args=None):
         self._presets_path = presets_path
         self._history_path = history_path or presets_path.with_name("history.json")
         self._session_factory = session_factory
         self._list_devices = list_devices
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()  # 開關裝置與列舉不可同時進行
+        self.device_lock = self._lock  # YOLO 自己開啟裝置時也要持有
+        self._lent: str | None = None  # 正由 YOLO 使用的裝置
+        self._yolo_args = yolo_args
+        self._yolo = None  # 第一次用到才建立
+        self._yolo_lock = threading.Lock()
         self._history_lock = threading.Lock()
         self._sampler = system.SysSampler()
         self._host = system.host_info()
@@ -68,6 +84,8 @@ class Monitor:
                 entry["connected"] = True
                 entry["running"] = session.running
                 entry["info"] = session.info
+            if self._lent in found:
+                found[self._lent]["lent_to"] = YOLO_NAME
         return sorted(found.values(), key=lambda d: d["serial"])
 
     def session(self, serial: str) -> Session:
@@ -80,6 +98,8 @@ class Monitor:
     def connect(self, serial: str) -> Session:
         with self._lock:
             if serial not in self._sessions:
+                if serial == self._lent:
+                    raise ValueError(f"bladeRF 正由 {YOLO_NAME}使用，請先停止 {YOLO_NAME}")
                 session = self._session_factory(serial)
                 session.on_finish = self.add_history
                 self._sessions[serial] = session
@@ -87,13 +107,66 @@ class Monitor:
 
     def disconnect(self, serial: str) -> None:
         session = self.session(serial)
+        if session.lent_to:
+            raise ValueError(f"bladeRF 正由 {session.lent_to}使用，請先停止 {session.lent_to}")
         session.close()
         with self._lock:
             self._sessions.pop(serial, None)
 
+    # YOLO 辨識
+    def yolo(self):
+        """YOLO 引擎；第一次呼叫時才載入 opencv、torch 等套件。"""
+        with self._yolo_lock:
+            if self._yolo is None:
+                try:
+                    from .yolo import service
+                except ImportError as exc:
+                    raise YoloUnavailable(f"{YOLO_NAME}需要的套件沒有裝好（{exc}）。目前的 Python 是 {sys.executable}，"
+                                          "安裝方式見 README 的「YOLO 辨識」") from exc
+                self._yolo = service.create_engine(self._presets_path.with_name("yolo"), self._yolo_args,
+                                                   broker=service.DeviceBroker(self))
+            return self._yolo
+
+    def yolo_state(self) -> dict | None:
+        """給其他頁面看的簡短狀態；還沒用過 YOLO 時是 None。"""
+        engine = self._yolo
+        return engine and {"active": engine.active, "serial": engine.borrowed}
+
+    def lend_device(self, serial: str) -> str:
+        """把裝置讓給 YOLO，回傳實際的序號。serial 空白時用已連接的裝置，都沒連接就用找到的第一片。"""
+        with self._lock:
+            if self._lent:
+                raise ValueError(f"bladeRF 正由 {YOLO_NAME}使用")
+            if not serial:
+                serial = next(iter(self._sessions), None) or next((d["serial"] for d in self._list_devices()), None)
+                if serial is None:
+                    raise device.DeviceError("找不到 bladeRF，請檢查 USB 連線")
+            session = self._sessions.get(serial)
+            if session is not None:
+                session.lend(YOLO_NAME)
+            self._lent = serial
+        return serial
+
+    def take_back_device(self, serial: str) -> None:
+        with self._lock:
+            self._lent = None
+            session = self._sessions.get(serial)
+            if session is None:
+                return
+            try:
+                session.take_back()
+            except Exception as exc:
+                logger.warning("cannot reopen %s: %s", serial, exc)
+                self._sessions.pop(serial)
+                session.close()
+                raise device.DeviceError(f"{YOLO_NAME}結束後無法接回 bladeRF，已改為未連接：{exc}") from exc
+
+    def _yolo_active(self) -> bool:
+        return self._yolo is not None and self._yolo.active
+
     def start_bench(self) -> dict:
         with self._lock:
-            busy = any(session.running for session in self._sessions.values())
+            busy = any(session.running for session in self._sessions.values()) or self._yolo_active()
         self.bench.start(busy)
         return self.bench.status()
 
@@ -106,6 +179,8 @@ class Monitor:
                 raise ValueError("正在重新啟動")
             if any(session.running for session in self._sessions.values()):
                 raise ValueError("任務執行中，請先停止再切換")
+            if self._yolo_active():
+                raise ValueError(f"{YOLO_NAME}執行中，請先停止再切換")
             if self.bench.status()["running"]:
                 raise ValueError("速度測試執行中，請等它結束再切換")
             self.libraries.select(prefix)
@@ -113,6 +188,8 @@ class Monitor:
         return {"instance": self.libraries.instance}
 
     def close(self) -> None:
+        if self._yolo is not None:
+            self._yolo.shutdown()
         for serial in list(self._sessions):
             try:
                 self.disconnect(serial)
@@ -123,6 +200,7 @@ class Monitor:
         return {
             "host": self._host,
             "load": self._sampler.sample(),
+            "yolo": self.yolo_state(),
             "software": {**system.software_versions(), "monitor": __version__,
                          "libbladerf": device.library_version(),
                          "libbladerf_path": device.library_path()},
@@ -197,22 +275,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         logger.debug("%s %s", self.address_string(), fmt % args)
 
-    def _send(self, status: int, body: bytes, content_type: str) -> None:
+    def _send(self, status: int, body: bytes, content_type: str, headers: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, data, status: int = HTTPStatus.OK) -> None:
+    def _json(self, data, status: int = HTTPStatus.OK, headers: dict | None = None) -> None:
         body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        self._send(status, body, "application/json; charset=utf-8")
+        self._send(status, body, "application/json; charset=utf-8", headers)
 
     def _dispatch(self, route) -> None:
+        """route() 自己送出回應時回傳 None。"""
         try:
-            self._json(route())
+            data = route()
+            if data is not None:
+                self._json(data)
         except NotFound as exc:
             self._json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
         except (ValueError, device.DeviceError) as exc:
@@ -229,7 +312,21 @@ class Handler(BaseHTTPRequestHandler):
             name, content_type = STATIC_FILES[url.path]
             self._send(HTTPStatus.OK, (STATIC_DIR / name).read_bytes(), content_type)
             return
+        if url.path.startswith(YOLO_PREFIX):
+            self._dispatch(lambda: self._get_yolo(url.path.removeprefix(YOLO_PREFIX), parse_qs(url.query)))
+            return
         self._dispatch(lambda: self._get(url.path, parse_qs(url.query)))
+
+    def _get_yolo(self, name: str, query: dict):
+        engine = self.monitor.yolo()
+        from .yolo import api
+        result = api.get(engine, name, query)
+        if result is None:
+            raise NotFound("沒有這個 API，或這張影像已不在記憶體中")
+        if isinstance(result[0], bytes):
+            self._send(HTTPStatus.OK, *result)
+        else:
+            self._json(result[0], headers=result[1])
 
     def _get(self, path: str, query: dict):
         monitor = self.monitor
@@ -283,6 +380,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("請求內容格式錯誤")
         path = urlparse(self.path).path
         monitor = self.monitor
+        if path.startswith(YOLO_PREFIX):
+            engine = monitor.yolo()
+            from .yolo import api
+            result = api.post(engine, path.removeprefix(YOLO_PREFIX), body)
+            if result is None:
+                raise NotFound("沒有這個 API")
+            return result
         if path == "/api/presets":
             return {"presets": monitor.save_preset(body.get("name"), body.get("chain"))}
         if path == "/api/history/delete":

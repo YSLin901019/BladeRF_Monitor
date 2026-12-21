@@ -1,6 +1,6 @@
 # BladeRF Monitor
 
-用瀏覽器觀察與測試 bladeRF 2.0 micro：即時 Sweep、IQ 擷取、FPGA 算好的 STFT 時頻圖、WiFi（DSSS / OFDM）解碼、排任務串，
+用瀏覽器觀察與測試 bladeRF 2.0 micro：即時 Sweep、IQ 擷取、FPGA 算好的 STFT 時頻圖、WiFi（DSSS / OFDM）解碼、YOLO 辨識流程、排任務串，
 看掃頻結果、時頻圖、解碼計數、FPGA 的 ALM / M10K / DSP 用量、裝置與軟韌體版本，以及每個任務、每個階段花了多少時間。
 介面風格比照 HackRF Monitor。只做接收，不寫 flash、不載入 FPGA。
 
@@ -41,22 +41,23 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 
 > 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置。
 
-需求：Python 3.10 以上、numpy、libbladeRF 與 `bladerf` Python binding。各功能另外需要：
+需求：Python 3.10 以上、numpy、libbladeRF 與 `bladerf` Python binding；YOLO 辨識另需 `requirements.txt` 的套件（見「YOLO 辨識」）。各功能另外需要：
 
 | 功能 | FPGA 影像 | libbladeRF |
 |---|---|---|
-| STFT 時頻圖 | 時頻圖版 v1.0.3（`iwave_rx_stft-v1.0.3-xA4.rbf`） | 時頻圖版 v1.0.3 |
+| STFT 時頻圖、YOLO 的 FPGA 時頻圖來源 | 時頻圖版 v1.0.3（`iwave_rx_stft-v1.0.3-xA4.rbf`） | 時頻圖版 v1.0.3 |
 | iWaveRx 的 IQ | 任一 iWaveRx 影像 | 與影像同一種（見下） |
 | iWaveRx 的 Sweep、解碼（一個 Wi-Fi 頻道） | iWaveRx v1.0.0 以後，v1.0.3 除外 | 含 `bladerf.iwave_rx`，v1.0.3 除外 |
 | 同時解 2 個／3 個 Wi-Fi 頻道 | v1.1.0／v1.3.0 以後 | 同左 |
 | 2.4all、5.8all（雙天線解碼） | xA9 影像，需 5 V DC 供電 | 同上 |
 | iWaveRx 的 IQ 只收一支天線 | 同 iWaveRx 的 IQ | `capture_iq()` 有 `antenna` 參數的版本；舊版只能兩支 |
+| iWaveRx 的 IQ 選 61.44 MS/s | 同 iWaveRx 的 IQ | `capture_iq()` 有 `sample_rate_hz` 參數的版本；舊版只有 76.8 MS/s |
 | iWaveRx 的 IQ 只收一支時用 16 位元 | 同 iWaveRx 的 IQ | `IqInfo` 有 `sample_bits` 欄位的版本；舊版只收一支時也是 8 位元 |
 | quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
 
 iWaveRx 有兩種版本，影像與 libbladeRF 要用同一種：v1.0.3 是時頻圖版，只有 IQ 與 STFT；v1.0.2 以前與 v1.1.0 以後有
 IQ、Sweep 與解碼。Monitor 兩種都支援，不看版號，由影像的能力位元與 libbladeRF 提供的功能判斷；兩邊不是同一種時會說明要換哪一邊。
-時頻圖版的 iWaveRx IQ 固定兩支天線、8 位元、56 MHz 頻寬。
+時頻圖版的 iWaveRx IQ 頻寬固定 56 MHz；v1.0.3 還固定兩支天線、8 位元、76.8 MS/s，之後的版本可以選天線與取樣率。
 
 做不到的選項不會出現在選單，任務串裡有做不到的步驟時，按開始會說明原因。
 
@@ -83,15 +84,16 @@ sudo systemctl start ismartwave.target
 |---|---|
 | 總覽 | 連接／釋放裝置；裝置資訊（型號、序號、USB、FPGA 容量、Flash、iWaveRx 能力、RFIC 溫度、功耗與供電來源）、軟體／韌體版本（FX3 韌體、FPGA、libbladeRF 版本與實際載入的檔案、Python binding、numpy、Python）、主機；RX 能力範圍、目前 RX 狀態、spur 校正；**FPGA 資源**（ALM／M10K／DSP 用量、各區塊、各版影像比較）；運作速度（數字方塊 + 趨勢圖）、系統負載圖、最近任務 |
 | 即時 Sweep | 設定方式（iWaveRx／`sweep_plan`／quick tune）、範圍、增益、dwell、通道、次數；頻譜（AVG／MAX／Max hold，可拖曳放大）、瀑布圖、峰值、速度方塊、階段耗時 |
-| IQ 擷取 | 設定方式（iWaveRx 76.8 MS/s，可選 RX1、RX2 或兩支：只收一支時自動 16 位元、兩支 8 位元，時頻圖上方標示位元數／一般／quick tune 換頻）、中心頻率（可多個）、長度、重複、循環；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
+| IQ 擷取 | 設定方式（iWaveRx 76.8 或 61.44 MS/s，可選 RX1、RX2 或兩支：只收一支時自動 16 位元、兩支 8 位元，時頻圖上方標示位元數／一般／quick tune 換頻）、中心頻率（可多個）、長度、重複、循環；每個中心頻的時頻圖、速度方塊（含換頻與丟棄舊樣本平均）、階段耗時 |
 | STFT 時頻圖 | FPGA 做完 FFT，主機只收時頻圖。設定中心頻率（可多個）、天線、增益、長度、頻寬；每個中心頻的時頻圖（416 格 × 120 kHz，中心 ±24.96 MHz）、擷取速度、遺失次數、階段耗時。只有時頻圖版 |
 | WiFi 解碼 | 設定頻段、1–3 個頻道、DSSS／OFDM／DJI、天線、頻寬、增益、停留時間。結果分兩個檢視，在標題旁切換：**目標**（收到的無人機一架一列：識別碼、位置、高度、速度、操作者，與解出的 frame）；**運行狀況**（各頻道計數、DJI 封包與解出數、OFDM 視窗的去向、解碼速度與負載趨勢、離線速度測試、Wi-Fi 區塊的 FPGA 用量） |
+| YOLO 辨識 | **流程監控**：YOLO 辨識每一段的耗時、FPS、端到端延遲與 CPU，可即時改來源、STFT 參數與模型；**多頻點偵測**：每個中心頻率一格，顯示時頻圖、模型輸入與偵測框 |
 | 任務串 | 排 Sweep／IQ／STFT／解碼／等待，每步各選方式，或一鍵套用到全部；儲存、載入、匯出、匯入。執行時看整體運作速度、循環與步驟耗時趨勢、最近一個循環的時間軸、各任務分析（佔循環比例、速度、核心時間比例、每次開銷）、階段耗時、逐次執行明細 |
 | 歷史紀錄 | 每次任務結束自動記一筆（設定 + 統計，存在 `data/history.json`，保留 100 筆）。可檢視單筆、載入回任務串、匯出 JSON；**勾選多筆比較不同配置**（含 DJI 封包數、解出數、解出比例與主機丟棄），每列標出最佳值 |
 | 顯示設定 | 更新間隔、趨勢圖時間範圍、色階與頻譜縱軸範圍（存在瀏覽器） |
 
 加了點狀底線的項目都有說明：滑鼠停留約 0.4 秒（鍵盤 Tab 移到欄位，或觸控長按）會顯示意義、範圍與調整建議，
-按 Esc 或移開就關閉。內容都在 `static/help.js`，以畫面上的標籤對應；新增或改名欄位時要一起改。
+按 Esc 或移開就關閉。內容都在 `static/help.js`（YOLO 頁在 `static/yolo-help.js`），以畫面上的標籤對應；新增或改名欄位時要一起改。
 
 ## 操作
 
@@ -132,6 +134,26 @@ DSSS 在 FPGA 內解到 FCS，主機只收到帶 OpenDroneID 的 frame，其餘�
 「解碼速度測試」用內附的 53 個實錄 OFDM 視窗與兩段 RTL 模擬串流（各 12 ms 訊號）量主機的解碼能力，
 並核對結果與預期相同；不需要裝置，約 1 秒，結果存在 `data/bench.json`。要比較主機或 libbladeRF 版本時請在任務停止時執行。
 
+### YOLO 辨識
+
+量 iSmartWave 的 YOLO 流程（擷取 → 時頻圖 → 前處理 → 推論 → 後處理）。量測口徑、與主系統的差異、檔案格式與新增來源的方法見 [docs/yolo.md](docs/yolo.md)。
+
+`run.sh` 依序使用 `$BLADERF_MONITOR_PYTHON`、本專案 `.venv`、`../ismartwave/.venv`、`python3`。`../ismartwave/.venv` 已有需要的套件；沒有它時自己建一個：
+
+```bash
+python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements.txt
+```
+
+沒裝這些套件時其他頁面照常使用，只有這一頁會說明缺什麼。torch、HailoRT、Ultralytics 都是選用：沒有 torch 時 STFT 改用 numpy，沒有 HailoRT 時不能跑 `.hef`。
+
+- 開始辨識時會自動借用「總覽」連接的裝置，停止後接回；期間其他頁面不能執行任務。上方列的「停止任務」也能停止辨識。
+- 模型放 `models/`，另外會列出 `/share`、`/usr/share/hailo-models` 與 ismartwave 的模型目錄（位置用 `--ismartwave-dir` 指定，其他目錄用 `--model-dir`）。
+- 啟動參數：`--yolo-source`、`--yolo-model`、`--yolo-autostart`（啟動後直接開始辨識）。
+- 多頻點偵測的全螢幕版面在 `/detections`，網址參數可固定顯示方式，例如 `/detections?mode=last_hit&max=8`。
+- 不開網頁量測：`./run.sh yolo-bench --source synthetic --model none -n 200`。
+
+這一頁取代原本獨立的 YOLO_Recognize_Monitor（8092 埠）。要沿用舊設定與錄音，把它的 `data/settings.json`、`data/iq/`、`data/spectrogram/` 複製到這裡的 `data/yolo/`，自己的模型複製到 `models/`。
+
 ### FPGA 資源
 
 FPGA 不會回報用量。顯示的是影像編譯時固定的配置，取自 Quartus 報告（`bladerf_monitor/fpga_images.json`），
@@ -161,7 +183,11 @@ FPGA 以 61.44 MS/s 每 268 個取樣（4.36 µs）算一次 512 點 FFT，送�
 iWaveRx 的步驟之間可以任意交替，規劃會沿用。iWaveRx 和一般 libbladeRF 的步驟混用時，
 每次輪替都要重新接手 RX（耗時表的「切換到 iWaveRx」，約 0.1 秒）並重新設定與規劃。
 
-iWaveRx 的 IQ 與解碼步驟可以各設增益與頻寬，取樣率固定 76.8 MS/s。一個來回約多花 20 ms；用到的頻寬會在
+iWaveRx 的解碼固定 76.8 MS/s，sweep 與 STFT 固定 61.44 MS/s，IQ 可選其中一種（預設 76.8）。切換一次取樣率約 0.1 秒，
+所以和 IQ 交替的是哪一種，IQ 就選同一個取樣率。實測 STFT 與 IQ 各一筆約 15 ms 交替 15 輪（xA4，2026-12-21）：
+IQ 用 76.8 MS/s 時兩個步驟平均 128 與 125 ms，用 61.44 MS/s 時 33 與 40 ms。
+
+iWaveRx 的 IQ 與解碼步驟可以各設增益與頻寬。IQ 用 76.8 MS/s 時一個來回約多花 20 ms；用到的頻寬會在
 第一個循環前校正好（「校正頻寬」，每種約 65 ms）。改頻寬需要有 `iwave_rx_set_bandwidth()` 的 libbladeRF，舊版固定 56 MHz。
 
 以下是只用一般 libbladeRF 時的情況。
@@ -209,7 +235,8 @@ sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
 - 不支援 TX。雙 RX 同時擷取與 76.8 MS/s 只有 iWaveRx 方式有。
 - xA9 的 2.4all、5.8all 依 API 文件實作，還沒有在 xA9 上測過。
 - 收到的目標與解出的 frame 不存檔，只保留 100 個目標與最近 300 筆 frame。DJI 只有識別碼，不解析位置。
-- IQ 資料不存檔；歷史紀錄只存設定與統計。
+- IQ 資料不存檔（YOLO 頁的「儲存這筆」除外）；歷史紀錄只存設定與統計。
+- YOLO 辨識不能排進任務串，也不會記到歷史紀錄；要留下數字請用該頁的「匯出」。
 - IQ 時頻圖固定 1024 點 FFT，每格取最大值；Pi 5 上運算約 80–90 ms，畫面更新比擷取慢。
 - 頻譜縮圖每點取區內最大值，放大後可看到原始解析度（1024 點影像約 60 kHz，256 點約 240 kHz）。
 
@@ -219,6 +246,6 @@ sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
 python3 -m unittest
 ```
 
-測試不需要硬體；網頁 DJI 數字的測試要有 Node.js，沒有時自動略過。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
+測試不需要硬體；網頁的測試要有 Node.js，YOLO 的測試要有 `requirements.txt` 的套件（用 `.venv/bin/python -m unittest`），沒有時自動略過。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
 （任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度與逐次紀錄）、`system.py`
-（主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`static/`（網頁，無外部套件）。
+（主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`yolo/`（YOLO 辨識，架構見 [docs/yolo.md](docs/yolo.md)）、`static/`（網頁，無外部套件）。

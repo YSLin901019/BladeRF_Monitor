@@ -28,6 +28,7 @@
     <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
     <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
     <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
+    <button data-page="yolo"><span class="ico">◎</span>YOLO 辨識<span class="live" id="yolo-live" hidden title="執行中"></span></button>
     <button data-page="chain"><span class="ico">⛓</span>任務串</button>
     <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
@@ -307,6 +308,103 @@
       </div>
     </section>
 
+    <!-- ======================= YOLO 辨識 ======================= -->
+    <section class="page" id="page-yolo">
+      <div class="row mb"><h2>YOLO 辨識</h2>
+        <div class="tabs" id="yolo-view" role="group" aria-label="檢視">
+          <button data-view="monitor">流程監控</button>
+          <button data-view="detections" data-help="yolo/det.page">多頻點偵測</button></div>
+        <span class="pill" id="yolo-pill"><span class="dot"></span><span class="t">—</span></span><span class="hint" id="yolo-summary"></span>
+        <span class="sp"></span>
+        <button class="btn primary" id="yolo-start">▶ 開始辨識</button>
+        <button class="btn danger" id="yolo-stop">■ 停止</button>
+        <button class="btn sm in-monitor" id="yolo-reset" title="清除統計與趨勢圖">重置統計</button>
+        <button class="btn sm in-monitor" id="yolo-snapshot" title="把最新一筆 IQ／時頻圖存到 data/yolo/，可用檔案來源重播">儲存這筆</button>
+        <a class="btn sm in-monitor" href="/api/yolo/export" title="下載目前統計 JSON">⇩ 匯出</a>
+        <a class="btn sm in-detections" id="yolo-wall" href="/detections" target="_blank" data-help="yolo/det.page">全螢幕版面</a></div>
+      <div class="yolo-banner mb" id="yolo-banner" role="alert" hidden></div>
+
+      <div class="grid side in-monitor">
+        <div id="yolo-settings">
+          <div class="panel"><h3><span data-help="yolo/panel.source">資料來源</span></h3><div class="form" id="yolo-form-source"></div></div>
+          <div class="panel mt"><h3><span data-help="yolo/panel.rf">bladeRF（比照主系統）</span></h3>
+            <dl class="kv mb" id="yolo-rf-fixed"></dl>
+            <div class="form" id="yolo-form-rf"></div>
+            <div class="row mt"><button class="btn sm" data-yolo-freqs="patrol">YOLO 輪巡 7 點</button>
+              <button class="btn sm" data-yolo-freqs="2425">只 2425</button><button class="btn sm" data-yolo-freqs="5800">只 5800</button></div></div>
+          <div class="panel mt"><h3><span data-help="yolo/panel.stft">時頻圖（STFT）</span></h3>
+            <div class="hint mb" id="yolo-stft-fixed" hidden>時頻圖由 FPGA 計算，參數固定：384 點 Kaiser β5、hop 268、補零到 512 點。以下設定不適用。</div>
+            <div class="form" id="yolo-form-spectrogram"></div>
+            <div class="row mt"><button class="btn sm" id="yolo-stft-default">還原主系統預設</button></div>
+            <dl class="kv mt" id="yolo-geometry"></dl></div>
+          <div class="panel mt"><h3><span data-help="yolo/panel.model">模型</span></h3><div class="form" id="yolo-form-model"></div>
+            <dl class="kv mt" id="yolo-model-info"></dl></div>
+          <div class="panel mt"><h3><span data-help="yolo/panel.runtime">執行</span></h3><div class="form" id="yolo-form-runtime"></div></div>
+        </div>
+        <div>
+          <div class="tiles mb" id="yolo-tiles"></div>
+          <div class="grid g2">
+            <div class="panel"><h3><span data-help="yolo/chart.proc">每張處理耗時（ms，堆疊）</span><span class="sp"></span><span class="legend" id="yolo-legend-proc"></span></h3>
+              <div class="chartbox"><canvas id="yolo-ch-proc" height="220"></canvas></div></div>
+            <div class="panel"><h3><span data-help="yolo/chart.e2e">端到端延遲（ms）</span><span class="sp"></span><span class="hint">擷取開始 → 偵測完成</span></h3>
+              <div class="chartbox"><canvas id="yolo-ch-e2e" height="220"></canvas></div></div>
+          </div>
+          <div class="panel mt"><h3>各階段耗時 <span class="hint" id="yolo-stats-window"></span><span class="sp"></span>
+              <label class="chk" data-help="yolo/show-all-stages"><input type="checkbox" id="yolo-all-stages" checked>顯示細項</label></h3>
+            <div class="tblwrap"><table id="yolo-stages"></table></div></div>
+          <div class="grid g2 mt">
+            <div class="panel"><h3><span data-help="yolo/chart.cpu">CPU 使用率（%）</span><span class="sp"></span><span class="legend" id="yolo-legend-cpu"></span></h3>
+              <div class="chartbox"><canvas id="yolo-ch-cpu" height="220"></canvas></div></div>
+            <div class="panel"><h3><span data-help="yolo/card.sys">CPU 與系統</span></h3><div class="cores" id="yolo-cores"></div>
+              <table class="mb" id="yolo-threads"></table><dl class="kv" id="yolo-sysinfo"></dl></div>
+          </div>
+          <div class="panel mt"><h3>最新一張 <span class="hint" id="yolo-latest-meta"></span><span class="sp"></span>
+              <label class="chk" data-help="yolo/img-rotate"><input type="checkbox" id="yolo-img-rotate">時間軸水平</label>
+              <label class="chk" data-help="yolo/img-boxes"><input type="checkbox" id="yolo-img-boxes" checked>偵測框</label>
+              <select id="yolo-img-cmap" style="width:auto" aria-label="色階" data-help="yolo/img-cmap"></select>
+              <label class="chk" data-help="yolo/img-pause"><input type="checkbox" id="yolo-img-pause">暫停更新</label></h3>
+            <div class="images" id="yolo-images">
+              <figure><figcaption><span data-help="yolo/cap.spec">時頻圖（uint8，min-max）</span> <span class="hint" id="yolo-cap-spec"></span></figcaption><img id="yolo-img-spec" alt="時頻圖"></figure>
+              <figure><figcaption><span data-help="yolo/cap.model">模型輸入（模型看到的）</span> <span class="hint" id="yolo-cap-model"></span></figcaption><img id="yolo-img-model" alt="模型輸入"></figure>
+              <div class="tblwrap"><table><thead><tr><th data-help="yolo/det.class">類別</th><th class="num" data-help="yolo/det.score">信心</th><th class="num" data-help="yolo/det.fc">中心 MHz</th><th class="num" data-help="yolo/det.bw">頻寬 MHz</th><th class="num" data-help="yolo/det.time">時間 ms</th></tr></thead><tbody id="yolo-dets"></tbody></table></div>
+            </div></div>
+          <div class="grid g2 mt">
+            <div class="panel"><h3><span data-help="yolo/card.source">資料來源資訊</span></h3><dl class="kv" id="yolo-source-info"></dl></div>
+            <div class="panel"><h3><span data-help="yolo/card.messages">訊息</span></h3><div class="messages" id="yolo-messages"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="in-detections">
+        <div class="toolbar row mb" id="yolo-det-options">
+          <label data-help="yolo/det.mode"><span>顯示</span><select data-opt="mode"><option value="latest">最新一張</option><option value="last_hit">最近有偵測</option></select></label>
+          <label data-help="yolo/det.which"><span>影像</span><select data-opt="which"><option value="both">兩張對照</option><option value="spectrogram">只看原始時頻圖</option><option value="model_input">只看模型輸入</option></select></label>
+          <label data-help="yolo/det.layout"><span>方向</span><select data-opt="rotate"><option value="1">時間軸水平</option><option value="0">時間軸垂直</option></select></label>
+          <label class="chk" data-help="yolo/img-boxes"><input type="checkbox" data-opt="boxes">偵測框</label>
+          <label data-help="yolo/img-cmap"><span>色階</span><select data-opt="cmap"></select></label>
+          <label data-help="yolo/det.cols"><span>欄數</span><select data-opt="cols"><option value="0">自動</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+          <label data-help="yolo/det.max"><span>組數</span><select data-opt="max"><option>4</option><option>6</option><option>8</option><option>10</option><option>12</option><option>16</option></select></label>
+          <label data-help="yolo/det.interval"><span>更新間隔</span><select data-opt="interval"><option value="500">0.5 s</option><option value="1000">1 s</option><option value="2000">2 s</option><option value="5000">5 s</option></select></label>
+          <label class="chk" data-help="yolo/img-pause"><input type="checkbox" data-opt="pause">暫停更新</label>
+        </div>
+        <div class="fgrid" id="yolo-det-grid"></div>
+        <template id="yolo-card">
+          <article class="fcard">
+            <div class="fhead"><b class="fc" data-help="yolo/中心頻率"></b><span class="hitcount"></span>
+              <span class="hint hits" data-help="yolo/det.hits"></span><span class="hint age" data-help="yolo/det.age"></span>
+              <button class="btn sm expand" title="放大／還原這一格">放大</button></div>
+            <div class="fmeta hint"></div>
+            <div class="pair">
+              <figure class="f-spec"><figcaption><span data-help="yolo/cap.spec">原始時頻圖</span> <span class="hint cap"></span></figcaption><img alt="原始時頻圖"></figure>
+              <figure class="f-model"><figcaption><span data-help="yolo/cap.model">模型輸入</span> <span class="hint cap"></span></figcaption><img alt="模型輸入"></figure>
+              <div class="waiting hint"></div>
+            </div>
+            <table class="fdets"><thead><tr><th data-help="yolo/det.class">類別</th><th class="num" data-help="yolo/det.score">信心</th><th class="num" data-help="yolo/det.fc">中心 MHz</th><th class="num" data-help="yolo/det.bw">頻寬 MHz</th><th class="num" data-help="yolo/det.time">時間 ms</th></tr></thead><tbody></tbody></table>
+          </article>
+        </template>
+      </div>
+    </section>
+
     <!-- ======================= 歷史 ======================= -->
     <section class="page" id="page-history">
       <h2>歷史紀錄</h2>
@@ -356,6 +454,9 @@
 <script src="help.js"></script>
 <script src="fpga.js"></script>
 <script src="wifi.js"></script>
+<script src="charts.js"></script>
+<script src="yolo-help.js"></script>
+<script src="yolo.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

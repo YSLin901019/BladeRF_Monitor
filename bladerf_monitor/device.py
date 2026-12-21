@@ -82,6 +82,7 @@ QUICK_SWEEP_RATE = 61_440_000
 QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
 GENERAL_SWEEP_RATE = 61_440_000
+IWAVE_RATE_HZ = 76_800_000  # iWaveRx IQ 的預設取樣率；舊版 libbladeRF 只有這個值
 IWAVE_BW_MHZ = 56  # iWaveRx 的預設頻寬；舊版 libbladeRF 只有這個值
 RX_BW_RANGE_HZ = (200_000, 56_000_000)
 STFT_RATE_HZ = 61_440_000  # 時頻圖版影像的固定規格（iWaveRx.h 的 IWAVE_RX_STFT_*）
@@ -130,11 +131,11 @@ def library_iq_16bit() -> bool:
     return "sample_bits" in fields
 
 
-def library_selects_iq_antenna() -> bool:
-    """這版 libbladeRF 的 iWaveRx IQ 能不能只收一支天線；不能時一律兩支。"""
+def library_iq_option(name: str) -> bool:
+    """這版 libbladeRF 的 iWaveRx IQ 有沒有這個參數：antenna（沒有時一律兩支天線）、sample_rate_hz（沒有時一律 76.8 MS/s）。"""
     capture = getattr(getattr(iwave_rx, "Receiver", None), "capture_iq", None)
     try:
-        return capture is not None and "antenna" in inspect.signature(capture).parameters
+        return capture is not None and name in inspect.signature(capture).parameters
     except (TypeError, ValueError):
         return False
 
@@ -413,7 +414,8 @@ class BladeDevice:
             "library_wifi": library,
             "wifi_channels": min(image, library),
             "set_bandwidth": library_sets_iwave_bandwidth(),
-            "iq_antenna": library_selects_iq_antenna(),
+            "iq_antenna": library_iq_option("antenna"),
+            "iq_rate": library_iq_option("sample_rate_hz"),
             "iq_16bit": library_iq_16bit(),
             "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
             if decode else [],
@@ -455,6 +457,9 @@ class BladeDevice:
                                  "或在「總覽」改用較新的版本")
             if step["type"] == "iq" and step["antenna"] != BOTH_ANTENNAS and not iwave["iq_antenna"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 的 iWaveRx IQ 只能兩支天線同時收，請選 RX1 + RX2，"
+                                 "或在「總覽」改用較新的版本")
+            if step["type"] == "iq" and round(step["sample_rate_msps"] * 1e6) != IWAVE_RATE_HZ and not iwave["iq_rate"]:
+                raise ValueError(f"{where}目前載入的 libbladeRF 的 iWaveRx IQ 只有 76.8 MS/s，請改選 76.8，"
                                  "或在「總覽」改用較新的版本")
             if step["type"] != "decode":
                 continue
@@ -711,23 +716,25 @@ class BladeDevice:
             receiver.set_bandwidth(int(round(bandwidth_mhz * 1e6)))
 
     def capture_iq_iwave(self, frequency: int, bandwidth_mhz: float, gain: int, num_samples: int, timer,
-                         antenna: int = BOTH_ANTENNAS):
-        """iWaveRx 的 IQ：76.8 MS/s，antenna 是 0（RX1）、1（RX2）或 BOTH_ANTENNAS（兩支同一時刻）。
+                         antenna: int = BOTH_ANTENNAS, sample_rate: int = IWAVE_RATE_HZ):
+        """iWaveRx 的 IQ：sample_rate 是 76.8 或 61.44 MS/s，antenna 是 0（RX1）、1（RX2）或 BOTH_ANTENNAS（兩支同一時刻）。
 
         回傳 (rx1, rx2, info)，(n, 2) 陣列；沒有收的天線是 None。新版 libbladeRF 只收一支時是 int16
         （12 位元），兩支時是 int8（USB 頻寬不夠兩支都用 16 位元），info.sample_bits 是 12 或 8；舊版一律 int8。
         """
-        # 舊版 binding 沒有 antenna 參數，兩支時不傳；只收一支的步驟已由 check_steps() 擋下
+        # 舊版 binding 沒有這些參數，預設值不傳；其他值已由 check_steps() 擋下
         options = {} if antenna == BOTH_ANTENNAS else {"antenna": iwave_rx.Antenna(antenna)}
+        if sample_rate != IWAVE_RATE_HZ:
+            options["sample_rate_hz"] = sample_rate
         with self._iwave(timer) as receiver:
             self._set_iwave_bandwidth(receiver, bandwidth_mhz)
             if not self._iwave_streaming:
                 with timer("建立串流"):
                     receiver.begin_iq()
                 self._iwave_streaming = True
-                self._iwave_rate = iwave_rx.RATE_IQ_HZ
             with timer("IQ 擷取（含換頻）"):
                 capture = receiver.capture_iq(frequency, gain, num_samples, **options)
+            self._iwave_rate = sample_rate
         return capture.rx1, capture.rx2, capture.info
 
     # ── STFT ───────────────────────────────────────────────

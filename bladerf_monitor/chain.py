@@ -23,7 +23,8 @@ DEFAULT_CHAIN = {
     ],
 }
 
-IWAVE_RATE_MSPS = 76.8          # iWaveRx 的 IQ 固定用這個取樣率
+IWAVE_RATE_MSPS = 76.8          # iWaveRx 的 IQ 預設取樣率；舊版 libbladeRF 只有這個值
+IWAVE_RATES_MSPS = (IWAVE_RATE_MSPS, 61.44)
 IWAVE_USABLE_BW_MHZ = 44.8      # iWaveRx sweep 每步保留的頻譜寬度（libbladeRF 預設值）
 
 # 全部走 iWaveRx 介面的任務串：與主系統相同的呼叫，v1.1.0 以後的 libbladeRF 才有
@@ -95,7 +96,8 @@ def _iq_step(step: dict) -> dict:
         # iWaveRx 的天線；預設兩支，所以加這個欄位之前存的任務串照舊收兩支
         "antenna": _choice(step, "antenna", (0, 1, BOTH_ANTENNAS), BOTH_ANTENNAS, "天線"),
         "freqs_mhz": freqs,
-        "sample_rate_msps": IWAVE_RATE_MSPS if iwave else
+        "sample_rate_msps": _choice(step, "sample_rate_msps", IWAVE_RATES_MSPS, IWAVE_RATE_MSPS, "iWaveRx 的取樣率 (MS/s)")
+        if iwave else
         _number(step, "sample_rate_msps", 0.521, 61.44, 61.44, "取樣率 (MS/s)"),
         "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
         "gain_db": _integer(step, "gain_db", 0 if iwave else -15, 60, 40, "增益 (dB)"),

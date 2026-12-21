@@ -102,7 +102,9 @@ class Session:
 
     def __init__(self, serial: str, device_factory=BladeDevice):
         self.serial = serial
-        self.device = device_factory(serial)
+        self._device_factory = device_factory
+        self.device = device_factory(serial)  # 借出期間是 None
+        self.lent_to: str | None = None
         self._device_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -156,6 +158,7 @@ class Session:
                 "started_at": self._started_at,
                 "ended_at": self._ended_at,
                 "cycles_done": self._cycles_done,
+                "lent_to": self.lent_to,
             }
 
     def refresh_telemetry(self) -> None:
@@ -165,6 +168,8 @@ class Session:
         if not self._device_lock.acquire(blocking=False):
             return
         try:
+            if self.device is None:
+                return
             self._telemetry_at = time.monotonic()
             self.telemetry = self.device.telemetry()
         except Exception as exc:  # 拔除裝置時仍要能顯示狀態並按「釋放」
@@ -186,6 +191,8 @@ class Session:
         with self._lock:
             if self.running:
                 raise ValueError("任務鏈執行中，請先停止")
+            if self.lent_to:
+                raise ValueError(f"bladeRF 正由 {self.lent_to}使用，請先停止 {self.lent_to}")
             self.chain = chain
             self.source = source
             self.label = str(label or "")[:120]
@@ -211,12 +218,40 @@ class Session:
         if wait and self._thread is not None:
             self._thread.join(timeout=wait)
 
+    def lend(self, borrower: str) -> None:
+        """關閉裝置讓 borrower 自己開啟；統計與畫面資料保留，用完以 ``take_back`` 接回。"""
+        with self._lock:
+            if self.running:
+                raise ValueError(f"任務執行中，請先停止再開始{borrower}")
+            if self.lent_to:
+                raise ValueError(f"bladeRF 正由 {self.lent_to}使用")
+            self.lent_to = borrower
+        with self._device_lock:
+            handle, self.device = self.device, None
+            try:
+                handle.close()
+            except Exception as exc:  # 已拔除時關閉會失敗，由 borrower 開啟時回報
+                logger.warning("close before lending failed: %s", exc)
+        self.log("info", f"裝置交給{borrower}使用")
+
+    def take_back(self) -> None:
+        """重新開啟裝置。失敗時（例如已拔除）拋出例外，這個工作階段不能再使用。"""
+        with self._device_lock:
+            self.device = self._device_factory(self.serial)
+            self.info = self.device.static_info()
+            self.telemetry = self.device.telemetry()
+        borrower, self.lent_to = self.lent_to, None
+        self._error = None
+        self.log("info", f"{borrower}結束，已接回裝置")
+
     def close(self) -> None:
         self.stop(wait=15)
         if self.running:
             raise ValueError("任務鏈尚未停下，請稍後再試")
         self.spectrograms.close()
         with self._device_lock:
+            if self.device is None:
+                return
             try:
                 self.device.close()
             except Exception as exc:  # 已拔除的裝置關閉失敗仍要能移除
@@ -392,7 +427,7 @@ class Session:
                     break
                 rx1, rx2, info = self.device.capture_iq_iwave(
                     int(round(freq_mhz * 1e6)), step["bandwidth_mhz"], step["gain_db"], count, timer,
-                    step.get("antenna", BOTH_ANTENNAS))
+                    step.get("antenna", BOTH_ANTENNAS), rate)
                 samples += info.num_samples
                 # 舊版 binding 沒有 sample_bits，一律 8 位元：每點每支天線 2 位元組，16 位元時 4 位元組
                 bits = getattr(info, "sample_bits", 8)

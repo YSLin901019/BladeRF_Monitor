@@ -171,7 +171,7 @@ class FakeIwaveDevice(FakeDevice):
         return DecodeStats(ofdm_windows=300, ofdm_results={OfdmCode.OK: 1, OfdmCode.NO_LTF: 199},
                            ofdm_windows_short=100, odid_records=1, wifi_dsss_frames=1, cancelled=cancelled)
 
-    def capture_iq_iwave(self, freq, bandwidth_mhz, gain, count, timer, antenna=2):
+    def capture_iq_iwave(self, freq, bandwidth_mhz, gain, count, timer, antenna=2, sample_rate=76_800_000):
         # 和 libbladeRF 一樣：只收一支是 int16（12 位元），兩支是 int8；兩種都是滿刻度的一半
         with timer("IQ 擷取（含換頻）"):
             iq = np.full((count, 2), 64, np.int8) if antenna == 2 else np.full((count, 2), 1024, np.int16)
@@ -277,6 +277,17 @@ class IqAntennaChainTest(unittest.TestCase):
                                                     "antenna": 1}]})["steps"][0]["antenna"], 1)
         with self.assertRaisesRegex(ValueError, "天線"):
             validate_chain({"steps": [{"type": "iq", "tune": "iwave", "freqs_mhz": [2440], "antenna": 3}]})
+
+    def test_iwave_rate_is_one_of_two(self):
+        def rate(tune, **step):
+            return validate_chain({"steps": [{"type": "iq", "tune": tune, "freqs_mhz": [2440], **step}]})["steps"][0]["sample_rate_msps"]
+
+        self.assertEqual(rate("iwave"), 76.8)
+        self.assertEqual(rate("iwave", sample_rate_msps=61.44), 61.44)
+        self.assertEqual(rate("quick", sample_rate_msps=30.72), 30.72)
+        for bad in (30.72, "61.44", None):
+            with self.assertRaisesRegex(ValueError, "iWaveRx 的取樣率", msg=bad):
+                rate("iwave", sample_rate_msps=bad)
 
 
 class HelperTest(unittest.TestCase):
@@ -832,6 +843,36 @@ class IwaveDeviceTest(unittest.TestCase):
         self.dev._iwave_info = self.dev.iwave_info()
         self.dev.check_steps(one)
 
+    def test_iq_rate_reaches_the_library(self):
+        receiver = self.rx.Receiver.return_value
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
+        self.assertNotIn("sample_rate_hz", receiver.capture_iq.call_args.kwargs)   # 舊版 binding 沒有這個參數
+        self.assertEqual(self.dev._iwave_rate, 76_800_000)
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer, sample_rate=61_440_000)
+        self.assertEqual(receiver.capture_iq.call_args.kwargs, {"sample_rate_hz": 61_440_000})
+        self.assertEqual(self.dev._iwave_rate, 61_440_000)
+        receiver.begin_iq.assert_called_once()
+
+    def test_library_without_iq_rate(self):
+        def old_capture_iq(self, centre_hz, antenna=None):
+            pass
+
+        def new_capture_iq(self, centre_hz, antenna=None, sample_rate_hz=None):
+            pass
+
+        def steps(rate):
+            return validate_chain({"steps": [{"type": "iq", "tune": "iwave", "freqs_mhz": [2440], "sample_rate_msps": rate}]})["steps"]
+
+        self.rx.Receiver = type("Receiver", (), {"capture_iq": old_capture_iq, "set_bandwidth": None})
+        self.dev._iwave_info = self.dev.iwave_info()
+        self.dev.check_steps(steps(76.8))
+        with self.assertRaisesRegex(ValueError, "只有 76.8 MS/s"):
+            self.dev.check_steps(steps(61.44))
+        self.dev.check_steps(validate_chain({"steps": [{"type": "iq", "tune": "normal", "freqs_mhz": [2440]}]})["steps"])
+        self.rx.Receiver = type("Receiver", (), {"capture_iq": new_capture_iq, "set_bandwidth": None})
+        self.dev._iwave_info = self.dev.iwave_info()
+        self.dev.check_steps(steps(61.44))
+
     def test_failed_call_releases_the_receiver(self):
         receiver = self.rx.Receiver.return_value
         receiver.capture_iq.side_effect = RuntimeError("usb")
@@ -1013,6 +1054,19 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(live["iq"][0]["bits"], 12)
         self.assertAlmostEqual(live["iq"][0]["peak_dbfs"], -6.0, delta=0.1)   # int16 滿刻度 2048
         self.assertAlmostEqual(live["stats"]["kinds"]["iq"]["mb"], 76_800 * 4 / 1e6)   # 一支天線 16 位元每點 4 位元組
+
+    def test_iq_at_the_other_rate(self):
+        session = Session("abc", FakeIwaveDevice)
+        self.addCleanup(session.close)
+        session.start(validate_chain({"loops": 1, "steps": [
+            {"type": "iq", "tune": "iwave", "freqs_mhz": [2440], "duration_ms": 1, "antenna": 0, "sample_rate_msps": 61.44}]}), source="iq")
+        wait_until(lambda: not session.running)
+        wait_until(lambda: len(session.live(0, 0, None, None, None, 800)["iq"]) == 1)
+        live = session.live(0, 0, None, None, None, 800)
+        self.assertIsNone(live["error"])
+        self.assertAlmostEqual(live["iq"][0]["duration_ms"], 1)
+        self.assertAlmostEqual(live["iq"][0]["sample_rate"], 61.44e6)
+        self.assertAlmostEqual(live["stats"]["kinds"]["iq"]["mb"], 61_440 * 4 / 1e6)
 
     def test_dji_counts_reach_the_summary_only_when_enabled(self):
         class DjiDevice(FakeIwaveDevice):

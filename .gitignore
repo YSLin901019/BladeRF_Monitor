@@ -1,3 +1,6 @@
 __pycache__/
 data/
 /libbladeRF/
+.venv/
+/models/*
+!/models/README.md
