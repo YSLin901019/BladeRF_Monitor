@@ -21,7 +21,20 @@
 
 也可以在網頁「總覽」的「改用其他 libbladeRF」直接切換：先在另一個程序試載，可用才切換，Monitor 重新啟動幾秒後會接回原本的裝置。
 選擇存在 `data/library.json`，下次啟動沿用；有給 `--lib` 時以 `--lib` 為準，選的那份不能用時改用系統安裝的。
-清單包含系統安裝的、`--lib` 指定過的，以及旁邊專案的 `.build/host-install` 與 release 套件；不會更動系統安裝的檔案。
+清單包含系統安裝的、`--lib` 指定過的、下面建置的各發行版本，以及旁邊專案的 `.build/host-install` 與 release 套件；不會更動系統安裝的檔案。
+
+要能選所有發行版本，先執行一次（需要 docker，每版約 5 秒，已建置的會跳過）：
+
+```bash
+tools/build_libraries.sh
+```
+
+它從旁邊 `iWave_bladeRF2_rx_FPGA` 的 git 紀錄找出各版本，建置到 `libbladeRF/v<版本>`；後面加版本號（例如 `1.2.0`）只建置那一版。
+出新版本後在該 repo `git fetch`，再執行一次即可。那個 repo 裡沒有的版本（例如 v1.0.3 在另一份 clone），以 `IWAVE_REPO` 指定位置：
+
+```bash
+IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.3
+```
 
 `--lib` 必須是第一個參數，可以是 iWaveRx 的安裝前綴（`lib/` 與 `python/` 會一起使用），
 或 `libbladeRF.so` 所在的目錄（Python binding 用系統安裝的）。實際載入的版本與檔案印在啟動訊息，也列在「總覽」。

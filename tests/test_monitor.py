@@ -1246,6 +1246,14 @@ class LibraryTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {library.ENV: "/given"}):   # --lib 優先
             self.assertEqual(self.libraries().saved(), "")
 
+    def test_built_releases_are_listed(self):
+        release = self.prefix("BladeRF_Monitor/libbladeRF/v1.2.0")
+        self.prefix("BladeRF_Monitor/libbladeRF/.build-v1.3.0")   # 建置到一半的不列
+        names = [lib["name"] for lib in self.libraries().status()["libraries"] if "libbladeRF" in lib["id"]]
+        self.assertEqual(names, ["BladeRF_Monitor/libbladeRF/v1.2.0"])
+        self.libraries().select(release)
+        self.assertEqual(self.libraries().saved(), release)
+
     def test_saved_falls_back(self):
         self.libraries().select(self.new)
         (Path(self.new) / "lib/libbladeRF.so").unlink()

@@ -159,7 +159,7 @@ const HELP = {
     ["切換時", "先在另一個程序試載，可用才切換；Monitor 會重新啟動幾秒，並重新連接原本的裝置。"],
     ["不能切換", "任務或解碼速度測試執行中要先停止。"],
     ["下次啟動", "會沿用這次的選擇；用 ./run.sh --lib 啟動時以指定的為準。選的那份不能用時，改用系統安裝的。"],
-    ["清單來源", "系統安裝的、--lib 指定過的，以及 BladeRF_Monitor 旁邊各專案建置好的版本與 release 套件。"]),
+    ["清單來源", "系統安裝的、--lib 指定過的、用 tools/build_libraries.sh 建置的各發行版本，以及 BladeRF_Monitor 旁邊各專案建置好的版本與 release 套件。"]),
   "kv/Python binding": h("Python binding", "bladerf Python 套件的版本，Monitor 透過它呼叫 libbladeRF。"),
   "kv/numpy": h("numpy", "數值運算套件的版本，用來算 IQ 時頻圖。"),
   "kv/Python": h("Python", "執行 Monitor 的 Python 版本。"),

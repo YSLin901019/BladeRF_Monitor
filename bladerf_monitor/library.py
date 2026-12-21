@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV = "BLADERF_MONITOR_LIB"   # 目前套用的前綴；沒有就是系統安裝的。run.sh --lib 也會設
 SYSTEM = ""                   # 系統安裝版的代號
 PROBE_TIMEOUT_S = 15
-# Monitor 旁邊的專案：建置後的安裝前綴，以及解開的 release 套件
-SEARCH = ("*", "*/.build/host-install", "*/.build/package/*")
+# tools/build_libraries.sh 建置的各發行版本；Monitor 旁邊的專案：建置後的安裝前綴，以及解開的 release 套件
+SEARCH = ("*/libbladeRF/v*", "*", "*/.build/host-install", "*/.build/package/*")
 
 _PROBE = """
 import json
