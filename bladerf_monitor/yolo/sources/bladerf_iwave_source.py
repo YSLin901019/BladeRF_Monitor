@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -123,7 +124,10 @@ class BladeRFIwaveSource(BladeRFSource):
 
 
 class BladeRFIwaveStftSource(BladeRFIwaveSource):
-    """FPGA 時頻圖：``capture_stft()``，串流一直開著；沒有 ``begin_stft()`` 的 libbladeRF 每張重開。"""
+    """FPGA 時頻圖：``capture_stft()``，串流一直開著；沒有 ``begin_stft()`` 的 libbladeRF 每張重開。
+
+    有 ``capture_stft_chunks()`` 時邊收邊換算 dB，否則收完再換算。
+    """
 
     name = fpga.BladeRFStftSource.name
     label = fpga.BladeRFStftSource.label
@@ -138,33 +142,49 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
 
     def _start(self) -> None:
         self._keep_stream = hasattr(self._iwave.Receiver, "begin_stft")
+        self._chunked = hasattr(self._iwave.Receiver, "capture_stft_chunks")
 
     def _apply_rf(self, rf: dict) -> None:
         super()._apply_rf(rf)
         self._bins = int(rf["stft_bins"])
 
     def _acquire(self, frequency_hz: int, timings: dict) -> tuple[dict, float] | None:
-        t0 = time.perf_counter()
+        db = np.empty((fpga.FRAMES, self._bins), dtype=np.float32)
+        got = clipped = 0
+        convert = 0.0
+
+        def add(chunk) -> None:     # 一段 frame；分段才留在快取內，比整張一次換算快
+            nonlocal got, clipped, convert
+            t0 = time.perf_counter()
+            end = got + len(chunk.bins)
+            db[got:end] = fpga.spectrogram_db(chunk.bins, chunk.db_offset, self._bins)
+            clipped += int(chunk.clip_count.sum(dtype=np.int64))
+            got = end
+            convert += time.perf_counter() - t0
+
         # 56 MHz 是預設值；沒有 set_bandwidth() 的版本改用其他頻寬時，每張要多花約 80 ms
-        bandwidth = None if self._bandwidth_hz == FULL_BANDWIDTH_HZ else self._bandwidth_hz
+        options = {"frames": fpga.FRAMES, "gain_db": self._gain, "channel": 0,
+                   "rf_bandwidth_hz": None if self._bandwidth_hz == FULL_BANDWIDTH_HZ else self._bandwidth_hz}
+        t_start = time.perf_counter()
         try:
             if self._keep_stream:
                 self._receiver.begin_stft()     # 已經開著時不做事
-            capture = self._receiver.capture_stft(frequency_hz, frames=fpga.FRAMES, gain_db=self._gain, channel=0,
-                                                  rf_bandwidth_hz=bandwidth)
+            if self._chunked:
+                self._receiver.capture_stft_chunks(frequency_hz, add, fpga.CHUNK_FRAMES, **options)
+            else:
+                capture = self._receiver.capture_stft(frequency_hz, **options)
+                for i in range(0, fpga.FRAMES, fpga.CHUNK_FRAMES):
+                    part = slice(i, i + fpga.CHUNK_FRAMES)
+                    add(SimpleNamespace(bins=capture.bins[part], clip_count=capture.clip_count[part],
+                                        db_offset=capture.db_offset))
         except self._iwave.IWaveRxError as exc:
             if exc.code == self._iwave.ErrorCode.LOST:
                 return None
             raise
         finally:
-            timings["rf.iwave"] = time.perf_counter() - t0
-        t0 = time.perf_counter()
-        db = np.empty((fpga.FRAMES, self._bins), dtype=np.float32)
-        for i in range(0, fpga.FRAMES, fpga.CHUNK_FRAMES):      # 分段才留在快取內，比整張一次換算快
-            part = slice(i, i + fpga.CHUNK_FRAMES)
-            db[part] = fpga.spectrogram_db(capture.bins[part], capture.db_offset, self._bins)
-        clip = float(capture.clip_count.sum(dtype=np.int64)) / fpga.CLIP_COMPONENTS
-        timings["rf.stft_db"] = time.perf_counter() - t0
+            timings["rf.iwave"] = time.perf_counter() - t_start - convert
+            timings["rf.stft_db"] = convert
+        clip = clipped / fpga.CLIP_COMPONENTS
         return {"spectrogram_db": db, "spectrogram_params": fpga.spectrogram_params(self._bins)}, clip
 
     def describe(self) -> dict:

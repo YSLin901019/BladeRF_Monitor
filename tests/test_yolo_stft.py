@@ -396,6 +396,28 @@ class IwaveModeTest(unittest.TestCase):
         self.assertEqual([c if isinstance(c, str) else c[0] for c in self.calls],
                          ["attach"] + ["begin_stft", "stft"] * 3)
 
+    def test_stft_is_converted_while_it_arrives(self):
+        whole = self.open("bladerf_stft").read()
+        capture_stft, test = self.module.Receiver.capture_stft, self
+
+        def capture_stft_chunks(receiver, centre_hz, on_chunk, chunk_frames, **options):
+            capture = capture_stft(receiver, centre_hz, **options)
+            for i in range(0, options["frames"], chunk_frames):
+                part = slice(i, i + chunk_frames)
+                on_chunk(SimpleNamespace(bins=capture.bins[part].copy(), clip_count=capture.clip_count[part] + 1,
+                                         db_offset=capture.db_offset))
+                if test.results and test.results.pop(0):
+                    raise test.module.IWaveRxError("frames were lost")
+
+        self.module.Receiver.capture_stft_chunks = capture_stft_chunks
+        source = self.open("bladerf_stft")
+        self.results[:] = [False, False, True]      # 第一次在第二段之後掉資料，整張重收
+        frame = source.read()
+        np.testing.assert_array_equal(frame.spectrogram_db, whole.spectrogram_db)
+        self.assertEqual(source.describe()["counts"], {"captures": 1, "lost": 1})
+        self.assertAlmostEqual(frame.info["clip_ratio"], 3514 / fpga.CLIP_COMPONENTS)   # 掉資料那次的不算
+        self.assertEqual({"rf.iwave", "rf.stft_db"} - set(frame.timings), set())
+
     def test_library_with_a_fixed_bandwidth(self):
         del self.module.Receiver.set_bandwidth
         self.assertEqual(self.open("bladerf").describe()["rf_bandwidth_mhz"], 56.0)

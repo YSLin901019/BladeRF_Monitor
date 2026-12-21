@@ -29,7 +29,7 @@ STFT 參數、模型檔、模型輸入尺寸都能在網頁上即時調整。安
 
 - iWaveRx 的增益是 0–60 dB。IQ 來源需要 `capture_iq()` 有 `antenna` 與 `sample_rate_hz` 參數的 libbladeRF；沒有 `set_bandwidth()` 的版本類比頻寬固定 56 MHz，時頻圖仍取中間 50 MHz。
 - iWaveRx 途中掉資料時整張重收，次數顯示在「資料來源資訊」的 `lost`，連續 3 次才算錯誤。
-- FPGA 時頻圖每張的取得時間（含換算 dB，xA4 實測中位數）：iWaveRx 23 ms，quick tune 19 ms。iWaveRx 收完整張才換算，quick tune 邊收邊換算，所以只看擷取較快的 iWaveRx 在這裡反而較慢。
+- FPGA 時頻圖每張的取得時間（含換算 dB，xA4 實測中位數）：iWaveRx 17 ms，quick tune 19 ms，兩種都邊收邊換算。沒有 `capture_stft_chunks()` 的 libbladeRF 用 iWaveRx 時要收完才換算，312 bin 約 24 ms。
 - 舊設定的「Quick tune 預載：關閉」會自動改成一般換頻。
 
 ## 裝置怎麼共用
