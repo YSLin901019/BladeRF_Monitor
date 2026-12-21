@@ -13,6 +13,10 @@ import sys
 RULES = [
     (r"nios_system", "base", "Nios、AD9361 介面與時戳", "always"),
     (r"fx3_gpif", "base", "FX3 USB 介面", "always"),
+    # 時頻圖版（STFT 影像）；main() 在 stft_top 底下的名稱前加 "stft_top/"，它的 FFT 才不會算成 sweep 的
+    (r"stft_top/fft_r2sdf", "stft", "STFT 的 FFT（512 點）", "stft"),
+    (r"stft_top/stft_(?:input|framer)", "stft", "STFT 輸入、緩衝與乘窗", "stft"),
+    (r"stft_top/stft_(?:power|log2|reorder|packer)", "stft", "STFT 功率、對數、重排與封裝", "stft"),
     (r"fft_r2sdf", "sweep", "FFT", "sweep"),
     (r"fft_detector", "sweep", "FFT 累積與峰值", "sweep"),
     (r"rx_fifo|rx_meta_fifo|fifo_writer", "stream", "RX FIFO 與 writer", "stream"),
@@ -54,6 +58,7 @@ def main(path):
     rows = list(entities(path))
     total, rows = rows[0], rows[1:]
     blocks, skip_below, decode, separate = [], None, None, False  # separate：DSSS 與 OFDM 各有 DDC
+    stft = None  # stft_top 的深度
     for depth, name, *use in rows:
         if skip_below is not None and depth > skip_below:
             continue
@@ -61,6 +66,13 @@ def main(path):
         if name.startswith("droneid_top"):
             decode = use
             continue
+        if stft is not None and depth <= stft:
+            stft = None
+        if name.startswith("stft_top"):
+            stft = depth
+            continue
+        if stft is not None:
+            name = f"stft_top/{name}"
         for pattern, group, label, when in RULES:
             match = re.match(pattern, name)
             if match:
@@ -86,7 +98,7 @@ def main(path):
     if decode:
         blocks.append(["decode", "解碼共用（頻率換算、仲裁、輸出）", "decode", *left(decode, ("dji", "wifi"))])
     blocks.append(["base", "其餘（重置、同步與膠合邏輯）", "always",
-                   *left(total[2:], ("base", "sweep", "stream", "dji", "wifi", "decode"))])
+                   *left(total[2:], ("base", "sweep", "stft", "stream", "dji", "wifi", "decode"))])
     keys = ("group", "name", "when", "alm", "m10k", "dsp")
     print(json.dumps({"used": dict(zip(("alm", "m10k", "dsp"), (int(total[2] + 0.5), *total[3:]))),
                       "blocks": [dict(zip(keys, (*b[:3], round(b[3], 1), *b[4:]))) for b in blocks]},

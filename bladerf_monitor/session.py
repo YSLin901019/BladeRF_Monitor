@@ -6,19 +6,21 @@ import logging
 import threading
 import time
 from collections import deque
+from functools import partial
 
 import numpy as np
 
 from . import dsp
 from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
-from .device import BladeDevice, capture_samples, sweep_flag_names
+from .device import (STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
+                     sweep_flag_names)
 from .stats import Stats
 
 logger = logging.getLogger("bladerf_monitor.session")
 
 SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
-SOURCES = ("chain", "sweep", "iq", "wifi")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取、WiFi 解碼
+SOURCES = ("chain", "sweep", "iq", "stft", "wifi")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼
 
 
 class SpectrogramWorker:
@@ -35,7 +37,8 @@ class SpectrogramWorker:
         self._thread = threading.Thread(target=self._run, name="spectrogram", daemon=True)
         self._thread.start()
 
-    def submit(self, key: str, raw: np.ndarray, meta: dict) -> None:
+    def submit(self, key: str, raw: np.ndarray, meta: dict, render=None) -> None:
+        """render(raw) 產生影像與指標；沒給時 raw 是交錯 I/Q，在這裡做 FFT。"""
         now = time.monotonic()
         with self._cond:
             if key in self._pending or now - self._submitted.get(key, 0.0) < SPECTROGRAM_MIN_INTERVAL:
@@ -43,7 +46,7 @@ class SpectrogramWorker:
             self._submitted[key] = now
         copy = raw.copy()  # 擷取緩衝區下一次會被覆寫
         with self._cond:
-            self._pending[key] = (copy, meta)
+            self._pending[key] = (copy, meta, render or _iq_image)
             self._cond.notify()
 
     def _run(self) -> None:
@@ -54,11 +57,10 @@ class SpectrogramWorker:
                 if self._closed:
                     return
                 key = next(iter(self._pending))
-                raw, meta = self._pending.pop(key)
+                raw, meta, render = self._pending.pop(key)
             try:
                 with self._stats.timed(meta["step"], "時頻圖運算 (背景)", timeline=False):
-                    frame = dsp.spectrogram(raw.reshape(-1), full_scale=IWAVE_FULL_SCALE
-                                            if raw.dtype == np.int8 else dsp.FULL_SCALE)
+                    frame = render(raw)
             except Exception:
                 logger.exception("spectrogram failed")
                 continue
@@ -85,6 +87,12 @@ class SpectrogramWorker:
 
 
 IWAVE_FULL_SCALE = 128.0  # iWaveRx 兩支天線時的 int8 IQ；只收一支的 int16 用 dsp.FULL_SCALE
+
+
+def _iq_image(raw: np.ndarray) -> dict:
+    return dsp.spectrogram(raw.reshape(-1), full_scale=IWAVE_FULL_SCALE if raw.dtype == np.int8 else dsp.FULL_SCALE)
+
+
 # IQ 擷取開頭連續幾個全零樣本以上才警告
 ZERO_RUN_WARN = 16
 
@@ -330,6 +338,8 @@ class Session:
         started = time.perf_counter()
         if step["type"] == "iq":
             amounts = self._run_iq(index, step, timer)
+        elif step["type"] == "stft":
+            amounts = self._run_stft(index, step, timer)
         elif step["type"] == "sweep":
             amounts = self._run_sweep(index, step, timer)
         elif step["type"] == "decode":
@@ -401,6 +411,32 @@ class Session:
                     })
         # 樣本數以單支天線計
         return {"samples": samples, "bytes": data_bytes, "air_s": samples / rate, "overruns": overruns}
+
+    def _run_stft(self, index: int, step: dict, timer) -> dict:
+        count = stft_frames(step["duration_ms"])
+        captures = lost = data_bytes = 0
+        for _ in range(step["repeats"]):
+            for freq_mhz in step["freqs_mhz"]:
+                if self._stop.is_set():
+                    break
+                capture = self.device.capture_stft(int(round(freq_mhz * 1e6)), step["channel"],
+                                                   step["bandwidth_mhz"], step["gain_db"], count, timer)
+                captures += 1
+                if capture is None:
+                    lost += 1
+                    self.log("warning", f"步驟 {index + 1} STFT {freq_mhz:g} MHz 途中遺失資料，這一筆不採用")
+                    continue
+                data_bytes += capture.bins.nbytes
+                self.spectrograms.submit(f"{index}:{freq_mhz:g}:stft", capture.bins, {
+                    "step": index, "freq_mhz": freq_mhz, "sample_rate": STFT_RATE_HZ, "channel": step["channel"],
+                    "duration_ms": count * STFT_HOP / STFT_RATE_HZ * 1e3, "source": "stft",
+                    # 第 k 格的中心在 freq + (k - STFT_BINS / 2) * STFT_BIN_HZ，這裡是第 0 格的左緣
+                    "left_hz": freq_mhz * 1e6 - (STFT_BINS + 1) / 2 * STFT_BIN_HZ, "span_hz": STFT_BINS * STFT_BIN_HZ,
+                    "time": time.time(),
+                }, partial(dsp.stft_image, clip_count=capture.clip_count, db_offset=capture.db_offset))
+        frames = (captures - lost) * count
+        return {"captures": captures, "lost": lost, "stft_frames": frames, "bytes": data_bytes,
+                "air_s": frames * STFT_HOP / STFT_RATE_HZ}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:
         amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}

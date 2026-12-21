@@ -4,11 +4,13 @@ import base64
 import enum
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -21,9 +23,9 @@ import numpy as np
 from bladerf_monitor import bench
 from bladerf_monitor import device as device_module
 from bladerf_monitor import dsp, fpga, library
-from bladerf_monitor.chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, validate_chain
+from bladerf_monitor.chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
 from bladerf_monitor.decode import DecodeCollector, DecodeLog, describe_frame
-from bladerf_monitor.device import capture_samples, drain_samples, grid_los_for
+from bladerf_monitor.device import capture_samples, drain_samples, grid_los_for, stft_frames
 from bladerf_monitor.server import Monitor, make_server
 from bladerf_monitor.session import Session
 from bladerf_monitor.stats import Stats
@@ -201,6 +203,37 @@ class DspTest(unittest.TestCase):
         self.assertAlmostEqual(int(spectrum.argmax()), 384, delta=1)  # +fs/4
         self.assertAlmostEqual(float(spectrum.max()), -6.0, delta=1.0)
 
+    def stft_codes(self, x):
+        """照 iWaveRx.h 的定義，由取樣值算出 FPGA 會送的 16 位元對數碼；db_offset 取 100。"""
+        window = np.kaiser(384, 5)
+        blocks = np.lib.stride_tricks.sliding_window_view(x, 384)[::268] * window
+        power = np.abs(np.fft.fftshift(np.fft.fft(blocks, 512), axes=1)[:, 48:464]) ** 2
+        db_value = 10 * np.log10(power / (384 * np.square(window).sum()) + 1e-30)
+        return np.clip(np.round((db_value + 100) * 1024 / (10 * np.log10(2))), 0, 65535).astype(np.uint16)
+
+    def test_stft_image_uses_the_same_scale_as_iq(self):
+        bins = self.stft_codes(0.5 * np.exp(2j * np.pi * 50 / 512 * np.arange(268 * 600)))   # 中心 + 50 格
+        clip = np.zeros(len(bins), np.uint16)
+        clip[0] = 536
+        out = dsp.stft_image(bins, clip, 100.0)
+        self.assertEqual((out["rows"], out["cols"]), (256, 416))
+        spectrum = db(out["spectrum"])
+        self.assertEqual(int(spectrum.argmax()), 208 + 50)
+        self.assertAlmostEqual(spectrum.max(), -6.0, delta=0.6)
+        self.assertAlmostEqual(out["peak_dbfs"], -6.0, delta=0.1)
+        self.assertAlmostEqual(out["rms_dbfs"], -6.0, delta=0.1)
+        self.assertAlmostEqual(out["clip_pct"], 100 / len(bins))
+
+    def test_stft_noise_power_and_empty_codes(self):
+        rng = np.random.default_rng(1)
+        x = (rng.normal(size=268 * 600) + 1j * rng.normal(size=268 * 600)) * 0.01 / np.sqrt(2)
+        bins = self.stft_codes(x)
+        out = dsp.stft_image(bins, np.zeros(len(bins), np.uint16), 100.0)
+        self.assertAlmostEqual(out["rms_dbfs"], -40 + 10 * np.log10(416 / 512), delta=0.2)   # 只含送出的格子
+        out = dsp.stft_image(np.zeros((3, 416), np.uint16), np.zeros(3, np.uint16), 100.0)   # 碼 0 是沒有功率
+        self.assertEqual(db(out["image"]).max(), dsp.DB_FLOOR)
+        json.dumps(out, allow_nan=False)
+
     def test_reduce_keeps_peak_and_view(self):
         data = np.full(10000, -100.0)
         data[7000] = -10.0
@@ -223,6 +256,17 @@ class ChainTest(unittest.TestCase):
                      {"type": "wait", "enabled": False}):
             with self.assertRaises(ValueError, msg=step):
                 validate_chain({"steps": [step]})
+
+
+class StftChainTest(unittest.TestCase):
+    def test_step(self):
+        step = validate_chain({"steps": [{"type": "stft", "freqs_mhz": [2440]}]})["steps"][0]
+        self.assertEqual((step["channel"], step["gain_db"], step["repeats"]), (0, 40, 1))
+        self.assertEqual(stft_frames(step["duration_ms"]), 3514)   # 與 libbladeRF 的預設相同
+        validate_chain(DEFAULT_STFT_CHAIN)
+        for bad in ({"channel": 2}, {"gain_db": 61}, {"freqs_mhz": []}, {"freqs_mhz": [60]}, {"duration_ms": 1000}):
+            with self.assertRaises(ValueError, msg=bad):
+                validate_chain({"steps": [{"type": "stft", "freqs_mhz": [2440], **bad}]})
 
 
 class IqAntennaChainTest(unittest.TestCase):
@@ -473,6 +517,9 @@ class FpgaTableTest(unittest.TestCase):
         self.assertEqual(found(301, 1, 1024), ["v1.0.0-xA9"])
         self.assertEqual(found(49, 4, 1024), [])      # 沒看過的影像不猜
         self.assertEqual(fpga.candidates(table, 49, None), [])
+        stft = {"image_stft": True, "image_wifi": 0, "fft_points": None}
+        self.assertEqual(fpga.candidates(table, 49, stft), ["v1.0.3-xA4"])
+        self.assertEqual(fpga.candidates(table, 301, stft), [])
 
 
 class BenchTest(unittest.TestCase):
@@ -815,7 +862,120 @@ class IwaveDeviceTest(unittest.TestCase):
             self.assertEqual([r["ok"] for r in self.dev.sweep(step, self.timer, lambda: False)], [ok], flags)
 
 
+class StftDeviceTest(unittest.TestCase):
+    """時頻圖版（v1.0.3）的 bladerf.iwave_rx：沒有 sweep、解碼與 cancel()，能力欄位改名。"""
+
+    def setUp(self):
+        RfCacheTest.setUp(self)
+        self.error = type("IWaveRxError", (Exception,), {"code": None})
+        self.receiver = mock.Mock(spec=["capture_iq", "capture_stft", "begin_iq", "end_iq", "close"])
+
+        class Receiver:
+            def capture_iq(self, centre_hz, gain_db=None, num_samples=None, timeout_ms=None):
+                pass
+
+            def __new__(cls, **_):
+                return self.receiver
+        self.rx = types.SimpleNamespace(
+            IWaveRxError=self.error, ErrorCode=types.SimpleNamespace(LOST=-9), Receiver=Receiver,
+            STFT_BINS=416, RATE_IQ_HZ=76_800_000, check_fpga=lambda handle: self.found)
+        self.found = types.SimpleNamespace(caps=0x50108, supported=True, tx_removed=True)
+        patcher = mock.patch.object(device_module, "iwave_rx", self.rx)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.handle.get_fpga_size.return_value = 49
+        self.dev._has_sweep_plan = self.dev._has_profile_sweep = False
+        self.dev._iwave_info = self.dev.iwave_info()
+        self.timer = lambda name: mock.MagicMock()
+
+    def check(self, *steps):
+        self.dev.check_steps(validate_chain({"steps": list(steps)})["steps"])
+
+    def test_capabilities(self):
+        info = self.dev.iwave_info()
+        self.assertEqual({k: info[k] for k in ("iq", "stft", "sweep", "decode", "mismatch")},
+                         {"iq": True, "stft": True, "sweep": False, "decode": False, "mismatch": None})
+        self.assertEqual((info["image_wifi"], info["wifi_channels"], info["fft_points"], info["bands"]), (0, 0, None, []))
+
+    def test_other_images_are_not_taken_for_stft(self):
+        self.found = types.SimpleNamespace(caps=0xA611F, supported=False, tx_removed=True)   # bit 3 在這裡是第 2 個 Wi-Fi 頻道
+        info = self.dev._iwave_info = self.dev.iwave_info()
+        self.assertFalse(info["image_stft"] or info["stft"])
+        self.assertIn("板子上不是 STFT 時頻圖影像", info["mismatch"])
+        with self.assertRaisesRegex(ValueError, "板子上不是 STFT"):
+            self.check({"type": "stft", "freqs_mhz": [2440]})
+
+    def test_sweep_library_on_the_stft_image(self):
+        del self.rx.STFT_BINS
+        self.rx.decode_config = self.rx.sweep_config = None
+        self.found = types.SimpleNamespace(sweep_caps=0x50108, supported=False, has_sweep=False, tx_removed=True)
+        info = self.dev._iwave_info = self.dev.iwave_info()
+        self.assertTrue(info["image_stft"])
+        self.assertIn("目前的 libbladeRF 不支援", info["mismatch"])
+        self.dev._has_sweep_plan = True
+        with self.assertRaisesRegex(ValueError, "沒有 sweep 功能"):
+            self.check({"type": "sweep", "mode": "plan", "start_mhz": 2400, "stop_mhz": 2500})
+
+    def test_steps_this_version_cannot_run(self):
+        self.check(*DEFAULT_STFT_CHAIN["steps"], {"type": "iq", "tune": "normal", "freqs_mhz": [2440]})
+        self.check({"type": "stft", "freqs_mhz": [2440], "bandwidth_mhz": 20})
+        for mode in ("plan", "quick", "iwave"):
+            with self.assertRaisesRegex(ValueError, "沒有 ?sweep"):
+                self.check({"type": "sweep", "mode": mode, "start_mhz": 2400, "stop_mhz": 2500})
+        with self.assertRaisesRegex(ValueError, "沒有解碼功能"):
+            self.dev.check_steps([decode_step()])
+
+    def test_capture(self):
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
+        self.receiver.capture_stft.return_value = "frames"
+        self.assertEqual(self.dev.capture_stft(2_440_000_000, 1, 20, 35, 100, self.timer), "frames")
+        self.receiver.capture_stft.assert_called_once_with(2_440_000_000, frames=100, gain_db=35, channel=1,
+                                                           rf_bandwidth_hz=20_000_000)
+        self.dev.capture_iq_iwave(2_440_000_000, 56, 40, 1000, self.timer)
+        self.assertEqual(self.receiver.begin_iq.call_count, 2)   # STFT 會結束 IQ 串流
+        self.dev.cancel()   # 這版沒有 cancel()
+
+    def test_lost_frames_do_not_stop_the_task_but_errors_do(self):
+        lost, usb = self.error("lost"), self.error("usb")
+        lost.code, usb.code = -9, -1
+        self.receiver.capture_stft.side_effect = [lost, usb]
+        self.assertIsNone(self.dev.capture_stft(2_440_000_000, 0, 56, 40, 100, self.timer))
+        self.receiver.close.assert_not_called()
+        with self.assertRaises(self.error):
+            self.dev.capture_stft(2_440_000_000, 0, 56, 40, 100, self.timer)
+        self.receiver.close.assert_called_once()
+
+
 class SessionTest(unittest.TestCase):
+    def test_stft_chain_reports_frames_losses_and_axis(self):
+        class StftDevice(FakeDevice):
+            calls = 0
+
+            def capture_stft(self, frequency, channel, bandwidth_mhz, gain, frames, timer):
+                StftDevice.calls += 1
+                with timer("STFT 擷取（含換頻）"):
+                    time.sleep(0.002)
+                return None if StftDevice.calls == 2 else types.SimpleNamespace(
+                    bins=np.full((frames, 416), 20000, np.uint16), clip_count=np.zeros(frames, np.uint16), db_offset=100.0)
+
+        session = Session("abc", StftDevice)
+        self.addCleanup(session.close)
+        chain = validate_chain({"loops": 1, "steps": [{"type": "stft", "freqs_mhz": [2440, 5800], "duration_ms": 1,
+                                                       "channel": 1, "repeats": 2}]})
+        session.start(chain, source="stft")
+        wait_until(lambda: not session.running)
+        wait_until(lambda: session.live(0, 0, None, None, None, 800)["iq"])
+        live = session.live(0, 0, None, None, None, 800)
+        self.assertIsNone(live["error"])
+        frame = next(f for f in live["iq"] if f["freq_mhz"] == 2440)
+        self.assertEqual((frame["source"], frame["channel"], frame["cols"]), ("stft", 1, 416))
+        self.assertAlmostEqual(frame["left_hz"] + 208.5 * 120_000, 2440e6)   # 第 208 格的中心就是中心頻率
+        totals = live["stats"]["kinds"]["stft"]
+        self.assertEqual((totals["captures"], totals["lost"], totals["stft_frames"]), (4, 1, 3 * 229))
+        self.assertAlmostEqual(totals["mb"], 3 * 229 * 832 / 1e6)
+        self.assertTrue(any("遺失" in entry["message"] for entry in live["log"]))
+        json.dumps(live, allow_nan=False)
+
     def test_decode_chain_reports_counts_frames_and_speed(self):
         session = Session("abc", FakeIwaveDevice)
         self.addCleanup(session.close)
@@ -1024,6 +1184,15 @@ class DjiPageTest(unittest.TestCase):
             "tile/目標數", "tile/最近收到", "tile/OpenDroneID", "wifi/targets", "wifi/view-targets", "wifi/view-status", "wifi/all-frames"]
             .filter((key) => key && !HELP[key])""")
         self.assertEqual(missing, [])
+
+    def test_stft_labels_have_help(self):
+        source = (Path(device_module.__file__).with_name("static") / "app.js").read_text(encoding="utf-8")
+        labels = set(re.findall(r'\["(STFT [^"]+)",', source))
+        self.assertGreaterEqual(len(labels), 7)
+        keys = [f"tile/{label}" for label in labels] + [f"cmp/{label}" for label in re.findall(r'metric\("(STFT [^"]+)"', source)]
+        keys += ["kv/STFT", "stft/plot", "fpga/stft", "chart/ch-stft", "stage/STFT 擷取（含換頻）", "field/stft_antenna",
+                 "field/stft_bandwidth", "field/stft_duration"]
+        self.assertEqual(self.run_js(f"{json.dumps(keys, ensure_ascii=False)}.filter((key) => !HELP[key])"), [])
 
     def test_labels_have_help(self):
         missing = self.run_js("""[...DJI_METRICS.flatMap(([label]) => [`tile/${label}`, `cmp/${label}${label === "DJI 解出比例" ? " %" : ""}`]), "wifi/dji",

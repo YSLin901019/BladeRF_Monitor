@@ -17,9 +17,13 @@ def candidates(table: dict, size_kle: int | None, iwave: dict | None) -> list[st
 
     回傳超過一個代表只靠能力位元分不出來，空的代表不在表內。
     """
-    if not iwave or iwave.get("fft_points") is None:
+    if not iwave:
         return []
     size = next((k for k, d in table["devices"].items() if d["kle"] == size_kle), None)
+    if iwave.get("image_stft"):
+        return [i["id"] for i in table["images"] if i["size"] == size and i.get("stft")]
+    if iwave.get("fft_points") is None:
+        return []
     if size == "A9":  # xA9 影像的頻道數不寫在能力位元裡
         return [i["id"] for i in table["images"] if i["size"] == size]
     return [i["id"] for i in table["images"]

@@ -93,10 +93,10 @@ class Stats:
                      partial: bool = False, **amounts: float) -> None:
         """累加一次步驟執行，並記一筆逐次紀錄。
 
-        kind 是步驟類型（iq / sweep / decode / wait），同類型另外合計。amounts 可含 ``samples``、
+        kind 是步驟類型（iq / stft / sweep / decode / wait），同類型另外合計。amounts 可含 ``samples``、
         ``air_s``（樣本涵蓋的時間）、``bytes``、``sweeps``、``sweep_run_s``、
         ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）、
-        ``overruns``（iWaveRx IQ 掉樣本的筆數），以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
+        ``overruns``（iWaveRx IQ 掉樣本的筆數），STFT 的 ``captures``（含遺失的）、``lost``、``stft_frames``，以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
         ``DecodeCollector.finish()`` 的 counts（沒收 DJI 時不含 ``dji_*``）。
         partial 表示這次被停止打斷（只做了一部分）：照樣累加，逐次紀錄標記 partial，
         趨勢圖不畫這點，免得最後一次的速度看起來掉下去。
@@ -178,6 +178,15 @@ def _speeds(total: dict) -> dict:
         out["duty_pct"] = total.get("air_s", 0.0) / wall * 100.0
         if "overruns" in total:
             out["overruns"] = int(total["overruns"])
+    if total.get("captures"):
+        out["captures"] = int(total["captures"])
+        out["lost"] = int(total["lost"])
+        out["stft_frames"] = int(total["stft_frames"])
+        out["frames_per_s"] = total["stft_frames"] / wall
+        out["captures_per_s"] = total["captures"] / wall
+        out["mb"] = total["bytes"] / 1e6
+        out["stft_mb_s"] = total["bytes"] / wall / 1e6
+        out["duty_pct"] = total["air_s"] / wall * 100.0
     if total.get("sweeps"):
         out["sweeps"] = int(total["sweeps"])
         out["sweeps_per_s"] = total["sweeps"] / wall

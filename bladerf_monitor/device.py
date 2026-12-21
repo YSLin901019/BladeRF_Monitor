@@ -5,6 +5,8 @@
 
 - 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune。
 - iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼，主系統用這一種。
+  影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3，
+  只有 IQ 與 FPGA 算好的 STFT）。版號大小分不出是哪一種，所以只看能力位元與模組內有哪些功能。
 """
 
 from __future__ import annotations
@@ -82,6 +84,10 @@ PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
 GENERAL_SWEEP_RATE = 61_440_000
 IWAVE_BW_MHZ = 56  # iWaveRx 的預設頻寬；舊版 libbladeRF 只有這個值
 RX_BW_RANGE_HZ = (200_000, 56_000_000)
+STFT_RATE_HZ = 61_440_000  # 時頻圖版影像的固定規格（iWaveRx.h 的 IWAVE_RX_STFT_*）
+STFT_HOP = 268
+STFT_BINS = 416
+STFT_BIN_HZ = 120_000
 POWER_INTERVAL_S = 2.0  # 功耗要走 I2C 讀電源晶片，不必每個步驟都讀
 
 # sweep 的狀態旗標（bladeRF2.h 的 BLADERF_SWEEP_STATUS_*）。標 True 的代表資料不完整，
@@ -100,12 +106,17 @@ def sweep_flag_names(flags: int) -> list[str]:
 
 
 def library_wifi_channels() -> int:
-    """這版 libbladeRF 一次能要求幾個 Wi-Fi 頻道；沒有 iWaveRx 介面時是 0。"""
-    if iwave_rx is None:
+    """這版 libbladeRF 一次能要求幾個 Wi-Fi 頻道；沒有 iWaveRx 介面或沒有解碼功能時是 0。"""
+    if not hasattr(iwave_rx, "decode_config"):
         return 0
     if hasattr(iwave_rx, "CAP_WIFI3"):
         return 3
     return 2 if hasattr(iwave_rx, "CAP_WIFI2") else 1
+
+
+def library_stft() -> bool:
+    """這版 libbladeRF 是不是時頻圖版（能收 FPGA 算好的 STFT）。"""
+    return hasattr(iwave_rx, "STFT_BINS")
 
 
 def library_sets_iwave_bandwidth() -> bool:
@@ -165,6 +176,11 @@ def capture_samples(sample_rate: int, duration_ms: float) -> int:
     return max(1, raw // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
 
 
+def stft_frames(duration_ms: float) -> int:
+    """這段時間對應的 STFT frame 數（至少一個）。"""
+    return max(1, round(duration_ms * STFT_RATE_HZ / 1000.0 / STFT_HOP))
+
+
 def library_version() -> str:
     if _bladerf is None:
         return "unavailable"
@@ -173,7 +189,16 @@ def library_version() -> str:
 
 def uses_iwave(step: dict) -> bool:
     """這個步驟是不是走 iWaveRx 介面。"""
-    return step["type"] == "decode" or "iwave" in (step.get("tune"), step.get("mode"))
+    return step["type"] in ("decode", "stft") or "iwave" in (step.get("tune"), step.get("mode"))
+
+
+def image_mismatch(iwave: dict) -> str | None:
+    """影像與 libbladeRF 不是同一種時的說明；成對或無從判斷時是 None。"""
+    if iwave["image_stft"] and not iwave["library_stft"]:
+        return "板子上是 STFT 時頻圖影像，目前的 libbladeRF 不支援；請在「總覽」改用時頻圖版的 libbladeRF"
+    if not iwave["image_stft"] and iwave["library_stft"] and not iwave["library_wifi"]:
+        return "目前的 libbladeRF 是時頻圖版，板子上不是 STFT 時頻圖影像；請載入該影像，或在「總覽」改用其他 libbladeRF"
+    return None
 
 
 def _general_key(params: dict) -> tuple:
@@ -255,6 +280,7 @@ class BladeDevice:
         self._iwave_rate: int | None = None  # iWaveRx 目前實際使用的取樣率
         # v1.1.0 起的 libbladeRF 拿掉這個呼叫，改由 sweep_plan 自己重用 fastlock 槽位
         self._has_profile_sweep = hasattr(self.handle, "sweep_plan_profiles")
+        self._has_sweep_plan = hasattr(self.handle, "sweep_plan")  # 時頻圖版的 libbladeRF 沒有任何 sweep
         self._iwave_info: dict | None = None
         self._power: dict = {}
         self._power_at = -math.inf
@@ -345,13 +371,14 @@ class BladeDevice:
         self._forget_rf_state()
 
     def cancel(self) -> None:
-        """讓進行中的解碼停留提早結束；可以從其他執行緒呼叫。"""
+        """讓進行中的解碼停留提早結束；可以從其他執行緒呼叫。時頻圖版沒有解碼，也沒有這個呼叫。"""
         with self._receiver_lock:
-            if self._receiver is not None:
-                self._receiver.cancel()
+            cancel = getattr(self._receiver, "cancel", None)
+            if cancel is not None:
+                cancel()
 
     def iwave_info(self) -> dict | None:
-        """影像的 sweep 能力位元與 iWaveRx 支援的功能；讀不到時是 None。"""
+        """影像的能力位元與 iWaveRx 支援的功能；讀不到時是 None。"""
         if iwave_rx is None:
             return None
         try:
@@ -359,17 +386,29 @@ class BladeDevice:
         except iwave_rx.IWaveRxError as exc:
             logger.warning("check_fpga failed: %s", exc)
             return None
-        caps = found.sweep_caps
+        caps = found.sweep_caps if hasattr(found, "sweep_caps") else found.caps  # 時頻圖版改了名稱
+        supported = bool(found.supported)
+        has_sweep = bool(getattr(found, "has_sweep", False))
         library = library_wifi_channels()
-        # 位元 3、4 是第 2、3 個 Wi-Fi 頻道；[19:16] 是 FFT 點數的 log2，0 是欄位出現之前的 1024 點
-        image = 1 + bool(caps & 1 << 3) + bool(caps & 1 << 4) if found.supported else 0
+        # 位元 3 有兩種意義：位元 0（sweep 偵測器）是 0 時代表 STFT 影像，是 1 時代表第 2 個 Wi-Fi 頻道。
+        # 位元 4 是第 3 個 Wi-Fi 頻道；[19:16] 在 sweep 影像是 FFT 點數的 log2，0 是欄位出現之前的 1024 點
+        image_stft = caps & 0b1001 == 0b1000
+        decode = supported and not image_stft and library > 0
+        image = 1 + bool(caps & 1 << 3) + bool(caps & 1 << 4) if supported and not image_stft else 0
         log2_points = caps >> 16 & 15
-        dual = found.supported and int(self.handle.get_fpga_size()) == 301
-        return {
-            "supported": bool(found.supported),
+        dual = decode and int(self.handle.get_fpga_size()) == 301
+        info = {
+            "supported": supported,
             "caps": caps,
             "tx_removed": bool(found.tx_removed),
-            "fft_points": (1 << log2_points if log2_points else 1024) if found.has_sweep else None,
+            "image_stft": image_stft,
+            "library_stft": library_stft(),
+            # 各步驟類型能不能走 iWaveRx
+            "iq": supported,
+            "sweep": supported and has_sweep and hasattr(iwave_rx, "sweep_config"),
+            "decode": decode,
+            "stft": supported and image_stft and library_stft(),
+            "fft_points": (1 << log2_points if log2_points else 1024) if has_sweep else None,
             "image_wifi": image,
             "library_wifi": library,
             "wifi_channels": min(image, library),
@@ -377,8 +416,10 @@ class BladeDevice:
             "iq_antenna": library_selects_iq_antenna(),
             "iq_16bit": library_iq_16bit(),
             "bands": [name for name, band in DECODE_BANDS.items() if dual or not band["dual"]]
-            if found.supported else [],
+            if decode else [],
         }
+        info["mismatch"] = image_mismatch(info)
+        return info
 
     def check_steps(self, steps: list[dict]) -> None:
         """任務開始前先擋掉這片板子或這版 libbladeRF 做不到的步驟。
@@ -391,6 +432,10 @@ class BladeDevice:
             if not step["enabled"]:
                 continue
             where = f"步驟 {index + 1}："
+            if step["type"] == "sweep" and step["mode"] != "iwave" and not self._has_sweep_plan:
+                raise ValueError(f"{where}這版 libbladeRF 沒有 sweep 功能（時頻圖版只有 IQ 與 STFT）")
+            if step["type"] == "sweep" and iwave and iwave["image_stft"]:
+                raise ValueError(f"{where}板子上是 STFT 時頻圖影像，沒有 sweep 功能")
             if step["type"] == "sweep" and step["mode"] == "quick" and not self._has_profile_sweep:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 quick tune sweep（已改由 sweep_plan 自動重用"
                                  "槽位），請改用 iWaveRx 或一般 sweep")
@@ -399,7 +444,12 @@ class BladeDevice:
             if iwave is None:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 iWaveRx 介面，請用 run.sh --lib 指定 iWaveRx 的版本")
             if not iwave["supported"]:
-                raise ValueError(f"{where}目前載入的 FPGA 影像不支援 iWaveRx")
+                raise ValueError(f"{where}{iwave['mismatch'] or '目前載入的 FPGA 影像不支援 iWaveRx'}")
+            if not iwave[step["type"]]:
+                name = {"sweep": "sweep", "decode": "解碼", "stft": "STFT 時頻圖"}[step["type"]]
+                raise ValueError(f"{where}目前的 FPGA 影像與 libbladeRF 沒有{name}功能")
+            if step["type"] == "stft":  # 頻寬是每次擷取自己的參數，沒有下面的限制
+                continue
             if step.get("bandwidth_mhz", IWAVE_BW_MHZ) != IWAVE_BW_MHZ and not iwave["set_bandwidth"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 不能改 iWaveRx 的頻寬，請設為 {IWAVE_BW_MHZ} MHz，"
                                  "或在「總覽」改用較新的版本")
@@ -473,6 +523,7 @@ class BladeDevice:
         except (AttributeError, _bladerf.BladeRFError):
             info["spur_cal"] = None
         info["quick_sweep"] = self._has_profile_sweep
+        info["plan_sweep"] = self._has_sweep_plan
         info["iwave"] = self._iwave_info = self.iwave_info()
         info["fpga_images"] = fpga.candidates(fpga.load_table(), info["fpga_size_kle"], info["iwave"])
         return info
@@ -679,6 +730,22 @@ class BladeDevice:
                 capture = receiver.capture_iq(frequency, gain, num_samples, **options)
         return capture.rx1, capture.rx2, capture.info
 
+    # ── STFT ───────────────────────────────────────────────
+    def capture_stft(self, frequency: int, channel: int, bandwidth_mhz: float, gain: int, frames: int, timer):
+        """FPGA 算好的時頻圖，回傳 ``iwave_rx.StftCapture``；途中遺失 frame 時是 None（這一筆沒有資料可用）。"""
+        bandwidth = None if bandwidth_mhz == IWAVE_BW_MHZ else int(round(bandwidth_mhz * 1e6))
+        with self._iwave(timer) as receiver:
+            self._iwave_streaming = False  # STFT 會自行結束 IQ 串流
+            self._iwave_rate = STFT_RATE_HZ
+            try:
+                with timer("STFT 擷取（含換頻）"):
+                    return receiver.capture_stft(frequency, frames=frames, gain_db=gain, channel=channel,
+                                                 rf_bandwidth_hz=bandwidth)
+            except iwave_rx.IWaveRxError as exc:
+                if exc.code == iwave_rx.ErrorCode.LOST:
+                    return None
+                raise
+
     def _prepare_iwave(self, steps: list[dict], timer) -> None:
         """先接手 RX，並做完第一次才需要的校正：每種 sweep 的規劃（全頻段約 2.6 秒）與每種頻寬（約 65 ms）。"""
         sweeps = {(s["start_mhz"], s["stop_mhz"], s["dwell_us"], s["usable_bw_mhz"]): s
@@ -687,7 +754,8 @@ class BladeDevice:
             for step in sweeps.values():
                 with timer("sweep 規劃"):
                     self._run_sweep_iwave(receiver, step)
-            for bandwidth in sorted({s["bandwidth_mhz"] for s in steps if "bandwidth_mhz" in s} - {IWAVE_BW_MHZ}):
+            for bandwidth in sorted({s["bandwidth_mhz"] for s in steps if "bandwidth_mhz" in s and s["type"] != "stft"}
+                                    - {IWAVE_BW_MHZ}):
                 with timer("校正頻寬"):
                     self._set_iwave_bandwidth(receiver, bandwidth)
                     receiver.begin_iq()

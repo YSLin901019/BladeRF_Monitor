@@ -2,9 +2,10 @@
 // FPGA 資源面板（ALM / M10K / DSP）。共用工具（el、$、fillTable、state…）在 app.js，這個檔只定義函式，先載入。
 
 const FPGA_RESOURCES = [["alm", "ALM"], ["m10k", "M10K"], ["dsp", "DSP"]];
-// 顏色固定對應群組；六色在 --panel 底色上通過色盲與對比檢查
+// 顏色固定對應群組；六色在 --panel 底色上通過色盲與對比檢查。沒有影像同時有 sweep 與 STFT，兩者共用一色
 const FPGA_GROUPS = [
   ["base", "共用系統", "#338ced"], ["stream", "RX 串流 FIFO", "#e76624"], ["sweep", "FFT sweep", "#00a888"],
+  ["stft", "STFT 時頻圖", "#00a888"],
   ["dji", "DJI 偵測", "#d28e05"], ["wifi", "Wi-Fi 解碼", "#e24d8b"], ["decode", "解碼共用", "#9887ef"],
 ];
 
@@ -13,7 +14,7 @@ function fpgaBlockUsed(when, step) {
   if (when === "always") return true;
   if (!step || step.type === "wait") return false;
   if (when === "stream") return true;
-  if (when === "sweep") return step.type === "sweep";
+  if (when === "sweep" || when === "stft") return step.type === when;
   if (step.type !== "decode") return false;
   if (when === "decode") return true;
   if (when === "dji") return step.dji;
@@ -98,7 +99,7 @@ function renderFpga() {
 
   $("#fpga-meters").replaceChildren(...(image ? [
     ...FPGA_RESOURCES.map(([key, label]) => fpgaMeter(image, key, label)),
-    image.blocks.length ? el("div", { className: "legend mt" }, ...FPGA_GROUPS.map(([group, name, color]) =>
+    image.blocks.length ? el("div", { className: "legend mt" }, ...FPGA_GROUPS.filter(([group]) => image.blocks.some((b) => b.group === group)).map(([group, name, color]) =>
       withHelp(el("span", {}, el("i", { style: `background:${color}` }), name), `fpga/${group}`))) : null,
   ].filter(Boolean) : [el("div", { className: "empty" }, state.serial ? "資源用量：未知" : "連接裝置後自動辨識，或從右上選單指定影像")]));
 
@@ -108,5 +109,5 @@ function renderFpga() {
     table.images.map((i) => Object.assign([
       i.name, `x${i.size}`,
       ...FPGA_RESOURCES.map(([key]) => ({ v: `${i.used[key].toLocaleString()}（${Math.round(i.used[key] / table.devices[i.size][key] * 100)}%）` })),
-      i.wifi, i.fft_points], { rowClass: i === image ? "sel" : "" })));
+      i.wifi || "—", i.fft_points], { rowClass: i === image ? "sel" : "" })));
 }

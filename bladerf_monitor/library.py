@@ -34,7 +34,7 @@ if d._bladerf is None:
     raise SystemExit(d.IMPORT_ERROR)
 d.list_devices()
 print(json.dumps({"version": d.library_version(), "file": d.library_path(), "binding": d._bladerf.__file__,
-    "wifi_channels": d.library_wifi_channels(), "quick_sweep": hasattr(d._bladerf.BladeRF, "sweep_plan_profiles")}))
+    "wifi_channels": d.library_wifi_channels(), "stft": d.library_stft(), "quick_sweep": hasattr(d._bladerf.BladeRF, "sweep_plan_profiles")}))
 """
 
 

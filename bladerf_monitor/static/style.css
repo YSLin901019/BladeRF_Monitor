@@ -201,7 +201,7 @@ td.best { color: var(--ok); font-weight: 600; }
 .chartbox canvas { display: block; width: 100%; }
 
 /* IQ 時頻圖 */
-#iq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 12px; }
+.iq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 12px; }
 .iq-card { background: #070a0f; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .iq-card canvas { display: block; width: 100%; }
 .iq-card canvas.image { height: 220px; image-rendering: pixelated; cursor: crosshair; }
@@ -219,6 +219,7 @@ td.best { color: var(--ok); font-weight: 600; }
 .task > .th .btn { padding: 1px 7px; }
 .badge { font-size: 11px; padding: 1px 7px; border-radius: 4px; background: var(--accent2); color: #fff; white-space: nowrap; }
 .badge.iq { background: var(--iq); }
+.badge.stft { background: #9d3c72; }
 .badge.decode { background: #0f766e; }
 .badge.wait { background: #4b5566; }
 .badge.qt { background: transparent; border: 1px solid var(--accent); color: var(--accent); }

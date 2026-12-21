@@ -106,16 +106,19 @@ class Bench:
         except (FileNotFoundError, ValueError):
             result = None
         with self._lock:
-            return {"available": self._api is not None, "running": self._running(),
+            return {"available": self._available(), "running": self._running(),
                     "progress": self._progress, "error": self._error, "result": result}
+
+    def _available(self) -> bool:
+        return hasattr(self._api, "ofdm_decode_window")  # 沒有 iWaveRx 或時頻圖版的 libbladeRF 沒有解碼
 
     def _running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
     def start(self, device_busy: bool) -> None:
         """device_busy：開始時有沒有任務在跑（會搶 CPU，結果要標示）。"""
-        if self._api is None:
-            raise ValueError("這版 libbladeRF 沒有 iWaveRx 介面，無法測試解碼速度")
+        if not self._available():
+            raise ValueError("這版 libbladeRF 沒有 iWaveRx 的解碼功能，無法測試解碼速度")
         with self._lock:
             if self._running():
                 raise ValueError("速度測試執行中")

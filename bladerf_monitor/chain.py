@@ -43,6 +43,19 @@ DEFAULT_IWAVE_CHAIN = {
     ],
 }
 
+# 時頻圖版的影像與 libbladeRF：只有 iWaveRx 的 IQ 與 STFT
+DEFAULT_STFT_CHAIN = {
+    "loops": 0,
+    "continue_on_error": False,
+    "steps": [
+        {"type": "stft", "enabled": True, "channel": 0, "freqs_mhz": [2440.0], "bandwidth_mhz": 56.0,
+         "gain_db": 40, "duration_ms": 15.33, "repeats": 3},
+        {"type": "iq", "enabled": True, "channel": 0, "antenna": BOTH_ANTENNAS, "freqs_mhz": [2440.0],
+         "sample_rate_msps": IWAVE_RATE_MSPS, "bandwidth_mhz": 56.0, "gain_db": 40,
+         "duration_ms": 15.0, "repeats": 3, "tune": "iwave"},
+    ],
+}
+
 GENERAL_LO_MIN_MHZ = 70  # bladeRF 2.0 RX LO 下限
 
 
@@ -66,17 +79,22 @@ def _choice(step: dict, key: str, options: tuple, default, label: str):
     return value
 
 
-def _iq_step(step: dict) -> dict:
+def _frequencies(step: dict) -> list[float]:
     freqs = step.get("freqs_mhz")
     if not isinstance(freqs, list) or not 1 <= len(freqs) <= MAX_IQ_FREQS:
         raise ValueError(f"中心頻率需為 1 到 {MAX_IQ_FREQS} 個")
+    return [_number({"f": f}, "f", 70, 6000, 0, "中心頻率 (MHz)") for f in freqs]
+
+
+def _iq_step(step: dict) -> dict:
+    freqs = _frequencies(step)
     tune = _choice(step, "tune", ("normal", "quick", "iwave"), "normal", "擷取方式")
     iwave = tune == "iwave"
     return {
         "channel": _choice(step, "channel", (0, 1), 0, "RX 通道"),
         # iWaveRx 的天線；預設兩支，所以加這個欄位之前存的任務串照舊收兩支
         "antenna": _choice(step, "antenna", (0, 1, BOTH_ANTENNAS), BOTH_ANTENNAS, "天線"),
-        "freqs_mhz": [_number({"f": f}, "f", 70, 6000, 0, "中心頻率 (MHz)") for f in freqs],
+        "freqs_mhz": freqs,
         "sample_rate_msps": IWAVE_RATE_MSPS if iwave else
         _number(step, "sample_rate_msps", 0.521, 61.44, 61.44, "取樣率 (MS/s)"),
         "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
@@ -84,6 +102,17 @@ def _iq_step(step: dict) -> dict:
         "duration_ms": _number(step, "duration_ms", 0.2, 200, 15, "擷取長度 (ms)"),
         "repeats": _integer(step, "repeats", 1, 1000, 1, "重複次數"),
         "tune": tune,
+    }
+
+
+def _stft_step(step: dict) -> dict:
+    return {
+        "channel": _choice(step, "channel", (0, 1), 0, "天線"),
+        "freqs_mhz": _frequencies(step),
+        "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
+        "gain_db": _integer(step, "gain_db", 0, 60, 40, "增益 (dB)"),
+        "duration_ms": _number(step, "duration_ms", 0.2, 200, 15.33, "擷取長度 (ms)"),
+        "repeats": _integer(step, "repeats", 1, 1000, 1, "重複次數"),
     }
 
 
@@ -148,7 +177,7 @@ def _wait_step(step: dict) -> dict:
     return {"duration_ms": _number(step, "duration_ms", 1, 60000, 100, "等待時間 (ms)")}
 
 
-_BUILDERS = {"iq": _iq_step, "sweep": _sweep_step, "decode": _decode_step, "wait": _wait_step}
+_BUILDERS = {"iq": _iq_step, "stft": _stft_step, "sweep": _sweep_step, "decode": _decode_step, "wait": _wait_step}
 
 
 def validate_chain(chain: object) -> dict:

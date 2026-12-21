@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
 
 import numpy as np
 
@@ -64,6 +65,41 @@ def spectrogram(raw: np.ndarray, nfft: int = 1024, max_rows: int = 256,
         "clip_pct": float(np.count_nonzero(np.abs(used[::8].astype(np.int32))
                                            > CLIP_LEVEL * full_scale / FULL_SCALE)
                           / max(1, used[::8].size) * 100.0),
+    }
+
+
+# STFT 影像的視窗。它的 0 dB 以視窗能量為準，加上這個值就和 spectrogram() 一樣，滿刻度單音是 0 dBFS
+_STFT_WINDOW = np.kaiser(384, 5)
+STFT_TONE_DB = float(10.0 * np.log10(_STFT_WINDOW.size * np.square(_STFT_WINDOW).sum() / _STFT_WINDOW.sum() ** 2))
+STFT_FFT = 512              # 補零到 512 點，功率加總時要扣掉這個倍數
+STFT_CLIP_COMPONENTS = 536  # 每個 frame 檢查削波的 I、Q 個數（268 個新樣本）
+
+
+@lru_cache(maxsize=4)
+def _stft_tables(db_offset: float) -> tuple[np.ndarray, np.ndarray]:
+    """16 位元對數碼 → (dB, 線性功率)；碼 0 代表沒有功率。"""
+    db = np.arange(65536) * (10.0 * np.log10(2.0) / 1024.0) - db_offset
+    db[0] = -np.inf
+    return db, np.power(10.0, db / 10.0).astype(np.float32)
+
+
+def stft_image(bins: np.ndarray, clip_count: np.ndarray, db_offset: float, max_rows: int = 256) -> dict:
+    """FPGA 算好的時頻圖 (frames, bins) → 與 ``spectrogram()`` 相同欄位的影像與指標。
+
+    ``rms_dbfs`` 是 FPGA 送出的頻率範圍內的功率，``peak_dbfs`` 是最強的一格（不是取樣值）。
+    """
+    db, linear = _stft_tables(db_offset)
+    mean = linear[bins].mean(axis=0, dtype=np.float64)
+    image = _group_max(bins, max_rows, 0)
+    band = mean.sum() * _STFT_WINDOW.size / STFT_FFT
+    return {
+        "rows": int(image.shape[0]),
+        "cols": int(image.shape[1]),
+        "image": quantize_db(db[image] + STFT_TONE_DB),
+        "spectrum": quantize_db(10.0 * np.log10(mean + 1e-20) + STFT_TONE_DB),
+        "rms_dbfs": float(10.0 * np.log10(band + 1e-20)),
+        "peak_dbfs": float(max(db[int(bins.max())] + STFT_TONE_DB, -200.0)),
+        "clip_pct": float(clip_count.sum(dtype=np.int64) / (len(bins) * STFT_CLIP_COMPONENTS) * 100.0),
     }
 
 

@@ -26,6 +26,7 @@
     <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
     <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
     <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
+    <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
     <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
     <button data-page="chain"><span class="ico">⛓</span>任務串</button>
     <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
@@ -68,6 +69,7 @@
         <div class="grid g2 mt">
           <div class="chartbox"><canvas id="ch-sweep" height="190"></canvas></div>
           <div class="chartbox"><canvas id="ch-iq" height="190"></canvas></div>
+          <div class="chartbox"><canvas id="ch-stft" height="190"></canvas></div>
           <div class="chartbox"><canvas id="ch-decode" height="190"></canvas></div>
           <div class="chartbox"><canvas id="ch-decode-extra" height="190"></canvas></div>
         </div>
@@ -142,10 +144,39 @@
           <div class="tiles mb" id="iq-tiles"></div>
           <div class="panel">
             <h3><span data-help="iq/plot">IQ 時頻圖</span> <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
-              <span class="scale" data-help="iq/scale"><span id="scale-min"></span><canvas id="scale-bar" width="120" height="8"></canvas><span id="scale-max"></span></span></h3>
-            <div id="iq-grid"><div class="empty">尚無 IQ 資料</div></div>
+              <span class="scale" data-help="iq/scale"><span></span><canvas width="120" height="8"></canvas><span></span></span></h3>
+            <div class="iq-grid" id="iq-grid"><div class="empty">尚無 IQ 資料</div></div>
           </div>
           <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（IQ 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="iq-stages"></table></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= STFT ======================= -->
+    <section class="page" id="page-stft">
+      <h2>STFT 時頻圖（FPGA 運算）</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel">
+            <h3>擷取設定</h3>
+            <div class="form" id="stft-form"></div>
+            <div class="calc mt" id="stft-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="stft-start">▶ 開始擷取</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+            </div>
+            <div class="hint mt">FFT 在 FPGA 內做完，主機只收時頻圖。需要 v1.0.3 的時頻圖版影像與 libbladeRF。資料不存檔。</div>
+            <div class="hint warn mt need-device"></div>
+          </div>
+        </div>
+        <div>
+          <div class="tiles mb" id="stft-tiles"></div>
+          <div class="panel">
+            <h3><span data-help="stft/plot">STFT 時頻圖</span> <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
+              <span class="scale" data-help="iq/scale"><span></span><canvas width="120" height="8"></canvas><span></span></span></h3>
+            <div class="iq-grid" id="stft-grid"><div class="empty">尚無 STFT 資料</div></div>
+          </div>
+          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（STFT 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="stft-stages"></table></div></div>
         </div>
       </div>
     </section>
@@ -238,6 +269,7 @@
             <div class="row mt">
               <button class="btn" data-add="sweep">＋ Sweep</button>
               <button class="btn" data-add="iq">＋ IQ</button>
+              <button class="btn" data-add="stft">＋ STFT</button>
               <button class="btn" data-add="decode">＋ 解碼</button>
               <button class="btn" data-add="wait">＋ 等待</button>
             </div>
@@ -266,7 +298,7 @@
           <div class="panel mt"><h3><span data-help="panel/timeline">最近一個完整循環的時間軸</span> <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
             <div class="gantt" id="timeline"></div></div>
           <div class="panel mt"><h3><span data-help="panel/per-task">各任務分析</span></h3><div class="tblwrap"><table id="per-task"></table></div>
-            <div class="hint mt">核心時間 = IQ 擷取、sweep 接收（含首次）、解碼停留；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。iWaveRx 的 IQ 擷取含換頻。</div></div>
+            <div class="hint mt">核心時間 = IQ 與 STFT 擷取、sweep 接收（含首次）、解碼停留；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。iWaveRx 的 IQ 與 STFT 擷取含換頻。</div></div>
           <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（單位 ms）</span></h3><div class="tblwrap"><table id="stats"></table></div>
             <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
           <div class="panel mt"><h3><span data-help="panel/records">執行明細</span> <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
@@ -281,7 +313,7 @@
       <div class="grid side">
         <div class="panel">
           <div class="row mb"><select id="hist-filter" aria-label="篩選來源" data-help="hist/filter" style="flex:1">
-            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="wifi">WiFi 解碼</option></select>
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option></select>
             <button class="btn sm" id="hist-refresh">↻</button></div>
           <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
           <div class="row mt"><button class="btn" id="hist-compare" data-help="hist/compare">比較勾選的紀錄</button>

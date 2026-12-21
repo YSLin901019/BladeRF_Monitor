@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, device, fpga, system
 from .bench import Bench
-from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, validate_chain
+from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
 from .decode import DECODE_BANDS
 from .library import Libraries
 from .session import Session
@@ -238,7 +238,8 @@ class Handler(BaseHTTPRequestHandler):
                     "libbladerf_path": device.library_path(), "version": __version__}
         if path == "/api/presets":
             return {"presets": monitor.presets(), "default": DEFAULT_CHAIN,
-                    "default_iwave": DEFAULT_IWAVE_CHAIN, "bands": DECODE_BANDS}
+                    "default_iwave": DEFAULT_IWAVE_CHAIN, "default_stft": DEFAULT_STFT_CHAIN,
+                    "bands": DECODE_BANDS}
         if path == "/api/system":
             return monitor.system()
         if path == "/api/history":

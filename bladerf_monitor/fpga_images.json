@@ -105,6 +105,26 @@
    ]
   },
   {
+   "id": "v1.0.3-xA4",
+   "name": "iWaveRx v1.0.3（時頻圖版）",
+   "size": "A4",
+   "stft": true,
+   "wifi": 0,
+   "fft_points": 512,
+   "source": "Quartus fit 報告（seed 3，位元流 SHA-256 與 release 相同）",
+   "note": "只有 IQ 與 STFT 時頻圖，沒有 sweep 與解碼。",
+   "used": {"alm": 8937, "m10k": 246, "dsp": 44},
+   "blocks": [
+    {"group": "base", "name": "FX3 USB 介面", "when": "always", "alm": 250.3, "m10k": 0, "dsp": 0},
+    {"group": "base", "name": "Nios、AD9361 介面與時戳", "when": "always", "alm": 4402.5, "m10k": 135, "dsp": 4},
+    {"group": "stream", "name": "RX FIFO 與 writer", "when": "stream", "alm": 460.7, "m10k": 96, "dsp": 0},
+    {"group": "stft", "name": "STFT 的 FFT（512 點）", "when": "stft", "alm": 2950.0, "m10k": 7, "dsp": 36},
+    {"group": "stft", "name": "STFT 輸入、緩衝與乘窗", "when": "stft", "alm": 142.5, "m10k": 4, "dsp": 2},
+    {"group": "stft", "name": "STFT 功率、對數、重排與封裝", "when": "stft", "alm": 242.7, "m10k": 4, "dsp": 2},
+    {"group": "base", "name": "其餘（重置、同步與膠合邏輯）", "when": "always", "alm": 488.3, "m10k": 0, "dsp": 0}
+   ]
+  },
+  {
    "id": "v1.0.2-xA4",
    "name": "iWaveRx v1.0.2",
    "size": "A4",
