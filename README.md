@@ -147,12 +147,12 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r require
 沒裝這些套件時其他頁面照常使用，只有這一頁會說明缺什麼。torch、HailoRT、Ultralytics 都是選用：沒有 torch 時 STFT 改用 numpy，沒有 HailoRT 時不能跑 `.hef`。
 
 - 開始辨識時會自動借用「總覽」連接的裝置，停止後接回；期間其他頁面不能執行任務。上方列的「停止任務」也能停止辨識。
-- 模型放 `models/`，另外會列出 `/share`、`/usr/share/hailo-models` 與 ismartwave 的模型目錄（位置用 `--ismartwave-dir` 指定，其他目錄用 `--model-dir`）。
+- 模型放 `model/`，在「模型」的「模型檔」選單選擇，辨識中切換會自動重新啟動；放入新檔後，沒在辨識時約 15 秒內會出現在選單。另外會列出 `models/`、`/share`、`/usr/share/hailo-models` 與 ismartwave 的模型目錄（位置用 `--ismartwave-dir` 指定，其他目錄用 `--model-dir`）。
 - 啟動參數：`--yolo-source`、`--yolo-model`、`--yolo-autostart`（啟動後直接開始辨識）。
 - 多頻點偵測的全螢幕版面在 `/detections`，網址參數可固定顯示方式，例如 `/detections?mode=last_hit&max=8`。
 - 不開網頁量測：`./run.sh yolo-bench --source synthetic --model none -n 200`。
 
-這一頁取代原本獨立的 YOLO_Recognize_Monitor（8092 埠）。要沿用舊設定與錄音，把它的 `data/settings.json`、`data/iq/`、`data/spectrogram/` 複製到這裡的 `data/yolo/`，自己的模型複製到 `models/`。
+這一頁取代原本獨立的 YOLO_Recognize_Monitor（8092 埠）。要沿用舊設定與錄音，把它的 `data/settings.json`、`data/iq/`、`data/spectrogram/` 複製到這裡的 `data/yolo/`，自己的模型複製到 `model/`。
 
 ### FPGA 資源
 

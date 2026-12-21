@@ -41,7 +41,7 @@ def _ismartwave_dir(given: Path | None) -> Path | None:
 
 
 def _model_dirs(ismartwave_dir: Path | None, extra: list[Path]) -> list[Path]:
-    dirs = [ROOT / "models", Path("/share"), Path("/usr/share/hailo-models")]
+    dirs = [ROOT / "model", ROOT / "models", Path("/share"), Path("/usr/share/hailo-models")]
     if ismartwave_dir is not None:
         dirs += [ismartwave_dir / "assets" / "models", ismartwave_dir / "deploy" / "encrypted" / "assets"]
     dirs += [p.expanduser().resolve() for p in extra]

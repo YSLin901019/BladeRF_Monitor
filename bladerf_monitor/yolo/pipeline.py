@@ -28,7 +28,7 @@ from .dsp import stft
 from .frames import KIND_IQ, Frame
 from .metrics.stats import RollingStats
 from .metrics.system import SystemSampler
-from .model import ModelError, create_detector, list_models, warmup
+from .model import ModelError, create_detector, installed_backends, list_models, warmup
 from .model.preprocess import ModelInputBuilder, to_uint8
 from .sources import SOURCE_LABELS, SourceError, create_source
 from .sources.bladerf_stft_source import stft_geometry, window_info
@@ -555,6 +555,7 @@ class Engine:
         return {
             "models": list_models(self.model_dirs),
             "model_dirs": [str(d) for d in self.model_dirs],
+            "backends": installed_backends(),
             "iq_files": list_files(self.data_dir / "iq", IQ_EXTS),
             "spectrogram_files": list_files(self.data_dir / "spectrogram", SPEC_EXTS),
             "sources": SOURCE_LABELS,

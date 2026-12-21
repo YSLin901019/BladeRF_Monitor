@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from pathlib import Path
 
 from .base import Detection, Detector, ModelError
 from .hailo_backend import HailoDetector
 from .other_backends import NullDetector, UltralyticsDetector, warmup
 
-__all__ = ["Detection", "Detector", "ModelError", "create_detector", "list_models", "warmup"]
+__all__ = ["Detection", "Detector", "ModelError", "create_detector", "installed_backends", "list_models", "warmup"]
 
 NO_MODEL = "none"
+BACKEND_PACKAGES = {"hailo": "hailo_platform", "ultralytics": "ultralytics"}
 
 
 def backend_for(name: str) -> str | None:
@@ -20,6 +22,11 @@ def backend_for(name: str) -> str | None:
     if low.endswith(".pt"):
         return "ultralytics"
     return None
+
+
+def installed_backends() -> dict[str, bool]:
+    """本機裝了哪些推論套件；只查有沒有，不匯入。"""
+    return {backend: find_spec(package) is not None for backend, package in BACKEND_PACKAGES.items()}
 
 
 def list_models(dirs: list[Path]) -> list[dict]:

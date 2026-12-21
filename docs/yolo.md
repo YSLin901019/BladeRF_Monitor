@@ -109,7 +109,7 @@ Hailo 同一時間也只能給一個程式使用。主系統執行中時會顯�
   `{"sample_rate_hz": 61440000, "bandwidth_hz": 50000000, "center_freq_mhz": 2425}`
 - `data/yolo/spectrogram/`：dB 時頻圖 `.npy`（2D 或 3D 堆疊），同名 `.json` 可帶 FFT 參數。
 - 網頁「儲存這筆」會把最新一筆 IQ 存成 `data/yolo/iq/cap_*.cf32` + `.json`：先停主系統用 bladeRF 錄幾筆，之後主系統執行中也能重播比較參數。
-- `models/`：放自己的模型檔；另外也會列出 `/share`、`/usr/share/hailo-models`、`../ismartwave/assets/models`、`../ismartwave/deploy/encrypted/assets`。
+- `model/`：放自己的模型檔（不進 git）；另外也會列出 `models/`、`/share`、`/usr/share/hailo-models`、`../ismartwave/assets/models`、`../ismartwave/deploy/encrypted/assets`。
 
 加密模型 `.hef.enc` 的金鑰來源依序為環境變數 `ISMARTWAVE_MODEL_KEY`、`ISMARTWAVE_MODEL_KEY_FILE`、`../ismartwave/config/model.key.env`（可用 `--ismartwave-dir` 指定位置）。
 

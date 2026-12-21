@@ -315,6 +315,20 @@ class ServiceTest(unittest.TestCase):
             engine.shutdown()
             self.assertEqual(engine.settings["source"]["type"], "bladerf")
 
+    def test_choose_from_the_model_folder(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(service, "ROOT", Path(folder)):
+            for name in ("a.hef", "b.hef", "notes.txt"):
+                (Path(folder) / "model" / name).parent.mkdir(exist_ok=True)
+                (Path(folder) / "model" / name).write_bytes(b"x")
+            engine = service.create_engine(Path(folder) / "yolo")
+            self.addCleanup(engine.shutdown)
+            options = engine.options()
+            here = [m for m in options["models"] if m["dir"] == str(Path(folder) / "model")]
+            self.assertEqual([m["name"] for m in here], ["a.hef", "b.hef"])
+            self.assertIn("hailo", options["backends"])
+            engine.apply_settings({"model": {"path": here[1]["path"]}})
+            self.assertEqual(engine.settings["model"]["path"], here[1]["path"])
+
     def test_bench_prints_a_report(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
             args = bench.parse_args(["--source", "synthetic", "--model", "none", "-n", "2", "--json",

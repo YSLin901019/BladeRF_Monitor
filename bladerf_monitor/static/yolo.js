@@ -31,6 +31,12 @@ const Yolo = (() => {
       ...files.map((f) => [f.name, `${f.name}（${(f.size / 1048576).toFixed(1)} MB）`])];
   }
 
+  function modelOptions() {
+    const names = { hailo: "HailoRT", ultralytics: "Ultralytics" };
+    return [["none", "不推論（只量測前段）"], ...options.models.map((m) =>
+      [m.path, `${m.name}  [${options.backends[m.backend] ? m.backend : `本機未安裝 ${names[m.backend]}`}]  ${m.dir}`])];
+  }
+
   const FORMS = {
     source: [
       { key: "type", label: "來源", kind: "select", options: () => entries(options.sources), cls: "full" },
@@ -65,7 +71,7 @@ const Yolo = (() => {
     ],
     model: [
       { key: "path", label: "模型檔", kind: "select", cls: "full",
-        options: () => [["none", "不推論（只量測前段）"], ...options.models.map((m) => [m.path, `${m.name}  [${m.backend}]  ${m.dir}`])] },
+        options: modelOptions },
       { key: "input_auto", label: "輸入尺寸依模型檔", kind: "check" },
       { key: "blur", label: "GaussianBlur 3×3", kind: "check" },
       { key: "input_height", label: "輸入高 H", disabled: (m) => m.input_auto },
