@@ -1,6 +1,8 @@
 """FPGA 時頻圖來源（以替身代替板子與 libbladeRF）。"""
 
+import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +12,7 @@ import numpy as np
 
 from tests.test_yolo_pipeline import make_engine, wait_processed
 from bladerf_monitor.yolo import config as cfg
-from bladerf_monitor.yolo.sources import bladerf_source, bladerf_stft_source as fpga
+from bladerf_monitor.yolo.sources import bladerf_iwave_source, bladerf_source, bladerf_stft_source as fpga, create_source
 from bladerf_monitor.yolo.sources.base import SourceError
 
 DB_OFFSET = 144.0
@@ -294,6 +296,168 @@ class SourceTest(unittest.TestCase):
                 engine.shutdown()
 
 
+class SampleTest(unittest.TestCase):
+    def test_both_sample_formats_have_the_same_scale(self):
+        for dtype, half, full in ((np.int16, 1024, 2047), (np.int8, 64, 127)):    # 舊版 iWaveRx 只有 int8
+            iq, clip = bladerf_source.to_complex(np.array([half, -half] * 8, dtype))
+            self.assertEqual((iq.dtype, set(iq.tolist()), clip), (np.complex64, {0.5 - 0.5j}, 0.0))
+            self.assertEqual(bladerf_source.to_complex(np.full(16, full, dtype))[1], 1.0)
+
+
+class IwaveModeTest(unittest.TestCase):
+    """接收模式 iWaveRx：同樣的來源改由 Receiver 擷取。"""
+
+    def setUp(self):
+        self.board = Board()
+        self.calls, self.results = [], []
+        test = self
+
+        class LostError(Exception):
+            code = -11
+
+        class Receiver:
+            def __init__(self, *, device):
+                test.calls.append("attach")
+
+            def set_bandwidth(self, hz):
+                test.calls.append(("bandwidth", hz))
+
+            def begin_iq(self):
+                test.calls.append("begin_iq")
+
+            def capture_iq(self, centre_hz, gain_db=None, num_samples=None, antenna=None, sample_rate_hz=None):
+                test.calls.append(("iq", centre_hz, gain_db, num_samples, antenna, sample_rate_hz))
+                raw = np.zeros((num_samples, 2), np.int16)
+                raw[:, 0] = 1024
+                if centre_hz == 5_800_000_000:
+                    raw[::8, 0] = 2047
+                overrun = bool(test.results) and test.results.pop(0)
+                return SimpleNamespace(rx1=raw, rx2=None, info=SimpleNamespace(num_samples=num_samples, overrun=overrun))
+
+            def capture_stft(self, centre_hz, frames=None, gain_db=None, channel=None, rf_bandwidth_hz=None):
+                test.calls.append(("stft", centre_hz, gain_db, frames, channel, rf_bandwidth_hz))
+                if test.results and test.results.pop(0):
+                    raise LostError("frames were lost")
+                bins = np.full((frames, 416), 20480, np.uint16)
+                bins[:, tone_bin(centre_hz)] = 40960
+                return SimpleNamespace(bins=bins, clip_count=np.zeros(frames, np.uint16), db_offset=DB_OFFSET)
+
+            def close(self):
+                test.calls.append("detach")
+
+        self.module = SimpleNamespace(
+            Receiver=Receiver, Antenna=SimpleNamespace(RX1=0), IWaveRxError=LostError, ErrorCode=SimpleNamespace(LOST=-11),
+            check_fpga=lambda dev: SimpleNamespace(supported=self.board.supported, version=(0, 16, 0)))
+        for p in (*self.board.patch(), mock.patch.object(bladerf_iwave_source, "_iq_module", lambda: self.module),
+                  mock.patch.object(fpga, "_iwave_module", lambda: self.module)):
+            p.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def open(self, kind, **rf):
+        settings = rf_settings(receive_mode="iwave", gain_db=30, **rf)
+        settings["source"]["type"] = kind
+        source = create_source(settings, Path("unused"))
+        source.open()
+        return source
+
+    def test_iq(self):
+        source = self.open("bladerf")
+        self.assertEqual(self.calls[:2], ["attach", ("bandwidth", 50_000_000)])
+        self.assertEqual(self.calls[-1], "begin_iq")        # 沿用前一次擷取的天線與取樣率
+        frames = [source.read() for _ in range(3)]
+        self.assertEqual([f.center_freq_hz for f in frames], [2425e6, 5800e6, 2425e6])
+        self.assertEqual(self.calls[-1], ("iq", 2_425_000_000, 30, 942_080, 0, 61_440_000))
+        self.assertEqual((frames[0].iq.dtype, frames[0].iq.size, frames[0].iq[1]), (np.complex64, 942_080, 0.5))
+        self.assertEqual([f.info["clip_ratio"] > 0 for f in frames], [False, True, False])
+        self.assertEqual((frames[0].source, frames[0].info["retune"]), ("bladerf", "iwave"))
+        info = source.describe()
+        self.assertEqual((info["receive_mode"], info["rf_bandwidth_mhz"], info["counts"]), ("iwave", 50.0, {"captures": 3, "lost": 0}))
+        self.assertNotIn("quick_tune_mode", info)
+        source.close()
+        self.assertEqual((self.calls[-1], self.board.log), ("detach", ["open", "close"]))   # 沒有碰一般 libbladeRF 的設定
+
+    def test_stft(self):
+        source = self.open("bladerf_stft", stft_bins=416)
+        for expected in (2425e6, 5800e6):
+            frame = source.read()
+            self.assertEqual((frame.center_freq_hz, frame.kind, frame.spectrogram_db.shape), (expected, "spectrogram", (3514, 416)))
+            self.assertEqual(set(frame.spectrogram_db.argmax(axis=1).tolist()), {tone_bin(int(expected))})
+        self.assertEqual(self.calls[-1], ("stft", 5_800_000_000, 30, 3514, 0, 50_000_000))
+        source.update_rf(rf_settings(stft_bins=312, gain_db=20)["rf"])
+        frame = source.read()
+        self.assertEqual((frame.spectrogram_db.shape, frame.gain_db, self.calls[-1][2]), ((3514, 312), 20, 20))
+
+    def test_stft_stream_is_kept_when_the_library_can(self):
+        self.module.Receiver.begin_stft = lambda receiver: self.calls.append("begin_stft")
+        source = self.open("bladerf_stft")
+        self.results[:] = [False, True, False]
+        source.read()
+        source.read()       # 掉資料重收時也先確認串流開著
+        self.assertEqual([c if isinstance(c, str) else c[0] for c in self.calls],
+                         ["attach"] + ["begin_stft", "stft"] * 3)
+
+    def test_library_with_a_fixed_bandwidth(self):
+        del self.module.Receiver.set_bandwidth
+        self.assertEqual(self.open("bladerf").describe()["rf_bandwidth_mhz"], 56.0)
+        self.open("bladerf_stft").read()
+        self.assertIsNone(self.calls[-1][-1])       # 用預設的 56 MHz，才不會每張都重設濾波器
+
+    def test_lost_data_is_captured_again(self):
+        for kind in ("bladerf", "bladerf_stft"):
+            source = self.open(kind)
+            self.results[:] = [True, True, False]
+            source.read()
+            self.assertEqual(source.describe()["counts"], {"captures": 1, "lost": 2}, kind)
+            self.results[:] = [True] * 3
+            with self.assertRaisesRegex(SourceError, "掉資料"):
+                source.read()
+
+    def test_other_image_is_refused_and_released(self):
+        self.board.supported = False
+        with self.assertRaisesRegex(SourceError, "成對的影像"):
+            self.open("bladerf")
+        self.assertEqual((self.calls, self.board.log), ([], ["open", "close"]))
+
+    def test_old_library_is_explained(self):
+        mock.patch.stopall()
+        module = SimpleNamespace(Receiver=type("Receiver", (), {"capture_iq": lambda self, centre_hz, gain_db=None: None}))
+        with mock.patch.dict("sys.modules", {"bladerf": SimpleNamespace(iwave_rx=module), "bladerf.iwave_rx": module}):
+            with self.assertRaisesRegex(SourceError, "61.44"):
+                bladerf_iwave_source._iq_module()
+
+    def test_changing_the_mode_restarts_the_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine = make_engine(Path(d), source={"type": "bladerf_stft"}, rf={"frequencies_mhz": [2425.0]})
+            try:
+                engine.start()
+                wait_processed(engine, 2)
+                self.assertNotIn("stft", [c[0] for c in self.calls if c[3:4] == (3514,)])
+                self.assertTrue(engine.apply_settings({"rf": {"receive_mode": "iwave"}})["restarted"])
+                deadline = time.time() + 20
+                while engine.status()["source"].get("receive_mode") != "iwave" and time.time() < deadline:
+                    time.sleep(0.05)
+                stages = wait_processed(engine, 2)["stats"]["stages"]
+                self.assertIn("rf.iwave", stages)
+                self.assertNotIn("rf.retune", stages)
+            finally:
+                engine.shutdown()
+
+
+class NormalModeTest(unittest.TestCase):
+    def test_every_hop_is_a_full_retune(self):
+        board = Board()
+        for p in board.patch():
+            p.start()
+        self.addCleanup(mock.patch.stopall)
+        source = create_source(rf_settings(receive_mode="normal", quick_tune="grid", stft_bins=416), Path("unused"))
+        source.open()
+        for expected in (2425e6, 5800e6, 2425e6):
+            frame = source.read()
+            self.assertEqual(set(frame.spectrogram_db.argmax(axis=1).tolist()), {tone_bin(int(expected))})
+        counts = source.describe()["counts"]
+        self.assertEqual((counts["retune_quick"], counts["retune_full"]), (0, 3))
+
+
 class LibraryTest(unittest.TestCase):
     def test_library_without_stft_is_explained(self):
         module = SimpleNamespace(Receiver=type("Receiver", (), {}))
@@ -307,6 +471,22 @@ class ConfigTest(unittest.TestCase):
         current = rf_settings()
         with self.assertRaises(cfg.SettingsError):
             cfg.merge_settings(current, {"rf": {"stft_bins": 384}})
+
+    def test_iwave_gain_range(self):
+        current = rf_settings(gain_db=-5)
+        with self.assertRaisesRegex(cfg.SettingsError, "增益"):
+            cfg.merge_settings(current, {"rf": {"receive_mode": "iwave"}})
+        cfg.merge_settings(current, {"rf": {"receive_mode": "iwave", "gain_db": 0}})
+        current["source"]["type"] = "synthetic"                   # 沒有用到 bladeRF 時不限制
+        cfg.merge_settings(current, {"rf": {"receive_mode": "iwave"}})
+
+    def test_saved_quick_tune_off_becomes_normal_mode(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "settings.json"
+            for saved, expected in (({"quick_tune": "off"}, ("normal", "list")), ({"quick_tune": "grid"}, ("quick", "grid"))):
+                path.write_text(json.dumps({"rf": saved}), encoding="utf-8")
+                rf = cfg.load_settings(path)["rf"]
+                self.assertEqual((rf["receive_mode"], rf["quick_tune"]), expected)
 
 
 if __name__ == "__main__":

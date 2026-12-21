@@ -20,6 +20,7 @@ const Yolo = (() => {
   const source = () => status.settings.source.type;
   const fpgaStft = () => source() === "bladerf_stft";
   const usesBoard = () => source() === "bladerf" || fpgaStft();
+  const receiveMode = () => status.settings.rf.receive_mode;
   const isFile = () => ["iq_file", "spectrogram_file"].includes(source());
   const entries = (object) => Object.entries(object);
 
@@ -41,13 +42,15 @@ const Yolo = (() => {
       { key: "realtime", label: "依擷取時長節流", kind: "check", show: () => !usesBoard(), cls: "full" },
     ],
     rf: [
+      { key: "receive_mode", label: "接收模式", kind: "select", show: usesBoard, cls: "full",
+        options: [["iwave", "iWaveRx"], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]] },
       { key: "frequencies_mhz", label: "中心頻率 (MHz，逗號分隔)", kind: "list", cls: "full" },
       { key: "gain_db", label: "增益 (dB)" },
       { key: "hop", label: "每次擷取換下一個頻點", kind: "check" },
       { key: "stft_bins", label: "頻率 bin 數", kind: "select", show: fpgaStft, cls: "full",
         options: [[312, "312（內插回主系統格點）"], [416, "416（FPGA 原始輸出）"]] },
-      { key: "quick_tune", label: "Quick tune 預載", kind: "select", cls: "full",
-        options: [["list", "只預載上面的頻點"], ["grid", "比照主系統：119 格點 + 頻點"], ["off", "關閉（全部完整調諧）"]] },
+      { key: "quick_tune", label: "Quick tune 預載", kind: "select", show: () => usesBoard() && receiveMode() === "quick", cls: "full",
+        options: [["list", "只預載上面的頻點"], ["grid", "比照主系統：119 格點 + 頻點"]] },
     ],
     spectrogram: [
       { key: "fft_size", label: "FFT size" },
@@ -114,13 +117,16 @@ const Yolo = (() => {
 
   function renderRfFixed() {
     const p = options.profile;
+    const iwave = usesBoard() && receiveMode() === "iwave";
+    const settle = receiveMode() === "normal" ? p.settle_ms.retune_full : p.settle_ms.retune_quick;
     kv("#yolo-rf-fixed", [
       ["取樣率", `${(p.sample_rate_hz / 1e6).toFixed(2)} MS/s`],
-      ["類比頻寬", `${(p.bandwidth_hz / 1e6).toFixed(0)} MHz`],
-      ...(fpgaStft() ? [["FPGA 擷取", "3,514 幀（15.33 ms），RX1，串流持續開啟"]] : [
+      ["類比頻寬", iwave && state.info?.iwave?.set_bandwidth === false ? "56 MHz（這版 iWaveRx 固定），時頻圖仍取中間 50 MHz"
+        : `${(p.bandwidth_hz / 1e6).toFixed(0)} MHz`],
+      ...(fpgaStft() ? [["FPGA 擷取", `3,514 幀（15.33 ms），RX1，${iwave && state.info?.iwave?.stft_stream === false ? "每次重開串流" : "串流持續開啟"}`]] : [
         ["擷取時長", `${(p.capture_duration_s * 1e3).toFixed(2)} ms → ${p.num_samples.toLocaleString()} 點（${(p.actual_duration_s * 1e3).toFixed(3)} ms）`],
-        ["串流", `${p.sync.format}，${p.sync.num_buffers}×${p.sync.buffer_size}，${p.sync.num_transfers} transfers`]]),
-      ["Settle", `quick ${p.settle_ms.retune_quick} ms／gain ${p.settle_ms.gain} ms／其他 ${p.settle_ms.retune_full} ms`],
+        ["串流", iwave ? "由 iWaveRx 設定，持續開啟" : `${p.sync.format}，${p.sync.num_buffers}×${p.sync.buffer_size}，${p.sync.num_transfers} transfers`]]),
+      ["Settle", iwave ? "由 iWaveRx 處理" : `換頻 ${settle} ms／gain ${p.settle_ms.gain} ms／其他 ${p.settle_ms.retune_full} ms`],
     ]);
   }
 
@@ -270,12 +276,13 @@ const Yolo = (() => {
     ]);
   }
 
+  const RETUNE_NAMES = { iwave: "iWaveRx", quick: "quick tune", full: "完整調諧" };
   /** 一張結果的說明列（序號、增益、換頻…），每段都有說明。 */
   function metaParts(entry, lead) {
     const info = entry.info || {};
     const parts = [helpSpan(`#${entry.seq}`, "seq"), ...lead];
     if (entry.gain_db != null) parts.push(helpSpan(`增益 ${entry.gain_db} dB`, "增益"));
-    if (info.retune) parts.push(helpSpan(info.retune === "quick" ? "quick tune" : "完整調諧", "換頻"));
+    if (info.retune) parts.push(helpSpan(RETUNE_NAMES[info.retune] || info.retune, "換頻"));
     if (info.clip_ratio != null) parts.push(helpSpan(`削波 ${(info.clip_ratio * 100).toFixed(3)}%`, "削波"));
     parts.push(helpSpan(`${entry.spectrogram_db_range.map(fmt).join(" ~ ")} dB`, "dB 範圍"));
     return parts.flatMap((part, i) => i ? ["・", part] : [part]);

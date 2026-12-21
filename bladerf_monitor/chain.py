@@ -50,7 +50,7 @@ DEFAULT_STFT_CHAIN = {
     "continue_on_error": False,
     "steps": [
         {"type": "stft", "enabled": True, "channel": 0, "freqs_mhz": [2440.0], "bandwidth_mhz": 56.0,
-         "gain_db": 40, "duration_ms": 15.33, "repeats": 3},
+         "gain_db": 40, "duration_ms": 15.33, "repeats": 3, "tune": "iwave"},
         {"type": "iq", "enabled": True, "channel": 0, "antenna": BOTH_ANTENNAS, "freqs_mhz": [2440.0],
          "sample_rate_msps": IWAVE_RATE_MSPS, "bandwidth_mhz": 56.0, "gain_db": 40,
          "duration_ms": 15.0, "repeats": 3, "tune": "iwave"},
@@ -108,13 +108,15 @@ def _iq_step(step: dict) -> dict:
 
 
 def _stft_step(step: dict) -> dict:
+    tune = _choice(step, "tune", ("iwave", "quick", "normal"), "iwave", "接收模式")   # 沒有這個欄位的舊任務串都是 iWaveRx
     return {
         "channel": _choice(step, "channel", (0, 1), 0, "天線"),
         "freqs_mhz": _frequencies(step),
         "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
-        "gain_db": _integer(step, "gain_db", 0, 60, 40, "增益 (dB)"),
+        "gain_db": _integer(step, "gain_db", 0 if tune == "iwave" else -15, 60, 40, "增益 (dB)"),
         "duration_ms": _number(step, "duration_ms", 0.2, 200, 15.33, "擷取長度 (ms)"),
         "repeats": _integer(step, "repeats", 1, 1000, 1, "重複次數"),
+        "tune": tune,
     }
 
 

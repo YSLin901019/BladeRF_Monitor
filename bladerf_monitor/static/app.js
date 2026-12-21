@@ -32,7 +32,7 @@ const state = {
     usable_bw_mhz: 44.8, channel: 0, count: 0 }, readStorage("sweepForm")),
   iqForm: Object.assign({ tune: "iwave", freqs_mhz: [2440], sample_rate_msps: 76.8, bandwidth_mhz: 56,
     gain_db: 40, duration_ms: 15, repeats: 1, channel: 0, antenna: 2, loops: 0 }, readStorage("iqForm")),
-  stftForm: Object.assign({ freqs_mhz: [2440], bandwidth_mhz: 56, gain_db: 40, duration_ms: 15.33, repeats: 1,
+  stftForm: Object.assign({ tune: "iwave", freqs_mhz: [2440], bandwidth_mhz: 56, gain_db: 40, duration_ms: 15.33, repeats: 1,
     channel: 0, loops: 0 }, readStorage("stftForm")),
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
     channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
@@ -439,6 +439,7 @@ async function openDevice(serial) {
   state.info = await api(`/api/devices/${serial}/info`);
   const saved = status.source === "chain" && status.chain ? status.chain : readStorage("chain." + serial).chain;
   state.chain = structuredClone(saved || defaultChain());
+  for (const step of state.chain.steps) if (step.type === "stft") step.tune ||= "iwave";   // 之前存的任務串沒有這個欄位
   state.running = status.running;
   resetPlots();
   fitForms();
@@ -586,6 +587,11 @@ const METHOD_HINTS = {
     normal: "SC16 單天線、一般調頻（每次約 110 ms，穩定時間 10 ms）",
     quick: "SC16 單天線、換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
   },
+  stft: {
+    iwave: "與主系統相同的呼叫；換頻也用 quick tune，串流持續開啟（舊版 libbladeRF 每次重開）",
+    quick: "串流持續開啟，換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
+    normal: "串流持續開啟，每次換頻都完整調頻（約 110 ms，穩定時間 10 ms）",
+  },
 };
 // 沒有連接裝置時列出全部；連接後只列這片裝置與這版 libbladeRF 做得到的
 const sweepModes = () => ["iwave", "plan", "quick"].filter((name) => {
@@ -612,6 +618,11 @@ const IQ_MODE = {
     if (tune !== "iwave" && f.sample_rate_msps > 61.44) f.sample_rate_msps = 61.44;
     f.tune = tune;
   },
+};
+const STFT_MODE = {
+  key: "tune", label: "接收模式", kind: "select", cls: "full wide", rerender: true, help: "stft_tune",
+  options: [["iwave", METHOD_NAMES.iwave], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]],
+  hint: (f) => METHOD_HINTS.stft[f.tune],
 };
 const notIwaveIq = (f) => f.tune !== "iwave";
 /** iWaveRx IQ 的天線；這版 libbladeRF 不能只收一支時只剩兩支。 */
@@ -647,6 +658,7 @@ const IQ_SPECS = [
 // 時頻圖版影像的固定規格，與 device.py 一致
 const STFT = { rate_hz: 61.44e6, hop: 268, hop_us: 268 / 61.44, bins: 416, bin_khz: 120 };
 const STFT_SPECS = [
+  STFT_MODE,
   { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔多個）", kind: "list", cls: "full" },
   { key: "channel", label: "天線", kind: "select", options: CHANNELS, help: "stft_antenna" },
   { key: "gain_db", label: "增益 (dB)" },
@@ -759,7 +771,7 @@ function stftChain() {
   const { loops, ...step } = state.stftForm;
   return {
     chain: { loops: Math.max(0, Math.round(loops)), continue_on_error: false, steps: [{ type: "stft", enabled: true, ...step }] },
-    label: `${step.freqs_mhz.join(", ")} MHz · RX${step.channel + 1} · ${step.duration_ms} ms`,
+    label: `${step.freqs_mhz.join(", ")} MHz · RX${step.channel + 1} · ${step.duration_ms} ms · ${METHOD_NAMES[step.tune]}`,
   };
 }
 
@@ -775,7 +787,7 @@ const NEW_STEP = {
   iq: { type: "iq", enabled: true, channel: 0, antenna: 2, freqs_mhz: [2440], sample_rate_msps: 61.44,
     bandwidth_mhz: 56, gain_db: 40, duration_ms: 15, repeats: 1, tune: "normal" },
   stft: { type: "stft", enabled: true, channel: 0, freqs_mhz: [2440], bandwidth_mhz: 56, gain_db: 40,
-    duration_ms: 15.33, repeats: 1 },
+    duration_ms: 15.33, repeats: 1, tune: "iwave" },
   sweep: { type: "sweep", enabled: true, mode: "quick", channel: 0, start_mhz: 2400, stop_mhz: 2500,
     gain_db: 40, dwell_us: 100, sweeps: 5, usable_bw_mhz: 40 },
   decode: { type: "decode", enabled: true, band: "2.4", wifi_channels: [6], dsss: true, ofdm: true, dji: false,
@@ -789,13 +801,14 @@ function newStep(type) {
   if (type === "iq") IQ_MODE.set(step, iqModes()[0][0]);
   return step;
 }
-const methodOf = (s) => s.type === "sweep" ? s.mode : s.type === "iq" ? s.tune : s.type === "decode" || s.type === "stft" ? "iwave" : null;
+const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave" })[s.type] ?? null;
 const isIwave = (s) => methodOf(s) === "iwave";
-const isQuick = (s) => (s.type === "sweep" && s.mode === "quick") || (s.type === "iq" && s.tune === "quick");
+const isQuick = (s) => methodOf(s) === "quick";
 /** 把方式套用到一個步驟；method 是 iwave、quick 或 normal。 */
 function setMethod(s, method) {
   if (s.type === "sweep") SWEEP_MODE.set(s, method === "normal" ? "plan" : method);
   if (s.type === "iq") IQ_MODE.set(s, method);
+  if (s.type === "stft") s.tune = method;
 }
 const STEP_SPECS = {
   iq: [
@@ -810,6 +823,7 @@ const STEP_SPECS = {
     IQ_ANTENNA,
   ],
   stft: [
+    { ...STFT_MODE, hint: null, cls: "" },
     { key: "freqs_mhz", label: "中心頻率 MHz（逗號分隔）", kind: "list", cls: "wide" },
     { key: "channel", label: "天線", kind: "select", options: CHANNELS, help: "stft_antenna" },
     { key: "bandwidth_mhz", label: "頻寬 MHz", help: "stft_bandwidth" },
@@ -904,7 +918,7 @@ function renderChainWarning() {
   const on = steps.filter((s) => s.enabled);
   $("#chain-summary").textContent = steps.length
     ? `${on.length} / ${steps.length} 個步驟啟用 · iWaveRx ${on.filter(isIwave).length} 個` : "";
-  $("[data-bulk=quick]").hidden = state.info?.quick_sweep === false;
+  $("[data-bulk=quick]").hidden = state.info?.quick_sweep === false && !state.info.iwave?.stft;   // 時頻圖版沒有 sweep，不受影響
   $("[data-bulk=iwave]").hidden = Boolean(state.info) && !state.info.iwave?.supported;
 }
 
@@ -1332,7 +1346,7 @@ function drawSysChart() {
 }
 
 // ── 統計解析 ────────────────────────────────────────────
-const CORE_STAGES = new Set(["IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收", "解碼停留"]);
+const CORE_STAGES = new Set(["IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收", "解碼停留"]);
 function stageCategory(stage) {
   if (CORE_STAGES.has(stage)) return "core";
   if (stage.startsWith("換頻")) return "tune";
@@ -1773,7 +1787,7 @@ function renderCompare(view, runs) {
     metric("來源", (r) => `${SOURCE_NAMES[r.source] || r.source}${r.label ? " · " + r.label : ""}`, null, String),
     metric("開始時間", (r) => stamp(r.started_at), null, String),
     metric("步驟配置", (r) => (r.chain?.steps || []).filter((s) => s.enabled)
-      .map((s, i) => `${i + 1}.${STEP_NAMES[s.type]}${isQuick(s) ? "(QT)" : ["iq", "sweep"].includes(s.type) && isIwave(s) ? "(iWaveRx)" : ""}`).join(" "), null, String),
+      .map((s, i) => `${i + 1}.${STEP_NAMES[s.type]}${isQuick(s) ? "(QT)" : ["iq", "sweep", "stft"].includes(s.type) && isIwave(s) ? "(iWaveRx)" : ""}`).join(" "), null, String),
     metric("完成循環", (r) => r.cycles, null, String),
     metric("平均循環 ms", (r) => cycleRow(r)?.avg_ms, "low", ms),
     metric("循環 p95 ms", (r) => cycleRow(r)?.p95_ms, "low", ms),

@@ -3,7 +3,7 @@
 呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``（``cancel`` 除外）。
 同一片板子有兩種用法，不能同時進行，切換時要丟掉另一邊的狀態：
 
-- 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune。
+- 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune，以及自己開著串流接收的 STFT。
 - iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼，主系統用這一種。
   影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3，
   只有 IQ 與 FPGA 算好的 STFT）。版號大小分不出是哪一種，所以只看能力位元與模組內有哪些功能。
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from . import fpga
+from . import fpga, stft_stream
 from .decode import BOTH_ANTENNAS, DECODE_BANDS
 
 logger = logging.getLogger("bladerf_monitor.device")
@@ -89,6 +89,10 @@ STFT_RATE_HZ = 61_440_000  # 時頻圖版影像的固定規格（iWaveRx.h 的 I
 STFT_HOP = 268
 STFT_BINS = 416
 STFT_BIN_HZ = 120_000
+STFT_RF_CHANNEL = 0     # 兩支天線共用 LO 與濾波器；STFT 不論用哪一支都經 RX1 設定（與 iWaveRx 相同）
+STFT_SELECT_HZ = 2_440_000_000  # 選天線時順便擷取的那一個 frame 用的頻率，內容不使用
+STFT_IDLE_S = 0.02      # 超過這麼久沒讀，緩衝（約 42 ms）可能已滿，要多等一段才不會收到斷掉的資料
+STFT_RECEIVE_TIMEOUT_S = 1.0
 POWER_INTERVAL_S = 2.0  # 功耗要走 I2C 讀電源晶片，不必每個步驟都讀
 
 # sweep 的狀態旗標（bladeRF2.h 的 BLADERF_SWEEP_STATUS_*）。標 True 的代表資料不完整，
@@ -125,15 +129,20 @@ def library_sets_iwave_bandwidth() -> bool:
     return hasattr(getattr(iwave_rx, "Receiver", None), "set_bandwidth")
 
 
+def library_keeps_stft_stream() -> bool:
+    """iWaveRx 能不能讓 STFT 的串流一直開著；沒有這個功能的版本每次擷取都重開。"""
+    return hasattr(getattr(iwave_rx, "Receiver", None), "begin_stft")
+
+
 def library_iq_16bit() -> bool:
     """這版 libbladeRF 的 iWaveRx IQ 只收一支天線時會不會自動用 16 位元；不會時一律 8 位元。"""
     fields = getattr(getattr(iwave_rx, "IqInfo", None), "__dataclass_fields__", {})
     return "sample_bits" in fields
 
 
-def library_iq_option(name: str) -> bool:
+def library_iq_option(name: str, module=None) -> bool:
     """這版 libbladeRF 的 iWaveRx IQ 有沒有這個參數：antenna（沒有時一律兩支天線）、sample_rate_hz（沒有時一律 76.8 MS/s）。"""
-    capture = getattr(getattr(iwave_rx, "Receiver", None), "capture_iq", None)
+    capture = getattr(getattr(module or iwave_rx, "Receiver", None), "capture_iq", None)
     try:
         return capture is not None and name in inspect.signature(capture).parameters
     except (TypeError, ValueError):
@@ -190,7 +199,14 @@ def library_version() -> str:
 
 def uses_iwave(step: dict) -> bool:
     """這個步驟是不是走 iWaveRx 介面。"""
-    return step["type"] in ("decode", "stft") or "iwave" in (step.get("tune"), step.get("mode"))
+    return step["type"] == "decode" or "iwave" in (step.get("tune"), step.get("mode"))
+
+
+def quick_channel(step: dict) -> int | None:
+    """這個步驟要用哪個通道的 quick tune；不用 quick tune 時是 None。"""
+    if "quick" not in (step.get("tune"), step.get("mode")):
+        return None
+    return STFT_RF_CHANNEL if step["type"] == "stft" else step["channel"]
 
 
 def image_mismatch(iwave: dict) -> str | None:
@@ -267,6 +283,10 @@ class BladeDevice:
         self.serial = serial
         self._forget_rf_state()
         self._stream_channel: int | None = None
+        self._stft_reader: stft_stream.FrameReader | None = None   # 目前的串流是 STFT 時才有
+        self._stft_read_at = 0.0
+        self._stft_input: int | None = None  # FPGA 的 STFT 目前接哪支天線；None 是不確定
+        self._stft_db_offset = 0.0
         self._quick_tunes: dict[tuple[int, int], object] = {}
         self._grid_channels: set[int] = set()
         self._plan = None
@@ -325,6 +345,12 @@ class BladeDevice:
         if self._stream_channel is None:
             return
         channel, self._stream_channel = self._stream_channel, None
+        reader, self._stft_reader = self._stft_reader, None
+        if reader is not None:
+            self._reset_rx_mux()
+            self.handle.enable_module(_bladerf.CHANNEL_RX(0), False)
+            if channel == 0:
+                return
         self.handle.enable_module(_bladerf.CHANNEL_RX(channel), False)
 
     # ── iWaveRx ─────────────────────────────────────────────
@@ -414,6 +440,7 @@ class BladeDevice:
             "library_wifi": library,
             "wifi_channels": min(image, library),
             "set_bandwidth": library_sets_iwave_bandwidth(),
+            "stft_stream": library_keeps_stft_stream(),
             "iq_antenna": library_iq_option("antenna"),
             "iq_rate": library_iq_option("sample_rate_hz"),
             "iq_16bit": library_iq_16bit(),
@@ -441,7 +468,7 @@ class BladeDevice:
             if step["type"] == "sweep" and step["mode"] == "quick" and not self._has_profile_sweep:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 quick tune sweep（已改由 sweep_plan 自動重用"
                                  "槽位），請改用 iWaveRx 或一般 sweep")
-            if not uses_iwave(step):
+            if not uses_iwave(step) and step["type"] != "stft":  # STFT 不論哪種接收模式都要成對的時頻圖版
                 continue
             if iwave is None:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 iWaveRx 介面，請用 run.sh --lib 指定 iWaveRx 的版本")
@@ -623,14 +650,15 @@ class BladeDevice:
             if all(uses_iwave(s) or s["type"] == "wait" for s in enabled):
                 self._prepare_iwave(enabled, timer)
             return  # 混用時每個循環都要換手，事先準備沒有用
+        stft = next((s for s in enabled if s["type"] == "stft"), None)
+        if stft is not None:  # 選天線會清掉 quick tune，要在預載之前
+            self._select_stft_input(stft["channel"], timer)
         general = {_general_key(s) for s in enabled if s["type"] == "sweep" and s["mode"] == "plan"}
         quick: dict[int, list[int]] = {}
         for step in enabled:
-            if step["type"] == "sweep" and step["mode"] == "quick":
-                quick.setdefault(step["channel"], [])
-            elif step["type"] == "iq" and step["tune"] == "quick":
-                quick.setdefault(step["channel"], []).extend(
-                    int(round(f * 1e6)) for f in step["freqs_mhz"])
+            channel = quick_channel(step)
+            if channel is not None:
+                quick.setdefault(channel, []).extend(int(round(f * 1e6)) for f in step.get("freqs_mhz", ()))
         if general and quick:
             return  # 兩者共用 fastlock profile，每個循環都得重做，事先準備沒有用
         if len(general) == 1:
@@ -643,12 +671,11 @@ class BladeDevice:
         for channel, frequencies in quick.items():
             # 先套用第一個步驟的取樣率與頻寬：之後再寫會讓 plan 過期，而剛開啟的裝置
             # 不是 61.44 MS/s / 50 MHz，留給第一個循環要多花約 100 ms
-            first = next(s for s in enabled if s["channel"] == channel and s in sweeps
-                         or s["channel"] == channel and s["type"] == "iq" and s["tune"] == "quick")
+            first = next(s for s in enabled if quick_channel(s) == channel)
             if first["type"] == "sweep":
                 rate, bandwidth = QUICK_SWEEP_RATE, QUICK_SWEEP_BW
             else:
-                rate = int(round(first["sample_rate_msps"] * 1e6))
+                rate = STFT_RATE_HZ if first["type"] == "stft" else int(round(first["sample_rate_msps"] * 1e6))
                 bandwidth = int(round(first["bandwidth_mhz"] * 1e6))
             with timer("設定 RF 參數"):
                 self._apply(channel, "sample_rate", rate)
@@ -660,33 +687,39 @@ class BladeDevice:
                              int(round(step["stop_mhz"] * 1e6)), int(step["gain_db"]),
                              step["dwell_us"], timer)
 
-    # ── IQ ─────────────────────────────────────────────────
-    def capture_iq(self, channel: int, frequency: int, sample_rate: int, bandwidth: int,
-                   gain: int, num_samples: int, quick: bool, timer) -> np.ndarray:
-        """擷取一段 IQ，回傳 int16 交錯 I/Q 的 view（下次擷取前有效）。"""
-        self._close_receiver()
-        if self._stream_channel not in (None, channel):
-            self.release_rx()
+    def _tune(self, channel: int, frequency: int, sample_rate: int, bandwidth: int, gain_channel: int, gain: int,
+              quick: bool, timer) -> None:
+        """不經 iWaveRx 時的 RF 設定與換頻；只寫入有變動的值。"""
         with timer("設定 RF 參數"):
             self._apply(channel, "sample_rate", sample_rate)
             self._apply(channel, "bandwidth", bandwidth)
-            self._apply(channel, "gain", gain)
+            self._apply(gain_channel, "gain", gain)
         if quick:
             self.ensure_quick_tunes(channel, [frequency], timer)
             # 預載可能清掉了 RF 快取；這些值硬體上沒變時重寫成本很低
             self._apply(channel, "sample_rate", sample_rate)
             self._apply(channel, "bandwidth", bandwidth)
-            self._apply(channel, "gain", gain)
-        if self._rf.get((channel, "frequency")) != frequency:
-            with timer("換頻 (quick tune)" if quick else "換頻 (一般)"):
-                if quick:
-                    self.handle.schedule_retune(_bladerf.CHANNEL_RX(channel), 0, frequency,
-                                                self._quick_tunes[(channel, frequency)])
-                    self._rf.pop((1 - channel, "frequency"), None)
-                    self._rf[(channel, "frequency")] = frequency
-                    self._need_drain(QUICK_RETUNE_SETTLE_MS)
-                else:
-                    self._apply(channel, "frequency", frequency)
+            self._apply(gain_channel, "gain", gain)
+        if self._rf.get((channel, "frequency")) == frequency:
+            return
+        with timer("換頻 (quick tune)" if quick else "換頻 (一般)"):
+            if quick:
+                self.handle.schedule_retune(_bladerf.CHANNEL_RX(channel), 0, frequency,
+                                            self._quick_tunes[(channel, frequency)])
+                self._rf.pop((1 - channel, "frequency"), None)
+                self._rf[(channel, "frequency")] = frequency
+                self._need_drain(QUICK_RETUNE_SETTLE_MS)
+            else:
+                self._apply(channel, "frequency", frequency)
+
+    # ── IQ ─────────────────────────────────────────────────
+    def capture_iq(self, channel: int, frequency: int, sample_rate: int, bandwidth: int,
+                   gain: int, num_samples: int, quick: bool, timer) -> np.ndarray:
+        """擷取一段 IQ，回傳 int16 交錯 I/Q 的 view（下次擷取前有效）。"""
+        self._close_receiver()
+        if self._stream_channel not in (None, channel) or self._stft_reader is not None:
+            self.release_rx()
+        self._tune(channel, frequency, sample_rate, bandwidth, channel, gain, quick, timer)
         if self._stream_channel is None:
             with timer("建立串流"):
                 self.handle.sync_config(
@@ -738,20 +771,118 @@ class BladeDevice:
         return capture.rx1, capture.rx2, capture.info
 
     # ── STFT ───────────────────────────────────────────────
-    def capture_stft(self, frequency: int, channel: int, bandwidth_mhz: float, gain: int, frames: int, timer):
-        """FPGA 算好的時頻圖，回傳 ``iwave_rx.StftCapture``；途中遺失 frame 時是 None（這一筆沒有資料可用）。"""
+    def capture_stft(self, frequency: int, channel: int, bandwidth_mhz: float, gain: int, frames: int, timer,
+                     tune: str = "iwave"):
+        """FPGA 算好的時頻圖，回傳 ``iwave_rx.StftCapture`` 或同欄位的 ``StftFrames``；途中遺失 frame 時是 None（這一筆沒有資料可用）。
+
+        tune 是接收模式：iwave 交給 iWaveRx；quick 與 normal 自己開串流，換頻用 quick tune 或一般調頻。
+        三種的串流都一直開著，只有不支援 begin_stft() 的 libbladeRF 用 iwave 時每次重開。
+        """
+        if tune != "iwave":
+            try:
+                return self._capture_stft_stream(frequency, channel, int(round(bandwidth_mhz * 1e6)), gain, frames,
+                                                 tune == "quick", timer)
+            except Exception:
+                try:  # 串流狀態不明，下次重建
+                    self.release_rx()
+                except Exception as exc:
+                    logger.warning("release after a failed STFT capture failed: %s", exc)
+                raise
         bandwidth = None if bandwidth_mhz == IWAVE_BW_MHZ else int(round(bandwidth_mhz * 1e6))
         with self._iwave(timer) as receiver:
+            self._stft_input = None        # 這裡可能換了天線
             self._iwave_streaming = False  # STFT 會自行結束 IQ 串流
             self._iwave_rate = STFT_RATE_HZ
             try:
                 with timer("STFT 擷取（含換頻）"):
+                    if library_keeps_stft_stream():
+                        receiver.begin_stft()  # 已經開著時不做事；IQ 等其他功能會自行結束它
                     return receiver.capture_stft(frequency, frames=frames, gain_db=gain, channel=channel,
                                                  rf_bandwidth_hz=bandwidth)
             except iwave_rx.IWaveRxError as exc:
                 if exc.code == iwave_rx.ErrorCode.LOST:
                     return None
                 raise
+
+    def _select_stft_input(self, channel: int, timer) -> None:
+        """選 STFT 用哪支天線，並取得影像的 dB 換算常數。
+
+        只有 iWaveRx 有這兩個功能，所以借它擷取一個 frame；選擇留在 FPGA，之後不必再做。
+        """
+        if self._stft_input == channel:
+            return
+        with self._iwave(timer) as receiver:
+            self._iwave_streaming = False
+            with timer("選擇 STFT 天線"):
+                self._stft_db_offset = receiver.capture_stft(STFT_SELECT_HZ, frames=1, channel=channel).db_offset
+        self._close_receiver()
+        self._stft_input = channel
+
+    def _open_stft_stream(self, channel: int) -> None:
+        meta = _bladerf.ffi.new("struct bladerf_metadata *")
+
+        def read_words(buffer: np.ndarray) -> int:
+            meta.flags = stft_stream.META_FLAG_RX_NOW
+            self.handle.sync_rx(buffer, buffer.size, SYNC_TIMEOUT_MS, meta)
+            return meta.actual_count
+
+        self._stream_channel = channel   # 先記下，途中失敗時 release_rx() 才會還原
+        self._stft_reader = stft_stream.FrameReader(read_words)
+        self.handle.set_rx_mux(stft_stream.RX_MUX_STFT)
+        # RX2 要兩個接收通道都啟用；雙通道的串流啟用 RX1 就會兩個一起啟動
+        layouts = _bladerf.ChannelLayout
+        self.handle.sync_config(layout=layouts.RX_X2 if channel else layouts.RX_X1, fmt=_bladerf.Format.SC16_Q11_META,
+                                stream_timeout=SYNC_TIMEOUT_MS, **stft_stream.STREAM_CONFIG)
+        self.handle.enable_module(_bladerf.CHANNEL_RX(0), True)
+
+    def _timestamp(self) -> int:
+        value = _bladerf.ffi.new("uint64_t *")
+        _bladerf._check_error(_bladerf.libbladeRF.bladerf_get_timestamp(
+            self.handle.dev[0], _bladerf.libbladeRF.BLADERF_RX, value))
+        return int(value[0])
+
+    def _capture_stft_stream(self, frequency: int, channel: int, bandwidth: int, gain: int, count: int, quick: bool,
+                             timer) -> stft_stream.StftFrames | None:
+        self._select_stft_input(channel, timer)
+        self._close_receiver()
+        if self._stream_channel is not None and (self._stft_reader is None or self._stream_channel != channel):
+            self.release_rx()
+        self._tune(STFT_RF_CHANNEL, frequency, STFT_RATE_HZ, bandwidth, channel, gain, quick, timer)
+        if self._stream_channel is None:
+            with timer("建立串流"):
+                self._open_stft_stream(channel)
+                self._need_drain()
+        elif time.perf_counter() - self._stft_read_at > STFT_IDLE_S:
+            self._need_drain()
+        reader = self._stft_reader
+        with timer("丟棄舊樣本"):   # frame 有時戳，指定從穩定之後開始收
+            settle_ms = self._settle_ms if self._needs_drain else 0.0
+            start = self._timestamp() + math.ceil(STFT_RATE_HZ * settle_ms / 1000.0)
+            deadline = time.perf_counter() + settle_ms / 1000.0 + STFT_RECEIVE_TIMEOUT_S
+            part = np.empty((0, stft_stream.FRAME_WORDS), np.uint32)
+            while not len(part):
+                if time.perf_counter() > deadline:
+                    raise DeviceError(f"{STFT_RECEIVE_TIMEOUT_S:g} 秒內收不到完整的 STFT frame")
+                part = reader.read(min(stft_stream.CHUNK_FRAMES, count))
+                part = part[stft_stream.timestamps(part) >= start]
+            self._needs_drain = False
+            self._settle_ms = 0.0
+        bins = np.empty((count, STFT_BINS), np.uint16)
+        clip_count = np.empty(count, np.uint16)
+        got, following = 0, int(part[0, 1])
+        with timer("STFT 擷取"):
+            while True:
+                self._stft_read_at = time.perf_counter()
+                if not len(part) or int(part[0, 1]) != following:
+                    return None
+                end = got + len(part)
+                bins[got:end] = stft_stream.codes(part)
+                clip_count[got:end] = stft_stream.clip_counts(part)
+                following = (int(part[-1, 1]) + 1) & 0xFFFFFFFF
+                got = end
+                if got == count:
+                    return stft_stream.StftFrames(bins, clip_count, self._stft_db_offset)
+                part = reader.read(min(stft_stream.CHUNK_FRAMES, count - got))
 
     def _prepare_iwave(self, steps: list[dict], timer) -> None:
         """先接手 RX，並做完第一次才需要的校正：每種 sweep 的規劃（全頻段約 2.6 秒）與每種頻寬（約 65 ms）。"""

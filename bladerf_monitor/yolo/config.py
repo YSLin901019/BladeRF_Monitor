@@ -19,7 +19,9 @@ logger = logging.getLogger("bladerf_monitor.yolo.config")
 
 SOURCE_TYPES = ("bladerf", "bladerf_stft", "synthetic", "iq_file", "spectrogram_file")
 HARDWARE_SOURCES = ("bladerf", "bladerf_stft")   # 會自己開啟 bladeRF 的來源
-QUICK_TUNE_MODES = ("list", "grid", "off")
+RECEIVE_MODES = ("iwave", "quick", "normal")     # iWaveRx、quick tune、一般換頻
+QUICK_TUNE_MODES = ("list", "grid")
+IWAVE_GAIN_MIN_DB = 0
 STFT_BINS = (312, 416)
 STFT_ENGINES = ("torch", "numpy")
 NO_MODEL = "none"
@@ -37,7 +39,8 @@ DEFAULT_SETTINGS: dict = {
         "frequencies_mhz": list(rf_profile.YOLO_PATROL_FREQUENCIES_MHZ),
         "hop": True,            # 每次擷取換下一個頻點（比照主系統 YOLO 輪巡）
         "gain_db": rf_profile.DEFAULT_GAIN_DB,
-        "quick_tune": "list",
+        "receive_mode": "quick",  # 主系統的方式；見 RECEIVE_MODES
+        "quick_tune": "list",   # 接收模式是 quick 時預載哪些頻點
         "stft_bins": 312,       # FPGA 時頻圖的頻率 bin：312 = 內插回主系統格點，416 = FPGA 原始輸出
     },
     "spectrogram": {
@@ -73,7 +76,7 @@ DEFAULT_SETTINGS: dict = {
 RESTART_KEYS = {
     ("source", "type"), ("source", "file"), ("source", "serial"),
     ("source", "pipelined"), ("source", "queue_depth"), ("source", "realtime"),
-    ("rf", "quick_tune"), ("model", "path"), ("model", "class_names"),
+    ("rf", "receive_mode"), ("rf", "quick_tune"), ("model", "path"), ("model", "class_names"),
     ("runtime", "acq_cpus"), ("runtime", "proc_cpus"),
 }
 
@@ -164,6 +167,8 @@ def _validate_field(section: str, key: str, value, allowed_models: set[str] | No
             return _bool(value, "輪巡換頻")
         if key == "gain_db":
             return _number(value, s.GAIN_MIN_DB, s.GAIN_MAX_DB, "增益 (dB)", integer=True)
+        if key == "receive_mode":
+            return _choice(value, RECEIVE_MODES, "接收模式")
         if key == "quick_tune":
             return _choice(value, QUICK_TUNE_MODES, "quick tune 模式")
         if key == "stft_bins":
@@ -234,6 +239,7 @@ def merge_settings(current: dict, patch: dict, *, allowed_models: set[str] | Non
                 merged[section][key] = new_value
                 changed.add((section, key))
     _cross_check(merged)
+    _check_receive_mode(merged)
     return merged, changed
 
 
@@ -248,6 +254,14 @@ def _cross_check(settings: dict) -> None:
     n = rf_profile.calc_num_samples(rf_profile.SAMPLE_RATE_HZ, rf_profile.CAPTURE_DURATION_S)
     if sp["fft_size"] > n:
         raise SettingsError("FFT size 大於單次擷取樣本數")
+
+
+def _check_receive_mode(settings: dict) -> None:
+    rf = settings["rf"]
+    if (settings["source"]["type"] in HARDWARE_SOURCES and rf["receive_mode"] == "iwave"
+            and rf["gain_db"] < IWAVE_GAIN_MIN_DB):
+        raise SettingsError(f"接收模式 iWaveRx 的增益須介於 {IWAVE_GAIN_MIN_DB} 與 {rf_profile.GAIN_MAX_DB} dB，"
+                            f"目前是 {rf['gain_db']} dB")
 
 
 def _crop_start(fft_size: int) -> int:
@@ -275,6 +289,9 @@ def load_settings(path: Path) -> dict:
         return settings
     if not isinstance(saved, dict):
         return settings
+    rf = saved.get("rf")
+    if isinstance(rf, dict) and rf.get("quick_tune") == "off":   # 舊版以 off 表示每次都完整調諧
+        saved["rf"] = {"receive_mode": "normal", **{k: v for k, v in rf.items() if k != "quick_tune"}}
     for section, fields in saved.items():
         if section not in settings or not isinstance(fields, dict):
             continue
@@ -290,6 +307,11 @@ def load_settings(path: Path) -> dict:
     except SettingsError as exc:
         logger.warning("已儲存的時頻圖設定無效（%s），改用預設值", exc)
         settings["spectrogram"] = defaults()["spectrogram"]
+    try:
+        _check_receive_mode(settings)
+    except SettingsError as exc:
+        logger.warning("%s，改用預設的接收模式", exc)
+        settings["rf"]["receive_mode"] = defaults()["rf"]["receive_mode"]
     return settings
 
 

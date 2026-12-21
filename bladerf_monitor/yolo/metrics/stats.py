@@ -15,6 +15,7 @@ STAGE_DEFS: list[tuple[str, str, str]] = [
     ("rf.gain", "改增益", "acquire"),
     ("rf.drain", "Drain（丟棄舊樣本 + settle）", "acquire"),
     ("rf.capture", "sync_rx 擷取", "acquire"),
+    ("rf.iwave", "iWaveRx 擷取（含換頻）", "acquire"),
     ("rf.convert", "int16 → complex64", "acquire"),
     ("rf.stft", "FPGA 時頻圖接收", "acquire"),
     ("rf.stft_db", "uint16 → dB（含內插）", "acquire"),

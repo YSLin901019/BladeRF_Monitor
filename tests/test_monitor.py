@@ -976,6 +976,15 @@ class StftDeviceTest(unittest.TestCase):
         self.assertEqual(self.receiver.begin_iq.call_count, 2)   # STFT 會結束 IQ 串流
         self.dev.cancel()   # 這版沒有 cancel()
 
+    def test_stream_is_kept_when_the_library_can(self):
+        self.assertFalse(self.dev.iwave_info()["stft_stream"])
+        self.receiver.mock_add_spec(["capture_iq", "capture_stft", "begin_iq", "begin_stft", "end_iq", "close"])
+        self.rx.Receiver.begin_stft = None
+        self.assertTrue(self.dev.iwave_info()["stft_stream"])
+        for _ in range(2):
+            self.dev.capture_stft(2_440_000_000, 0, 56, 40, 100, self.timer)
+        self.assertEqual([c[0] for c in self.receiver.method_calls], ["begin_stft", "capture_stft"] * 2)
+
     def test_lost_frames_do_not_stop_the_task_but_errors_do(self):
         lost, usb = self.error("lost"), self.error("usb")
         lost.code, usb.code = -9, -1
@@ -992,7 +1001,7 @@ class SessionTest(unittest.TestCase):
         class StftDevice(FakeDevice):
             calls = 0
 
-            def capture_stft(self, frequency, channel, bandwidth_mhz, gain, frames, timer):
+            def capture_stft(self, frequency, channel, bandwidth_mhz, gain, frames, timer, tune):
                 StftDevice.calls += 1
                 with timer("STFT 擷取（含換頻）"):
                     time.sleep(0.002)
@@ -1244,7 +1253,8 @@ class DjiPageTest(unittest.TestCase):
         labels = set(re.findall(r'\["(STFT [^"]+)",', source))
         self.assertGreaterEqual(len(labels), 7)
         keys = [f"tile/{label}" for label in labels] + [f"cmp/{label}" for label in re.findall(r'metric\("(STFT [^"]+)"', source)]
-        keys += ["kv/STFT", "stft/plot", "fpga/stft", "chart/ch-stft", "stage/STFT 擷取（含換頻）", "field/stft_antenna",
+        keys += ["kv/STFT", "stft/plot", "fpga/stft", "chart/ch-stft", "stage/STFT 擷取（含換頻）", "stage/STFT 擷取",
+                 "stage/選擇 STFT 天線", "field/stft_tune", "field/stft_antenna",
                  "field/stft_bandwidth", "field/stft_duration"]
         self.assertEqual(self.run_js(f"{json.dumps(keys, ensure_ascii=False)}.filter((key) => !HELP[key])"), [])
 

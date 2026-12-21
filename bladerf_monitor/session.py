@@ -455,7 +455,7 @@ class Session:
                 if self._stop.is_set():
                     break
                 capture = self.device.capture_stft(int(round(freq_mhz * 1e6)), step["channel"],
-                                                   step["bandwidth_mhz"], step["gain_db"], count, timer)
+                                                   step["bandwidth_mhz"], step["gain_db"], count, timer, step["tune"])
                 captures += 1
                 if capture is None:
                     lost += 1

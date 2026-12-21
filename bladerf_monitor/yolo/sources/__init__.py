@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from .base import FrameSource, SourceError
+from .bladerf_iwave_source import BladeRFIwaveSource, BladeRFIwaveStftSource
 from .bladerf_source import BladeRFSource
 from .bladerf_stft_source import BladeRFStftSource
 from .file_source import IqFileSource, SpectrogramFileSource
@@ -15,9 +16,12 @@ __all__ = ["FrameSource", "SourceError", "create_source", "SOURCE_LABELS"]
 
 
 def _factories(data_dir: Path, open_guard=None) -> dict[str, Callable[[dict], FrameSource]]:
+    def bladerf(plain: type, iwave: type):
+        return lambda s: (iwave if s["rf"]["receive_mode"] == "iwave" else plain)(s, open_guard)
+
     return {
-        "bladerf": lambda s: BladeRFSource(s, open_guard),
-        "bladerf_stft": lambda s: BladeRFStftSource(s, open_guard),
+        "bladerf": bladerf(BladeRFSource, BladeRFIwaveSource),
+        "bladerf_stft": bladerf(BladeRFStftSource, BladeRFIwaveStftSource),
         "synthetic": SyntheticSource,
         "iq_file": lambda s: IqFileSource(s, data_dir / "iq"),
         "spectrogram_file": lambda s: SpectrogramFileSource(s, data_dir / "spectrogram"),

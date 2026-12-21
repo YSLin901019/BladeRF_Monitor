@@ -2,7 +2,8 @@
 
 - 手動增益、SC16_Q11、sync_config(16 buffers × 8192, 8 transfers, 5000 ms)
 - 取樣率 61.44 MS/s、類比頻寬 50 MHz、每次 15.36 ms（對齊後 942,080 點）
-- 換頻優先走 quick tune（bladerf_schedule_retune NOW），未命中走完整調諧
+- 接收模式 quick：換頻優先走 quick tune（bladerf_schedule_retune NOW），未命中走完整調諧；
+  normal：每次都完整調諧；iwave 由 ``bladerf_iwave_source`` 處理
 - 參數變更後先 drain：整個 host ring backlog + settle（quick 3 ms／gain 3 ms／其他 10 ms）
 - int16 × (1/2048) 單一 pass 寫成 complex64；抽樣估計削波比例
 """
@@ -34,6 +35,16 @@ def _bladerf_module():
     return _bladerf
 
 
+def to_complex(raw: np.ndarray) -> tuple[np.ndarray, float]:
+    """交錯 I/Q（SC16_Q11 的 int16，或舊版 iWaveRx 的 int8）→ (±1.0 的 complex64, 抽樣估計的削波比例)。"""
+    step = 16 if raw.dtype == np.int8 else 1        # int8 是 12 位元 ADC 的高 8 位元
+    sub = raw[::rp.CLIP_STRIDE].astype(np.int16)
+    clip = float(np.count_nonzero(np.abs(sub) > rp.CLIP_THRESHOLD_I16 // step) / sub.size)
+    iq = np.empty(raw.size // 2, dtype=np.complex64)
+    np.multiply(raw, np.float32(rp.IQ_SCALE * step), out=iq.view(np.float32), casting="unsafe")
+    return iq, clip
+
+
 class BladeRFSource(FrameSource):
     name = "bladerf"
     label = "bladeRF（比照 iSmartWave YOLO 擷取）"
@@ -51,7 +62,8 @@ class BladeRFSource(FrameSource):
         self._freqs_mhz = list(rf["frequencies_mhz"])
         self._hop = bool(rf["hop"])
         self._gain = int(rf["gain_db"])
-        self._qt_mode = rf["quick_tune"]
+        self._mode = rf["receive_mode"]
+        self._qt_mode = rf["quick_tune"] if self._mode == "quick" else "off"
         self._freq_idx = 0
         self._serial = settings["source"]["serial"] or None
 
@@ -294,19 +306,11 @@ class BladeRFSource(FrameSource):
             raise SourceError(f"bladeRF 擷取失敗：{exc}") from exc
 
         t0 = perf()
-        raw = self._raw_i16[:self._num_samples * 2]
-        sub = raw[::rp.CLIP_STRIDE]
-        clip = float(np.count_nonzero(np.abs(sub) > rp.CLIP_THRESHOLD_I16) / sub.size)
-        iq = np.empty(self._num_samples, dtype=np.complex64)
-        np.multiply(raw, np.float32(rp.IQ_SCALE), out=iq.view(np.float32), casting="unsafe")
+        iq, clip = to_complex(self._raw_i16[:self._num_samples * 2])
         timings["rf.convert"] = perf() - t0
         self._counts["captures"] += 1
 
-        now = time.time()
-        if now - self._last_temp_at >= TEMP_INTERVAL_S:
-            self._last_temp_at = now
-            self._info["rfic_temp_c"] = self._read_temperature()
-
+        now = self._poll_temperature()
         return Frame(
             seq=self._next_seq(), source=self.name,
             center_freq_hz=fc_mhz * 1e6, sample_rate_hz=rp.SAMPLE_RATE_HZ,
@@ -314,6 +318,14 @@ class BladeRFSource(FrameSource):
             iq=iq, gain_db=self._gain, timings=timings,
             info={"clip_ratio": clip, "retune": retune_kind, "drain_samples": drain_n},
         )
+
+    def _poll_temperature(self) -> float:
+        """隔一段時間讀一次 RFIC 溫度；回傳現在的時間，當成這張的擷取時間。"""
+        now = time.time()
+        if now - self._last_temp_at >= TEMP_INTERVAL_S:
+            self._last_temp_at = now
+            self._info["rfic_temp_c"] = self._read_temperature()
+        return now
 
     def _read_temperature(self) -> float | None:
         try:
@@ -330,5 +342,7 @@ class BladeRFSource(FrameSource):
         info["counts"] = dict(self._counts)
         info["frequencies_mhz"] = list(self._freqs_mhz)
         info["gain_db"] = self._gain
-        info["quick_tune_mode"] = self._qt_mode
+        info["receive_mode"] = self._mode
+        if self._mode == "quick":
+            info["quick_tune_mode"] = self._qt_mode
         return info
