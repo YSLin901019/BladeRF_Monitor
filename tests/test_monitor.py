@@ -512,7 +512,7 @@ class FpgaTableTest(unittest.TestCase):
 
         def found(size, wifi, points):
             return fpga.candidates(table, size, {"image_wifi": wifi, "fft_points": points})
-        self.assertEqual(found(49, 3, 1024), ["v1.3.0-xA4"])
+        self.assertEqual(found(49, 3, 1024), ["v1.4.0-xA4", "v1.3.0-xA4"])  # 能力位元相同
         self.assertEqual(found(49, 2, 256), ["v1.1.0-xA4"])
         self.assertEqual(found(301, 1, 1024), ["v1.0.0-xA9"])
         self.assertEqual(found(49, 4, 1024), [])      # 沒看過的影像不猜
