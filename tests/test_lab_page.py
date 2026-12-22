@@ -1,0 +1,62 @@
+"""訊號實驗室頁與錄製表單：執行 static/ 的 JavaScript，確認欄位有說明、元素存在、計算正確。"""
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+STATIC = Path(__file__).resolve().parents[1] / "bladerf_monitor/static"
+SCRIPT = """
+    const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
+    const context = vm.createContext({ state: { labForm: {}, page: "" } });
+    for (const name of ["help.js", "lab.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
+    console.log(JSON.stringify(vm.runInContext(expression, context)));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "需要 node 才能執行網頁的程式")
+class LabPageTest(unittest.TestCase):
+    def setUp(self):
+        self.js = (STATIC / "lab.js").read_text(encoding="utf-8")
+        self.html = (STATIC / "index.html").read_text(encoding="utf-8")
+
+    def run_js(self, expression):
+        done = subprocess.run(["node", "-e", SCRIPT, str(STATIC), expression], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_everything_has_help(self):
+        marked = set(re.findall(r'data-help="(lab/[^"]+)"', self.html))
+        tiles = set(re.findall(r'^    \["([^"]+)", ', self.js[self.js.index('fillTiles($("#lab-tiles")'):], re.M))
+        self.assertGreaterEqual(len(marked), 15)
+        self.assertGreaterEqual(len(tiles), 5)
+        keys = sorted(marked | {f"tile/{t}" for t in tiles})
+        self.assertEqual(self.run_js(f"""[...{json.dumps(keys, ensure_ascii=False)},
+            ...[REC_SPECS, LAB_DECODE_SPECS, LAB_NOISE_SPECS, LAB_DROP_SPECS, LAB_TEST_SPECS, LAB_META_SPECS].flat()
+              .map((s) => `field/${{s.help || s.key}}`)].filter((key) => !HELP[key])"""), [])
+
+    def test_every_id_exists(self):
+        used = set(re.findall(r'["`]#((?:lab|rec)-[\w-]+)', self.js))
+        self.assertGreater(len(used), 40)
+        self.assertEqual({i for i in used if f'id="{i}"' not in self.html}, set())
+
+    def test_levels_include_both_ends(self):
+        self.assertEqual(self.run_js("[levelValues(0, 10, 4), levelValues(6, 0, 3), levelValues(0, 0, 1), levelValues(0, 5, 0)]"),
+                         [[0, 4, 8, 10], [6, 3, 0], [0], []])
+
+    def test_threshold_interpolates(self):
+        points = [{"snr_db": s, "rate": r} for s, r in ((10, 1.0), (4, 0.8), (0, 0.2), (-4, 0.0))]
+        self.assertEqual(self.run_js(f"[threshold({json.dumps(points)}, 0.9), threshold({json.dumps(points)}, 0.5), "
+                                     f"threshold({json.dumps(points[:1])}, 0.9)]"), [7, 2, None])
+
+    def test_csv_quotes_text_from_the_air(self):
+        text = self.run_js("""(lab.checked.add("a"), lab.cache.set("a", { name: '=1+1', recording: { name: 'x,"y"', distance_m: 5 },
+            recipe: { mode: "add" }, library: { version: "v" }, groups: [{ phy: "dji", target: "dji:1", snr_db: 9 }], levels: [{ drop_db: 3,
+            groups: [{ key: undefined, snr_db: -6, detected: 1, decoded: 1, valid: 1, total: 2, rate: .5, low: .1, high: .9 }] }] }), labCsv())""")
+        self.assertEqual(text.splitlines()[1], '\'=1+1,"x,""y""",5,add,v,dji,dji:1,3,-6,1,1,1,2,0.5,0.1,0.9')
+
+
+if __name__ == "__main__":
+    unittest.main()

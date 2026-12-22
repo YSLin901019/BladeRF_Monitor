@@ -18,7 +18,9 @@ from . import __version__, device, fpga, system
 from .bench import Bench
 from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
 from .decode import DECODE_BANDS
+from .lab import Lab, validate_recipe
 from .library import Libraries
+from .recording import RecordingStore
 from .session import Session
 
 logger = logging.getLogger("bladerf_monitor.server")
@@ -31,6 +33,7 @@ STATIC_FILES = {
     "/help.js": ("help.js", "text/javascript; charset=utf-8"),
     "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
+    "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/yolo.js": ("yolo.js", "text/javascript; charset=utf-8"),
     "/yolo-help.js": ("yolo-help.js", "text/javascript; charset=utf-8"),
@@ -39,6 +42,7 @@ STATIC_FILES = {
 MAX_BODY = 256 * 1024
 HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
 YOLO_PREFIX = "/api/yolo/"
+LAB_PREFIX = "/api/lab/"
 YOLO_NAME = "YOLO 辨識"
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
 
@@ -73,6 +77,8 @@ class Monitor:
         self.fpga_table = fpga.load_table()
         self.bench = Bench(presets_path.with_name("bench.json"))
         self.libraries = Libraries(presets_path.with_name("library.json"))
+        self.recordings = RecordingStore(presets_path.with_name("recordings"))
+        self.lab = Lab(presets_path.with_name("lab"), self.recordings, self.libraries)
         self.next_library: str | None = None  # 關閉後要改用的 libbladeRF
         self.request_restart = None           # 由 __main__ 設定：關閉伺服器並重新啟動
 
@@ -102,6 +108,7 @@ class Monitor:
                     raise ValueError(f"bladeRF 正由 {YOLO_NAME}使用，請先停止 {YOLO_NAME}")
                 session = self._session_factory(serial)
                 session.on_finish = self.add_history
+                session.recordings = self.recordings
                 self._sessions[serial] = session
             return self._sessions[serial]
 
@@ -170,6 +177,13 @@ class Monitor:
         self.bench.start(busy)
         return self.bench.status()
 
+    def start_lab(self, kind: str, body: dict) -> dict:
+        """回放與測試會用掉大部分的 CPU，不和裝置任務同時跑，免得主機來不及收資料。"""
+        with self._lock:
+            if any(session.running for session in self._sessions.values()) or self._yolo_active():
+                raise ValueError("裝置任務執行中，請先停止再開始回放或測試")
+        return self.lab.start(kind, body)
+
     def switch_library(self, prefix) -> dict:
         """改用另一份 libbladeRF：記下選擇後重新啟動，已連接的裝置會先釋放。"""
         if self.request_restart is None:
@@ -183,11 +197,14 @@ class Monitor:
                 raise ValueError(f"{YOLO_NAME}執行中，請先停止再切換")
             if self.bench.status()["running"]:
                 raise ValueError("速度測試執行中，請等它結束再切換")
+            if self.lab.running:
+                raise ValueError("回放或 SNR 測試執行中，請先停止再切換")
             self.libraries.select(prefix)
             self.next_library = prefix
         return {"instance": self.libraries.instance}
 
     def close(self) -> None:
+        self.lab.stop(wait=15)
         if self._yolo is not None:
             self._yolo.shutdown()
         for serial in list(self._sessions):
@@ -347,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.libraries.status()
         if path == "/api/bench":
             return monitor.bench.status()
+        if path.startswith(LAB_PREFIX):
+            return self._get_lab(path.removeprefix(LAB_PREFIX), query)
         match = DEVICE_PATH.match(path)
         if match and match.group(2) == "live":
             session = monitor.session(match.group(1))
@@ -360,6 +379,42 @@ class Handler(BaseHTTPRequestHandler):
         if match and match.group(2) == "info":
             return monitor.session(match.group(1)).info
         raise NotFound("沒有這個 API")
+
+    def _get_lab(self, name: str, query: dict):
+        monitor = self.monitor
+        if name == "status":
+            return monitor.lab.status()
+        if name == "list":
+            return {"recordings": monitor.recordings.list(), "results": monitor.lab.results(), "disk": monitor.recordings.usage(),
+                    **monitor.lab.status()}
+        if name == "decoders":
+            return {"decoders": monitor.lab.decoders()}
+        if name == "result":
+            return monitor.lab.result(_first(query, "id", str))
+        if name == "preview":
+            recipe = {"mode": _first(query, "mode", str, "distance"), "background": _first(query, "background", str),
+                      "drop_db": _first(query, "drop_db", float, 0.0)}
+            return monitor.lab.preview(_first(query, "id", str), _first(query, "t", float, 0.0),
+                                       _first(query, "ms", float, 5.0), validate_recipe(recipe))
+        raise NotFound("沒有這個 API")
+
+    def _post_lab(self, name: str, body: dict):
+        monitor = self.monitor
+        if name in ("play", "test", "export"):
+            return monitor.start_lab(name, body)
+        if name == "stop":
+            monitor.lab.stop()
+        elif name == "recording/update":
+            return monitor.recordings.update(body.get("id"), body)
+        elif name == "recording/delete":
+            monitor.lab.delete_recording(body.get("id"))
+        elif name == "result/rename":
+            monitor.lab.rename(body.get("id"), body.get("name"))
+        elif name == "result/delete":
+            monitor.lab.delete(body.get("ids"))
+        else:
+            raise NotFound("沒有這個 API")
+        return monitor.lab.status()
 
     def do_POST(self):
         self._dispatch(self._post)
@@ -395,6 +450,8 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.switch_library(body.get("id"))
         if path == "/api/bench/start":
             return monitor.start_bench()
+        if path.startswith(LAB_PREFIX):
+            return self._post_lab(path.removeprefix(LAB_PREFIX), body)
         match = DEVICE_PATH.match(path)
         if not match:
             raise NotFound("沒有這個 API")
@@ -406,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         session = monitor.session(serial)
         if action == "start":
+            if monitor.lab.running:
+                raise ValueError("回放或 SNR 測試執行中，會佔用大部分的 CPU，請先停止再開始裝置任務")
             session.start(validate_chain(body.get("chain")), body.get("source", "chain"),
                           body.get("label", ""))
         elif action == "stop":

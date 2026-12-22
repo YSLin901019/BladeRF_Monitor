@@ -6,6 +6,7 @@ import math
 
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, MAX_WIFI_CHANNELS
 from .device import grid_los_for
+from .recording import MAX_DURATION_S, distance
 
 MAX_STEPS = 32
 MAX_IQ_FREQS = 32
@@ -177,11 +178,39 @@ def _decode_step(step: dict) -> dict:
     }
 
 
+MAX_RECORD_ENTRIES = 8
+
+
+def _record_step(step: dict) -> dict:
+    """錄製原始 IQ。一個頻段是固定收聽；兩個以上依序輪詢，每個停留 dwell_ms，直到錄滿 duration_s。"""
+    entries = step.get("entries")
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_RECORD_ENTRIES or not all(isinstance(e, dict) for e in entries):
+        raise ValueError(f"錄製的頻段需為 1 到 {MAX_RECORD_ENTRIES} 個")
+    bands = tuple(name for name, plan in DECODE_BANDS.items() if not plan["dual"])
+    out = []
+    for entry in entries:
+        band = _choice(entry, "band", bands, "2.4", "錄製頻段")
+        out.append({"band": band, "centre_mhz": DECODE_BANDS[band]["centre_mhz"],
+                    "gain_db": _integer(entry, "gain_db", 0, 60, DECODE_BANDS[band]["gain_db"], "增益 (dB)"),
+                    "dwell_ms": _integer(entry, "dwell_ms", 20, 10_000, 500, "停留時間 (ms)")})
+    return {
+        "entries": out,
+        "duration_s": _number(step, "duration_s", 0.1, MAX_DURATION_S, 10, "錄製時間 (s)"),
+        # 只收一支天線才有 12 位元，和 FPGA 偵測器的輸入相同
+        "channel": _choice(step, "channel", (0, 1), 0, "天線"),
+        "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
+        "name": " ".join(str(step.get("name") or "").split())[:80],
+        "note": " ".join(str(step.get("note") or "").split())[:300],
+        "distance_m": distance(step.get("distance_m")),
+    }
+
+
 def _wait_step(step: dict) -> dict:
     return {"duration_ms": _number(step, "duration_ms", 1, 60000, 100, "等待時間 (ms)")}
 
 
-_BUILDERS = {"iq": _iq_step, "stft": _stft_step, "sweep": _sweep_step, "decode": _decode_step, "wait": _wait_step}
+_BUILDERS = {"iq": _iq_step, "stft": _stft_step, "sweep": _sweep_step, "decode": _decode_step,
+             "record": _record_step, "wait": _wait_step}
 
 
 def validate_chain(chain: object) -> dict:
@@ -206,8 +235,11 @@ def validate_chain(chain: object) -> dict:
         out.append({"type": step["type"], "enabled": bool(step.get("enabled", True)), **body})
     if not any(s["enabled"] for s in out):
         raise ValueError("至少要啟用一個步驟")
+    loops = _integer(chain, "loops", 0, 1_000_000, 0, "循環次數")
+    if loops != 1 and any(s["enabled"] and s["type"] == "record" for s in out):
+        raise ValueError("有錄製步驟時循環次數只能是 1，否則會一直佔用磁碟")
     return {
-        "loops": _integer(chain, "loops", 0, 1_000_000, 0, "循環次數"),
+        "loops": loops,
         "continue_on_error": bool(chain.get("continue_on_error", False)),
         "steps": out,
     }

@@ -145,6 +145,17 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 .tabs button.warn:not([aria-pressed=true]) { color: var(--warn); }
 #page-wifi h2 { margin: 0 8px 0 0; }
 #page-wifi[data-view=targets] .in-status, #page-wifi[data-view=status] .in-targets { display: none; }
+#page-lab h2 { margin: 0 8px 0 0; }
+#page-lab[data-view=replay] .in-test, #page-lab[data-view=test] .in-replay { display: none; }
+#page-lab h3 select { width: auto; font-weight: 400; }
+#lab-waterfall { cursor: crosshair; }
+#lab-cursor { flex: 1 1 160px; accent-color: var(--accent); }
+.lab-pair canvas { display: block; width: 100%; height: 220px; background: #070a0f; border-radius: 6px; image-rendering: pixelated; }
+.lab-pair .ct { font-size: 12px; margin-bottom: 4px; }
+.lab-key { margin-right: 10px; }
+.lab-key::before { content: ""; display: inline-block; width: 4px; height: 12px; margin-right: 4px; border: 1px solid var(--c); vertical-align: -1px; }
+.progress { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+.progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .mt { margin-top: 14px; }
 .mb { margin-bottom: 14px; }

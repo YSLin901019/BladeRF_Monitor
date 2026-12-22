@@ -83,6 +83,7 @@ QUICK_SWEEP_BW = 50_000_000
 PROFILE_SLOTS = 256  # Nios 端 fastlock profile 數量
 GENERAL_SWEEP_RATE = 61_440_000
 IWAVE_RATE_HZ = 76_800_000  # iWaveRx IQ 的預設取樣率；舊版 libbladeRF 只有這個值
+RECORD_TUNE_SAMPLES = 8192  # 錄製前換頻用的那一次擷取，內容不使用
 IWAVE_BW_MHZ = 56  # iWaveRx 的預設頻寬；舊版 libbladeRF 只有這個值
 RX_BW_RANGE_HZ = (200_000, 56_000_000)
 STFT_RATE_HZ = 61_440_000  # 時頻圖版影像的固定規格（iWaveRx.h 的 IWAVE_RX_STFT_*）
@@ -199,7 +200,7 @@ def library_version() -> str:
 
 def uses_iwave(step: dict) -> bool:
     """這個步驟是不是走 iWaveRx 介面。"""
-    return step["type"] == "decode" or "iwave" in (step.get("tune"), step.get("mode"))
+    return step["type"] in ("decode", "record") or "iwave" in (step.get("tune"), step.get("mode"))
 
 
 def quick_channel(step: dict) -> int | None:
@@ -474,7 +475,11 @@ class BladeDevice:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 iWaveRx 介面，請用 run.sh --lib 指定 iWaveRx 的版本")
             if not iwave["supported"]:
                 raise ValueError(f"{where}{iwave['mismatch'] or '目前載入的 FPGA 影像不支援 iWaveRx'}")
-            if not iwave[step["type"]]:
+            if step["type"] == "record":
+                if not (iwave["iq_16bit"] and iwave["iq_antenna"]):
+                    raise ValueError(f"{where}錄製需要能只收一支天線、16 位元的 iWaveRx IQ，目前載入的 libbladeRF 沒有，"
+                                     "請在「總覽」改用較新的版本")
+            elif not iwave[step["type"]]:
                 name = {"sweep": "sweep", "decode": "解碼", "stft": "STFT 時頻圖"}[step["type"]]
                 raise ValueError(f"{where}目前的 FPGA 影像與 libbladeRF 沒有{name}功能")
             if step["type"] == "stft":  # 頻寬是每次擷取自己的參數，沒有下面的限制
@@ -769,6 +774,33 @@ class BladeDevice:
                 capture = receiver.capture_iq(frequency, gain, num_samples, **options)
             self._iwave_rate = sample_rate
         return capture.rx1, capture.rx2, capture.info
+
+    def record_iq(self, frequency: int, bandwidth_mhz: float, gain: int, num_samples: int, antenna: int,
+                  take, put, should_stop, timer) -> None:
+        """換到 frequency 後連續接收 num_samples 個 16 位元樣本，中間沒有空隙。
+
+        take() 給一塊 (n, 2) int16 緩衝區，put(緩衝區, 樣本數, 第一個樣本的時戳) 交出去；掉樣本時時戳會跳。
+        ``capture_iq`` 每次都要重新對時，兩次之間會漏，所以換頻與增益交給它，之後直接讀它開著的串流。
+        """
+        meta = _bladerf.ffi.new("struct bladerf_metadata *")
+        with self._iwave(timer) as receiver:
+            self._set_iwave_bandwidth(receiver, bandwidth_mhz)
+            if not self._iwave_streaming:
+                with timer("建立串流"):
+                    receiver.begin_iq()
+                self._iwave_streaming = True
+            with timer("換頻"):
+                receiver.capture_iq(frequency, gain, RECORD_TUNE_SAMPLES, antenna=iwave_rx.Antenna(antenna))
+            self._iwave_rate = IWAVE_RATE_HZ
+            left = num_samples
+            with timer("錄製"):
+                while left > 0 and not should_stop():
+                    buffer = take()
+                    count = min(left, len(buffer))
+                    meta.flags = stft_stream.META_FLAG_RX_NOW
+                    self.handle.sync_rx(buffer[:count], count, SYNC_TIMEOUT_MS, meta)
+                    put(buffer, meta.actual_count, meta.timestamp)
+                    left -= meta.actual_count
 
     # ── STFT ───────────────────────────────────────────────
     def capture_stft(self, frequency: int, channel: int, bandwidth_mhz: float, gain: int, frames: int, timer,

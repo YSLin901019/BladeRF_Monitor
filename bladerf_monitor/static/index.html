@@ -28,6 +28,7 @@
     <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
     <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
     <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
+    <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
     <button data-page="yolo"><span class="ico">◎</span>YOLO 辨識<span class="live" id="yolo-live" hidden title="執行中"></span></button>
     <button data-page="chain"><span class="ico">⛓</span>任務串</button>
     <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
@@ -202,6 +203,18 @@
             <div class="hint mt">DSSS 在 FPGA 內解到 FCS；OFDM 由 FPGA 切出視窗、主機用一個執行緒解碼。FPGA 只把帶 OpenDroneID 的 DSSS frame 送給主機，其餘只計數。</div>
             <div class="hint warn mt need-device"></div>
           </div>
+          <div class="panel mt">
+            <h3><span data-help="lab/record">錄製原始訊號</span></h3>
+            <div class="form" id="rec-form"></div>
+            <div class="calc mt" id="rec-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="rec-start">● 開始錄製</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+              <button class="btn" id="rec-open" hidden>到訊號實驗室回放</button>
+            </div>
+            <div class="progress mt" id="rec-progress" hidden><i></i></div>
+            <div class="hint mt" id="rec-note" role="status"></div>
+          </div>
           <div class="panel mt in-status">
             <h3><span data-help="bench/run">解碼速度測試</span></h3>
             <div class="hint">用內附的 53 個實錄 OFDM 視窗與兩段模擬串流量主機的解碼速度，不需要裝置。</div>
@@ -245,6 +258,72 @@
           <div class="panel mt"><h3><span data-help="wifi/fpga">Wi-Fi 解碼用到的 FPGA 資源</span> <span class="sp"></span><span class="hint" id="wifi-fpga-src"></span></h3>
             <div class="tblwrap" style="max-height:320px"><table id="wifi-fpga"></table></div></div>
           <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（解碼步驟，單位 ms）</span></h3><div class="tblwrap"><table id="wifi-stages"></table></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= 訊號實驗室 ======================= -->
+    <section class="page" id="page-lab">
+      <div class="row mb"><h2>訊號實驗室</h2>
+        <div class="tabs" id="lab-view" role="group" aria-label="檢視">
+          <button data-view="replay" data-help="lab/view-replay">回放與加工</button>
+          <button data-view="test" data-help="lab/view-test">SNR 測試與比較</button></div></div>
+      <div class="panel mb"><h3><span data-help="lab/recordings">錄製檔</span> <span class="sp"></span><span class="hint" id="lab-disk"></span></h3>
+        <div class="tblwrap" style="max-height:220px"><table id="lab-recordings"></table></div></div>
+      <div class="panel mb" id="lab-job" hidden><div class="row"><span class="mono" id="lab-job-text" role="status"></span><span class="sp"></span>
+        <button class="btn sm danger" id="lab-stop">■ 停止</button></div><div class="progress mt"><i></i></div></div>
+      <div class="grid side">
+        <div>
+          <div class="panel"><h3>解碼設定</h3>
+            <div class="form" id="lab-decode"></div></div>
+          <div class="panel mt"><h3><span data-help="lab/noise">疊加背景雜訊</span></h3>
+            <div class="form" id="lab-noise"></div>
+            <div class="calc mt in-replay" id="lab-noise-calc"></div>
+            <div class="row mt in-replay">
+              <button class="btn primary" id="lab-play">▶ 回放並解碼</button>
+              <button class="btn" id="lab-export" data-help="lab/export">另存成新檔</button></div></div>
+          <div class="panel mt in-test"><h3><span data-help="lab/test">SNR 測試</span></h3>
+            <div class="form" id="lab-test"></div>
+            <div class="calc mt" id="lab-test-calc"></div>
+            <div class="row mt"><button class="btn primary" id="lab-start">▶ 開始測試</button></div></div>
+          <div class="hint warn mt" id="lab-busy"></div>
+          <div class="panel mt" id="lab-meta-panel" hidden><h3>選定的錄製檔</h3>
+            <div class="form" id="lab-meta"></div>
+            <div class="row mt"><button class="btn sm" id="lab-save">儲存</button></div></div>
+        </div>
+        <div class="in-replay">
+          <div class="tiles mb" id="lab-tiles"></div>
+          <div class="panel"><h3><span data-help="lab/player">回放</span> <span class="hint" id="lab-play-src"></span><span class="sp"></span><span class="hint" id="lab-range"></span></h3>
+            <div class="specwrap"><canvas id="lab-waterfall" height="260"></canvas></div>
+            <div class="row mt">
+              <button class="btn sm" id="lab-toggle" disabled>▶ 播放</button>
+              <select id="lab-speed" style="width:auto" aria-label="播放速度" data-help="lab/speed">
+                <option value="0.1">0.1×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="5">5×</option></select>
+              <input type="range" id="lab-cursor" min="0" max="1" step="0.001" value="0" aria-label="回放位置" disabled>
+              <span class="mono" id="lab-time"></span></div>
+            <div class="hint mt">標記：<span class="lab-key" style="--c:#ffffff">DJI</span><span class="lab-key" style="--c:#ff5dd2">DSSS</span><span class="lab-key" style="--c:#7dffef">OFDM</span>實線是解出、虛線是偵測到但解不開。縱軸是相對中心頻率的 MHz。</div></div>
+          <div class="panel mt"><h3><span data-help="lab/preview">游標位置的時頻圖</span> <span class="sp"></span><span class="hint" id="lab-preview-range"></span>
+              <select id="lab-span" style="width:auto" aria-label="預覽長度"><option value="2">2 ms</option><option value="5" selected>5 ms</option><option value="20">20 ms</option></select></h3>
+            <div class="grid g2 lab-pair">
+              <div id="lab-before" hidden><div class="ct">原始</div><canvas></canvas><div class="hint"></div></div>
+              <div id="lab-after" hidden><div class="ct">加工後</div><canvas></canvas><div class="hint"></div></div></div></div>
+          <div class="panel mt"><h3><span data-help="lab/groups">解出的訊號</span></h3><div class="tblwrap"><table id="lab-groups"></table></div></div>
+          <div class="panel mt"><h3><span data-help="lab/phys">偵測與解碼</span></h3><div class="tblwrap"><table id="lab-phys"></table></div></div>
+          <div class="panel mt"><h3><span data-help="lab/packets">封包</span> <span class="hint" id="lab-packets-note"></span></h3>
+            <div class="tblwrap" style="max-height:420px"><table id="lab-packets"></table></div></div>
+        </div>
+        <div class="in-test">
+          <div class="panel"><h3><span data-help="lab/results">結果</span> <span class="sp"></span>
+              <button class="btn sm" id="lab-csv" disabled>匯出 CSV</button><button class="btn sm" id="lab-json" disabled>匯出 JSON</button>
+              <button class="btn sm danger" id="lab-remove" disabled>刪除勾選</button></h3>
+            <div class="tblwrap" style="max-height:260px"><table id="lab-results"></table></div></div>
+          <div class="panel mt"><h3><span data-help="lab/chart">解碼率</span> <span class="hint warn" id="lab-chart-note"></span><span class="sp"></span>
+              <label class="chk"><input type="checkbox" data-lab-kind="target" checked>無人機</label>
+              <label class="chk"><input type="checkbox" data-lab-kind="wifi">一般 Wi-Fi</label>
+              <select id="lab-axis" style="width:auto" aria-label="橫軸" data-help="lab/axis"><option value="snr">橫軸：SNR</option><option value="drop">橫軸：SNR 降低量</option><option value="distance">橫軸：等效距離</option></select></h3>
+            <div class="chartbox"><canvas id="lab-chart" height="320"></canvas></div></div>
+          <div class="panel mt"><h3><span data-help="lab/compare">比較</span></h3><div class="tblwrap"><table id="lab-compare"></table></div></div>
+          <div class="panel mt"><h3>各測試點</h3><div class="tblwrap" style="max-height:420px"><table id="lab-levels"></table></div></div>
         </div>
       </div>
     </section>
@@ -454,6 +533,7 @@
 <script src="help.js"></script>
 <script src="fpga.js"></script>
 <script src="wifi.js"></script>
+<script src="lab.js"></script>
 <script src="charts.js"></script>
 <script src="yolo-help.js"></script>
 <script src="yolo.js"></script>

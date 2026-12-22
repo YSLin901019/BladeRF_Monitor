@@ -12,15 +12,17 @@ import numpy as np
 
 from . import dsp
 from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
-from .device import (STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
+from .device import (IWAVE_RATE_HZ, STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
                      sweep_flag_names)
+from .recording import Writer
 from .stats import Stats
 
 logger = logging.getLogger("bladerf_monitor.session")
 
 SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
-SOURCES = ("chain", "sweep", "iq", "stft", "wifi")  # 從哪個頁面啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼
+# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼，以及 WiFi 解碼頁的錄製
+SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record")
 
 
 class SpectrogramWorker:
@@ -123,6 +125,8 @@ class Session:
         self._started_at: float | None = None
         self._ended_at: float | None = None
         self._cycles_done = 0
+        self._recorded: str | None = None  # 最近一筆錄製檔的編號
+        self.recordings = None  # 錄製檔的 RecordingStore（由 Monitor 設定）
         self.on_finish = None  # 任務鏈結束時以執行摘要呼叫（由 Monitor 設定，用來存歷史紀錄）
         self._telemetry_at = 0.0
         try:
@@ -159,6 +163,7 @@ class Session:
                 "ended_at": self._ended_at,
                 "cycles_done": self._cycles_done,
                 "lent_to": self.lent_to,
+                "recorded": self._recorded,
             }
 
     def refresh_telemetry(self) -> None:
@@ -188,6 +193,11 @@ class Session:
         check = getattr(self.device, "check_steps", None)
         if check is not None:
             check(chain["steps"])
+        records = [s for s in chain["steps"] if s["enabled"] and s["type"] == "record"]
+        if records:
+            if self.recordings is None:
+                raise ValueError("沒有設定錄製檔的位置")
+            self.recordings.check_space(sum(int(s["duration_s"] * IWAVE_RATE_HZ) for s in records))
         with self._lock:
             if self.running:
                 raise ValueError("任務鏈執行中，請先停止")
@@ -379,6 +389,8 @@ class Session:
             amounts = self._run_sweep(index, step, timer)
         elif step["type"] == "decode":
             amounts = self._run_decode(index, step, timer)
+        elif step["type"] == "record":
+            amounts = self._run_record(index, step, timer)
         else:
             with timer("等待"):
                 self._stop.wait(step["duration_ms"] / 1000.0)
@@ -472,6 +484,48 @@ class Session:
         frames = (captures - lost) * count
         return {"captures": captures, "lost": lost, "stft_frames": frames, "bytes": data_bytes,
                 "air_s": frames * STFT_HOP / STFT_RATE_HZ}
+
+    def _run_record(self, index: int, step: dict, timer) -> dict:
+        """錄製原始 IQ。停止時保留已經錄到的部分。"""
+        total = int(step["duration_s"] * IWAVE_RATE_HZ)
+        entries = step["entries"]
+        info = self.info or {}
+        writer = Writer(self.recordings, {
+            "name": step["name"] or f"{'+'.join(e['band'] for e in entries)} {time.strftime('%m-%d %H:%M:%S')}",
+            "note": step["note"], "distance_m": step["distance_m"], "antenna": step["channel"],
+            "bandwidth_mhz": step["bandwidth_mhz"], "entries": entries, "requested_s": step["duration_s"], "derived": None,
+            "device": {k: info.get(k) for k in ("serial", "fpga", "firmware", "libbladerf")}})
+
+        def put(buffer, count, timestamp):
+            writer.put(buffer, count, timestamp)
+            with self._lock:
+                self._progress["record"] = {"samples": writer.samples, "total": total, "gaps": writer.gaps,
+                                            "segments": len(writer.segments), "centre_mhz": entry["centre_mhz"]}
+
+        meta = None
+        try:
+            position = 0
+            while writer.samples < total and not self._stop.is_set():
+                entry = entries[position % len(entries)]
+                position += 1
+                left = total - writer.samples
+                count = min(left, int(entry["dwell_ms"] / 1000 * IWAVE_RATE_HZ)) if len(entries) > 1 else left
+                writer.begin(centre_mhz=entry["centre_mhz"], gain_db=entry["gain_db"], band=entry["band"])
+                self.device.record_iq(int(round(entry["centre_mhz"] * 1e6)), step["bandwidth_mhz"], entry["gain_db"], count,
+                                      step["channel"], writer.take, put, self._stop.is_set, timer)
+        finally:   # 途中出錯也留下已經錄到的部分
+            with timer("寫完檔案"):
+                meta = writer.finish(stopped=writer.samples < total)
+            with self._lock:
+                self._progress.pop("record", None)
+                self._recorded = meta and meta["id"]
+        if writer.gaps:
+            self.log("warning", f"步驟 {index + 1} 錄製掉樣本 {writer.gaps} 次，共 {writer.lost_samples / IWAVE_RATE_HZ * 1e3:.1f} ms，"
+                                "回放時會分成不同段落")
+        if meta:
+            self.log("info", f"錄製完成：{meta['name']}（{writer.samples / IWAVE_RATE_HZ:.2f} s，{len(writer.segments)} 段）")
+        return {"samples": writer.samples, "bytes": writer.samples * 4, "air_s": writer.samples / IWAVE_RATE_HZ,
+                "overruns": writer.gaps}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:
         amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}

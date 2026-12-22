@@ -14,7 +14,7 @@ const settings = Object.assign(
   readStorage("settings"));
 if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
-const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼" };
+const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "錄製" };
 const PALETTE = ["#3fb6ff", "#ff8a3d", "#3ccf8e", "#7c5cff", "#ffb347", "#ff5d6c", "#e879f9", "#a3e635"];
 
 const state = {
@@ -36,7 +36,11 @@ const state = {
     channel: 0, loops: 0 }, readStorage("stftForm")),
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
     channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
+  recForm: null, labForm: null,   // lab.js
 };
+
+state.recForm = Object.assign(recDefaults(), readStorage("recForm"));
+state.labForm = Object.assign(labDefaults(), readStorage("labForm"));
 
 function readStorage(key) {
   try { return JSON.parse(localStorage.getItem("blademon." + key)) || {}; } catch { return {}; }
@@ -108,13 +112,13 @@ function buildLut() {
 const decode = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const toDb = (code) => DB_FLOOR + code * DB_STEP;
 
-function paintImage(canvas, rows, cols, codes) {
+function paintImage(canvas, rows, cols, codes, colors = lut) {
   canvas.width = cols;
   canvas.height = rows;
   const ctx = canvas.getContext("2d");
   const image = ctx.createImageData(cols, rows);
   for (let i = 0; i < rows * cols; i++) {
-    const [r, g, b] = lut[codes[i]];
+    const [r, g, b] = colors[codes[i]];
     image.data.set([r, g, b, 255], i * 4);
   }
   ctx.putImageData(image, 0, 0);
@@ -503,7 +507,8 @@ function showPage(page) {
   $$("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
   if (page === "history") refreshHistory().catch((e) => toast(e.message));
-  if (page === "wifi") refreshBench().catch((e) => toast(e.message));
+  if (page === "wifi") { refreshBench().catch((e) => toast(e.message)); refreshLab().catch((e) => toast(e.message)); }
+  if (page === "lab") openLab().catch((e) => toast(e.message));
   if (page === "yolo") Yolo.loop();
   renderPage(true);
 }
@@ -517,7 +522,8 @@ function renderPage(full = false) {
   }
   if (page === "iq") renderIqPage();
   if (page === "stft") renderStftPage();
-  if (page === "wifi") renderWifiPage();
+  if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
+  if (page === "lab" && full) renderLab();
   if (page === "chain") renderChainPage();
 }
 
@@ -724,6 +730,8 @@ function renderForms() {
   renderFields($("#iq-form"), IQ_SPECS, state.iqForm, (s) => rerender("iqForm", s), busy);
   renderFields($("#stft-form"), STFT_SPECS, state.stftForm, (s) => rerender("stftForm", s), busy);
   renderFields($("#wifi-form"), WIFI_SPECS, state.wifiForm, (s) => rerender("wifiForm", s), busy);
+  renderRecordForm();
+  if (state.page === "lab") renderLabCalc();
   updateCalc();
   for (const id of ["#sweep-start", "#iq-start", "#stft-start", "#wifi-start", "#chain-start"]) $(id).disabled = busy || !state.serial || Boolean(lentTo());
   renderStops();
@@ -801,7 +809,7 @@ function newStep(type) {
   if (type === "iq") IQ_MODE.set(step, iqModes()[0][0]);
   return step;
 }
-const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave" })[s.type] ?? null;
+const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave", record: "iwave" })[s.type] ?? null;
 const isIwave = (s) => methodOf(s) === "iwave";
 const isQuick = (s) => methodOf(s) === "quick";
 /** 把方式套用到一個步驟；method 是 iwave、quick 或 normal。 */
@@ -840,11 +848,12 @@ const STEP_SPECS = {
   decode: [...DECODE_FIELDS.map((f) => ({ ...f, cls: f.cls ? "wide" : "" })), { key: "repeats", label: "重複次數", help: "decode_repeats" }],
   wait: [{ key: "duration_ms", label: "等待 ms", help: "wait_ms" }],
 };
-const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", decode: "解碼", wait: "等待" };
+const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", decode: "解碼", record: "錄製", wait: "等待" };
 
 function stepSummary(s) {
   if (!s) return "";
   const antenna = s.type === "iq" && isIwave(s) ? iqAntennaName(s.antenna) : s.channel === 2 ? "RX1 + RX2" : `RX${s.channel + 1}`;
+  if (s.type === "record") return `${s.entries.map((e) => `${e.centre_mhz} MHz (${e.gain_db} dB)`).join(" → ")} · ${s.duration_s} s · ${antenna}`;
   if (s.type === "decode") {
     const kinds = ["dsss", "ofdm", "dji"].filter((k) => s[k]).join("+").toUpperCase();
     return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;
@@ -1705,6 +1714,7 @@ function applyStatus(status) {
   }
   if (wasLent !== lentTo()) { renderForms(); renderDevices(); }
   if (wasRunning && !state.running) setTimeout(() => refreshHistory().catch(() => {}), 300);
+  if (wasRunning && !state.running && status.source === "record") refreshLab().catch((e) => toast(e.message));
   renderHeader();
 }
 
@@ -1841,8 +1851,9 @@ function renderCompare(view, runs) {
   el("h3", { className: "mt" }, "平均循環耗時"), bars);
 }
 
-function download(name, data) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+const download = (name, data) => downloadBlob(name, JSON.stringify(data, null, 2), "application/json");
+function downloadBlob(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   el("a", { href: url, download: name }).click();
   URL.revokeObjectURL(url);
 }
@@ -1916,6 +1927,7 @@ function redrawAll() {
   drawSpectrum();
   drawWaterfall();
   state.iqCards.forEach(drawIqCard);
+  if (lab.play) buildPlayImage();
   renderPage(true);
 }
 
@@ -2026,6 +2038,7 @@ function bind() {
   $$("[data-stop]").forEach((b) => { b.onclick = guard(async () => applyStatus(await device("stop"))); });
   $("#top-stop").onclick = guard(async () => { if (state.running) applyStatus(await device("stop")); else await Yolo.stop(); });
   Yolo.bind();
+  bindLab();
   $("#btn-reset-stats").onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; });
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
