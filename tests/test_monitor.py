@@ -101,6 +101,7 @@ class Status:
     dji_channel: int = -1
     channel_hz: int = 0
     antenna: int = 0
+    time_s: float = 0.0
 
 
 @dataclass
@@ -123,6 +124,7 @@ class OdidRecord:
 @dataclass
 class OdidEvent:
     record: OdidRecord = field(default_factory=OdidRecord)
+    time_s: float = 0.0
 
 
 @dataclass
@@ -421,8 +423,11 @@ class TargetTest(unittest.TestCase):
         return {"type": "wifi", "t": t, "phy": phy, "channel": 6, "source": source, "odid": odid}
 
     def dji(self, t, aircraft_id, valid=True, crc24_ok=True, score=0.9):
-        return {"type": "dji", "t": t, "phy": "dji", "channel": 1, "mhz": 2429.5, "valid": valid,
+        return {"type": "dji", "t": t, "air_s": t, "phy": "dji", "channel": 1, "mhz": 2429.5, "valid": valid,
                 "crc24_ok": crc24_ok, "score": score, "aircraft_id": aircraft_id}
+
+    def blank(self, t, **changes):
+        return self.dji(t, "", valid=False, **changes)
 
     def test_partial_messages_are_merged(self):
         log = DecodeLog()
@@ -465,6 +470,63 @@ class TargetTest(unittest.TestCase):
                  self.dji(5, "", valid=False, crc24_ok=False, score=0.2))   # 誤觸發不算
         self.assertEqual([(t["id"], t["count"], t.get("intact"), t["t"]) for t in log.snapshot()["targets"]],
                          [(None, 3, 2, 4), ("c607469f", 1, None, 2)])
+
+    def test_dji_without_an_id_are_told_apart_by_transmit_time(self):
+        log = DecodeLog()
+        for i in range(6):      # 每架每 0.64 秒送一次；實測基準約差 4 ms
+            t, jitter = 1000 + 0.64 * i, 0.004 * (-1) ** i
+            self.add(log, self.blank(t + 0.170 + jitter), self.blank(t + 0.529 - jitter), self.dji(t + 0.571, "INFP:d90f32e5"))
+        self.assertEqual([(t["id"], t.get("unknown"), t["count"], t.get("intact")) for t in log.snapshot()["targets"]],
+                         [("d90f32e5", None, 6, None), (None, 1, 6, 6), (None, 2, 6, 6)])
+        self.assertAlmostEqual(log.snapshot()["targets"][1]["per_s"], 10)      # 從第一筆算起，每次停留 0.1 秒
+        log.reset()
+        self.add(log, self.blank(2000), self.blank(2000.64))
+        self.assertEqual([t["unknown"] for t in log.snapshot()["targets"]], [1])
+
+    def test_transmit_time_follows_clock_drift(self):
+        log = DecodeLog()
+        self.add(log, *(self.blank(1000 + 0.6405 * i) for i in range(400)))     # 累計偏移 0.2 秒
+        self.assertEqual([(t["unknown"], t["count"]) for t in log.snapshot()["targets"]], [(1, 400)])
+
+    def test_transmit_time_wraps_around(self):
+        log = DecodeLog()
+        self.add(log, *(self.blank(0.64 * i + (0.003 if i % 2 else -0.003)) for i in range(1, 9)))
+        self.assertEqual([(t["unknown"], t["count"]) for t in log.snapshot()["targets"]], [(1, 8)])
+
+    def test_unknown_dji_needs_a_second_packet(self):
+        log = DecodeLog()
+        self.add(log, self.blank(10.0), self.blank(10.0), self.blank(10.1), self.blank(10.3))   # 前兩筆是兩支天線收到的同一個封包
+        self.assertEqual([(t.get("unknown"), t["count"]) for t in log.snapshot()["targets"]], [(None, 4)])
+        self.add(log, self.blank(10.64))
+        self.assertEqual([(t.get("unknown"), t["count"], t["intact"]) for t in log.snapshot()["targets"]], [(None, 2, 2), (1, 3, 3)])
+
+    def test_undecodable_dji_joins_the_drone_sending_at_that_time(self):
+        log, weak = DecodeLog(), {"crc24_ok": False, "score": 0.3}
+        self.add(log, self.dji(10, "INFP:d90f32e5"), self.blank(10.2), self.blank(10.84),
+                 self.blank(10.64, **weak), self.blank(11.48, **weak), self.blank(11.6, **weak))
+        named, unknown, rest = log.snapshot()["targets"]
+        self.assertEqual((named["id"], named["encrypted"], named["count"], named["undecoded"]), ("d90f32e5", True, 2, 1))
+        self.assertEqual((unknown["unknown"], unknown["count"], unknown["intact"]), (1, 3, 2))
+        self.assertEqual((rest.get("unknown"), rest["count"], rest.get("intact", 0)), (None, 1, 0))
+
+    def test_noise_does_not_become_an_unknown_dji(self):
+        log = DecodeLog()
+        self.add(log, *(self.blank(10 + 0.64 * i, score=0.2) for i in range(3)))   # 內容全 0 時 CRC24 一定通過
+        self.assertEqual([t.get("unknown") for t in log.snapshot()["targets"]], [None])
+
+    def test_transmit_time_uses_the_quickest_event(self):
+        collector = DecodeCollector(decode_step(dji=True))
+        def dji(time_s):
+            event = type("DjiDecoded", (), {})()
+            event.antenna, event.time_s, event.dji_channel, event.channel_hz = 0, time_s, 1, 2_429_500_000
+            event.result = mock.Mock(valid=False, crc24_ok=True, zc600_score=0.95, aircraft_id="")
+            return event
+        events = ((100.250, dji(0.10)), (100.300, dji(0.25)), (100.520, Status(Source.DJI, 0, 1, 1, 0, time_s=0.5)))
+        for now, event in events:
+            with mock.patch("bladerf_monitor.decode.time.time", return_value=now):
+                collector.on_event(event)
+        collector.finish(DecodeStats(), 0.52, 0.1)
+        self.assertEqual([round(f["air_s"], 6) for f in collector.frames], [100.12, 100.27])
 
     def test_encrypted_dji_kinds_share_one_row(self):
         log = DecodeLog()
@@ -1248,15 +1310,19 @@ class DjiPageTest(unittest.TestCase):
         targets = [{**base, "type": "wifi", "id": None, "source": "aa", "odid": {"lat_deg": 0, "lon_deg": 0, "speed_h_mps": 0}},
                    {**base, "type": "dji", "id": "1581F", "mhz": 2429.5},
                    {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 3},
-                   {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 0}]
+                   {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 0},
+                   {**base, "type": "dji", "id": None, "mhz": 2429.5, "count": 5, "intact": 4, "unknown": 2},
+                   {**base, "type": "dji", "id": "1581F", "mhz": 2429.5, "undecoded": 3}]
         rows = self.run_js(f"(globalThis.clock = String, targetRows({json.dumps(targets)}))")
-        wifi, dji, mixed, weak = ([c["v"] if isinstance(c, dict) else c for c in row] for row in rows)
+        wifi, dji, mixed, weak, unknown, faded = ([c["v"] if isinstance(c, dict) else c for c in row] for row in rows)
         self.assertEqual(wifi[1:10], ["未提供", "OpenDroneID（DSSS）", "2", "1.50", "未知", "—", "0.0", "—", None])   # 0 是數值，不是沒收到
         self.assertEqual((dji[1:6], dji[10]), (["1581F", "DJI DroneID", "2", "1.50", None], "2429.5 MHz · RX1"))
         encrypted = self.run_js(f"(globalThis.clock = String, targetRows([{json.dumps({**targets[1], 'encrypted': True, 'kinds': {'INFP': {'count': 1200, 't': 7}, 'CRYP': {'count': 0, 't': None}}})}]))")
         self.assertEqual((encrypted[0][2]["v"], encrypted[0][-1]["v"]), ("DJI DroneID（加密）", "INFP：1,200 筆，最後 7\nCRYP：尚未收到"))
         self.assertEqual((mixed[1], mixed[-1]), ("無法識別", "內容完整但無法識別 3 筆 · 訊號解不開 2 筆"))
         self.assertEqual((dji[-1], weak[-1]), ("—", "訊號解不開 5 筆"))
+        self.assertEqual((unknown[1], unknown[-1]), ("未知 DJI 2", "內容沒有識別碼，以發送時間區分 · 內容完整但無法識別 4 筆 · 訊號解不開 1 筆"))
+        self.assertEqual(faded[-1], "訊號解不開 3 筆")
         tiles = self.run_js("""(globalThis.clock = String, targetTiles({ steps: [], targets: [{ t: 1 }, { t: 3 }, { t: 2 }] }))""")
         self.assertEqual(tiles[1][:2], ["最近收到", "3"])
         states = self.run_js("""[[true, false], [true, true], [false, false], [false, true]].map(([running, lost]) =>

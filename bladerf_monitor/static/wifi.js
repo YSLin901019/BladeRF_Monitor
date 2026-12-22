@@ -262,10 +262,12 @@ function odidSummary(o) {
 const position = (lat, lon) => lat == null || lon == null ? null
   : { v: lat || lon ? `${lat.toFixed(5)}, ${lon.toFixed(5)}` : "未知", cls: lat || lon ? "fold" : "muted" };
 
-/** 沒有識別碼的 DJI 封包合併成一列，說明欄分開列出認不出內容與解不開的筆數。 */
+/** 沒有識別碼的 DJI 以發送時間分成「未知 DJI n」，分不出的合併成一列；說明欄分開列出認不出內容與解不開的筆數。 */
 const unidentified = (t) => t.type === "dji" && !t.id;
-const unidentifiedNote = (t) => [t.intact && `內容完整但無法識別 ${t.intact.toLocaleString()} 筆`,
-  t.count > t.intact && `訊號解不開 ${(t.count - t.intact).toLocaleString()} 筆`].filter(Boolean).join(" · ");
+const targetName = (t) => t.id || { v: t.unknown ? `未知 DJI ${t.unknown}` : unidentified(t) ? "無法識別" : "未提供", cls: "muted" };
+const undecodedNote = (n) => `訊號解不開 ${n.toLocaleString()} 筆`;
+const unidentifiedNote = (t) => [t.unknown && "內容沒有識別碼，以發送時間區分", t.intact && `內容完整但無法識別 ${t.intact.toLocaleString()} 筆`,
+  t.count > (t.intact || 0) && undecodedNote(t.count - (t.intact || 0))].filter(Boolean).join(" · ");
 
 /** 加密的 DJI：INFP 與 CRYP 各一行，沒收到的也列出，列高才不會變。 */
 const kindsNote = (t) => Object.entries(t.kinds).map(([name, k]) =>
@@ -290,9 +292,9 @@ function targetTiles(decode) {
 function targetRows(targets) {
   return targets.map((t) => {
     const o = t.odid || {};
-    const notes = [t.kinds && kindsNote(t), unidentified(t) && unidentifiedNote(t), o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id].filter(Boolean).join(" · ");
+    const notes = [t.kinds && kindsNote(t), unidentified(t) ? unidentifiedNote(t) : t.undecoded && undecodedNote(t.undecoded), o.operator_id && `操作者 ID ${o.operator_id}`, o.self_id].filter(Boolean).join(" · ");
     const now = targetState(t);
-    const row = [{ v: `${TARGET_STATES[now]}\n${clock(t.t)}`, cls: `state ${now}` }, t.id || { v: unidentified(t) ? "無法識別" : "未提供", cls: "muted" },
+    const row = [{ v: `${TARGET_STATES[now]}\n${clock(t.t)}`, cls: `state ${now}` }, targetName(t),
       { v: t.type === "dji" ? `DJI DroneID${t.encrypted ? "（加密）" : ""}` : `OpenDroneID（${t.phy.toUpperCase()}）`, cls: "fold" }, t.count.toLocaleString(), fx(t.per_s, 2),
       position(o.lat_deg, o.lon_deg), o.alt_geo_m == null ? "—" : fx(o.alt_geo_m, 1), o.speed_h_mps == null ? "—" : fx(o.speed_h_mps, 1),
       o.direction_deg == null ? "—" : fx(o.direction_deg, 0), position(o.operator_lat_deg, o.operator_lon_deg),

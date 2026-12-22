@@ -36,6 +36,13 @@ TARGET_LOST_S = 10.0
 # 實測誤觸發約 0.1、純雜訊 500 個視窗最高 0.262，空中收到的弱封包在 0.28 以上
 DJI_MIN_SCORE = 0.27
 
+# 每架 DJI 固定每 0.64 秒送一次，相位因機而異，沒有識別碼時靠它分辨。
+# 實測 88 次停留的時間基準誤差在 ±4 ms 內
+DJI_PERIOD_S = 0.64
+DJI_PHASE_TOLERANCE_S = 0.015
+DJI_PENDING_LIMIT = 50  # 還沒等到第二筆的封包最多留幾個
+DJI_SHARED_KEY = "dji:"  # 分不出是哪一架的封包合併在這一列
+
 DJI_ENCRYPTED = ("INFP", "CRYP")  # 加密的 DJI 封包種類，同一架會輪流送
 
 _MGMT_SUBTYPES = {0: "Association Request", 1: "Association Response", 2: "Reassociation Request",
@@ -121,9 +128,12 @@ class DecodeCollector:
         self.step = step
         self.frames: list[dict] = []
         self._statuses: dict[tuple, object] = {}
+        self._start = math.inf  # 停留開始的時刻：每個事件送到時已晚了一段，取最早的估計
 
     def on_event(self, event) -> None:
         kind = type(event).__name__
+        now = time.time()
+        self._start = min(self._start, now - event.time_s)
         if kind == "Status":
             self._statuses[(event.source, event.dji_channel, event.wifi_channel, event.antenna)] = event
             return
@@ -133,7 +143,7 @@ class DecodeCollector:
             return
         if kind not in ("WifiFrame", "DjiDecoded"):
             return
-        row = {"t": time.time(), "time_s": event.time_s, "antenna": int(event.antenna)}
+        row = {"t": now, "time_s": event.time_s, "antenna": int(event.antenna)}
         if kind == "WifiFrame":
             row.update(type="wifi", phy=event.phy.name.removeprefix("WIFI_").lower(),
                        channel=event.wifi_channel, odid=None, **describe_frame(event.psdu))
@@ -145,6 +155,8 @@ class DecodeCollector:
 
     def finish(self, stats, wall_s: float, cpu_s: float) -> dict:
         """一次停留的結果。``stats`` 是 ``iwave_rx.DecodeStats``。"""
+        for row in self.frames:
+            row["air_s"] = self._start + row["time_s"]
         wifi, dji = _counter_rows(self.step, self._statuses)
         windows = sum(r["ofdm"]["windows"] for r in wifi if "ofdm" in r)
         # FPGA 的視窗計數只有 8 位元、每次停留從零開始；主機收到的比較多就是回繞了
@@ -194,13 +206,9 @@ def _dji_id(frame: dict) -> tuple[str, bool]:
     return (number, True) if kind in DJI_ENCRYPTED else (frame["aircraft_id"], False)
 
 
-def _target_key(frame: dict) -> str | None:
-    """這個 frame 來自哪個目標（無人機）；一般 Wi-Fi 與 DJI 誤觸發不是目標。"""
-    if frame["type"] == "dji":
-        if not frame["crc24_ok"] and frame["score"] < DJI_MIN_SCORE:
-            return None
-        return f"dji:{_dji_id(frame)[0]}"  # 沒有識別碼的（含解碼失敗）分不出是哪一架，合併成一列
-    return f"odid:{frame['source']}" if frame.get("odid") else None
+def _phase_gap(a: float, b: float) -> float:
+    """兩個時刻在 DJI 發送週期中的相位差（秒）。"""
+    return abs((a - b + DJI_PERIOD_S / 2) % DJI_PERIOD_S - DJI_PERIOD_S / 2)
 
 
 def _update_target(target: dict, frame: dict) -> None:
@@ -209,13 +217,18 @@ def _update_target(target: dict, frame: dict) -> None:
     target.update({k: frame[k] for k in ("t", "type", "phy", "channel", "antenna")})
     if frame["type"] == "dji":
         number, encrypted = _dji_id(frame)
-        target.update(mhz=frame["mhz"], id=number or None, encrypted=encrypted)
+        target["mhz"] = frame["mhz"]
+        if not number:
+            target.setdefault("id", None)
+            target.setdefault("encrypted", False)
+            result = "intact" if frame["crc24_ok"] else "undecoded"  # 完整收到、只是認不出內容；或解不開
+            target[result] = target.get(result, 0) + 1
+            return
+        target.update(id=number, encrypted=encrypted)
         if encrypted:
             kinds = target.setdefault("kinds", {k: {"count": 0, "t": None} for k in DJI_ENCRYPTED})
             kind = kinds[frame["aircraft_id"][:4]]
             kind.update(count=kind["count"] + 1, t=frame["t"])
-        if not number:
-            target["intact"] = target.get("intact", 0) + frame["crc24_ok"]  # 完整收到、只是認不出內容的筆數
         return
     odid = target.setdefault("odid", {})
     odid.update({k: v for k, v in frame["odid"].items() if v not in (None, "")})
@@ -237,6 +250,8 @@ class DecodeLog:
             self._steps: dict[int, dict] = {}
             self._listen_s = 0.0  # 所有解碼步驟的收聽時間
             self._targets: dict[str, dict] = {}  # 依第一次收到的次序，畫面上的列才不會互換
+            self._dji_pending: deque[tuple[dict, float]] = deque(maxlen=DJI_PENDING_LIMIT)
+            self._dji_unknown = 0  # 已編到第幾架沒有識別碼的 DJI
             self._frames.clear()  # 序號繼續遞增，瀏覽器據此只取新的
 
     def add(self, index: int, step: dict, dwell: dict, frames: list[dict]) -> None:
@@ -261,14 +276,56 @@ class DecodeLog:
             for frame in frames:
                 self._frame_seq += 1
                 self._frames.append({"seq": self._frame_seq, "step": index, **frame})
-                key = _target_key(frame)
+                key = self._target_key(frame, started)
                 if key is None:
                     continue
                 target = self._targets.setdefault(key, {"key": key, "since_s": started})
                 _update_target(target, frame)
                 target["last_s"] = self._listen_s
+                if frame["type"] == "dji" and key != DJI_SHARED_KEY:
+                    target["air_s"] = frame["air_s"]  # 跟著最新一筆，才不會隨兩邊時脈的差異漂走
                 if len(self._targets) > TARGET_LIMIT:
-                    del self._targets[min(self._targets, key=lambda k: self._targets[k]["t"])]
+                    oldest = min(self._targets, key=lambda k: self._targets[k]["t"])
+                    del self._targets[oldest]
+                    if oldest == DJI_SHARED_KEY:
+                        self._dji_pending.clear()
+
+    def _target_key(self, frame: dict, started: float) -> str | None:
+        """這個 frame 來自哪個目標（無人機）；一般 Wi-Fi 與 DJI 誤觸發不是目標。"""
+        if frame["type"] != "dji":
+            return f"odid:{frame['source']}" if frame.get("odid") else None
+        if number := _dji_id(frame)[0]:
+            return f"dji:{number}"
+        clear = frame["score"] >= DJI_MIN_SCORE
+        if not frame["crc24_ok"] and not clear:
+            return None
+        # 解不開的封包可能來自有識別碼的那幾架；內容完整卻沒有識別碼的不會
+        candidates = [t for t in self._targets.values() if "air_s" in t and ("unknown" in t or not frame["crc24_ok"])]
+        nearest = min(candidates, key=lambda t: _phase_gap(t["air_s"], frame["air_s"]), default=None)
+        if nearest and _phase_gap(nearest["air_s"], frame["air_s"]) <= DJI_PHASE_TOLERANCE_S:
+            return nearest["key"]
+        # 內容全 0 時 CRC24 一定通過，所以同步分數也要夠
+        return self._separate_dji(frame, started) if frame["crc24_ok"] and clear else DJI_SHARED_KEY
+
+    def _separate_dji(self, frame: dict, started: float) -> str:
+        """同一相位收到第二個封包才另列一架，單獨一個留在合併的那一列。"""
+        same = [p for p in self._dji_pending if _phase_gap(p[0]["air_s"], frame["air_s"]) <= DJI_PHASE_TOLERANCE_S]
+        # 兩支天線會同時收到同一個封包，不算第二個
+        if not any(abs(frame["air_s"] - p[0]["air_s"]) > DJI_PERIOD_S / 2 for p in same):
+            self._dji_pending.append((frame, started))
+            return DJI_SHARED_KEY
+        self._dji_unknown += 1
+        key = f"dji:#{self._dji_unknown}"
+        target = self._targets[key] = {"key": key, "since_s": same[0][1], "unknown": self._dji_unknown}
+        shared = self._targets[DJI_SHARED_KEY]
+        for pending in same:
+            self._dji_pending.remove(pending)
+            _update_target(target, pending[0])
+            shared["count"] -= 1
+            shared["intact"] -= 1
+        if not shared["count"]:
+            del self._targets[DJI_SHARED_KEY]
+        return key
 
     def snapshot(self, frames_since: int = 0) -> dict:
         with self._lock:
