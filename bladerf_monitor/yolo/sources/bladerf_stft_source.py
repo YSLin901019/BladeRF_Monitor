@@ -32,7 +32,7 @@ DB_PER_CODE = 10 * math.log10(2) / 1024
 
 RECEIVE_TIMEOUT_S = 1.0
 
-LIBRARY_HINT = ("目前載入的 libbladeRF／Python binding 不是時頻圖版（v1.0.3）。請到「總覽」的"
+LIBRARY_HINT = ("目前載入的 libbladeRF／Python binding 不是時頻圖版（v1.0.3）。請到「版本管理」的"
                 "「改用其他 libbladeRF」切換到標示「時頻圖版」的那一份，"
                 "或以 ./run.sh --lib <安裝前綴> 啟動")
 IMAGE_HINT = "請載入 iwave_rx_stft-v1.0.3-xA4.rbf（bladeRF-cli -l <檔案>）"

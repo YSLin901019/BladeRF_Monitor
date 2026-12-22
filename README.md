@@ -19,9 +19,9 @@
 ./run.sh --lib ../iWave_bladeRF2_rx_FPGA/.build/host-install
 ```
 
-也可以在網頁「總覽」的「改用其他 libbladeRF」直接切換：先在另一個程序試載，可用才切換，Monitor 重新啟動幾秒後會接回原本的裝置。
+也可以在網頁「版本管理」的「改用其他 libbladeRF」直接切換：先在另一個程序試載，可用才切換，Monitor 重新啟動幾秒後會接回原本的裝置。
 選擇存在 `data/library.json`，下次啟動沿用；有給 `--lib` 時以 `--lib` 為準，選的那份不能用時改用系統安裝的。
-要連 FPGA 影像一起換，請用「版本管理」頁（見下方「更換 FPGA 影像」）。
+要連 FPGA 影像一起換，請用同一頁的「影像與燒錄」（見下方「更換 FPGA 影像」）。
 清單包含系統安裝的、`--lib` 指定過的、下面建置的各發行版本，以及旁邊專案的 `.build/host-install` 與 release 套件；不會更動系統安裝的檔案。
 
 要能選所有發行版本，先執行一次（需要 docker，每版約 5 秒，已建置的會跳過）；也可以在「版本管理」頁逐版按「建置」：
@@ -38,7 +38,7 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 ```
 
 `--lib` 必須是第一個參數，可以是 iWaveRx 的安裝前綴（`lib/` 與 `python/` 會一起使用），
-或 `libbladeRF.so` 所在的目錄（Python binding 用系統安裝的）。實際載入的版本與檔案印在啟動訊息，也列在「總覽」。
+或 `libbladeRF.so` 所在的目錄（Python binding 用系統安裝的）。實際載入的版本與檔案印在啟動訊息，也列在「版本管理」。
 
 > 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置，**包括更換 FPGA 影像與寫入 flash**。不需要從其他電腦操作時請加 `--host 127.0.0.1`。
 
@@ -76,7 +76,8 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 | 頁面 | 內容 |
 |---|---|
-| 總覽 | 連接／釋放裝置；裝置資訊（型號、序號、USB、FPGA 容量、Flash、iWaveRx 能力、RFIC 溫度、功耗與供電來源）、軟體／韌體版本（FX3 韌體、FPGA、libbladeRF 版本與實際載入的檔案、Python binding、numpy、Python）、主機；RX 能力範圍、目前 RX 狀態、spur 校正；**FPGA 資源**（ALM／M10K／DSP 用量、各區塊、各版影像比較）；最近任務 |
+| 總覽 | 基本操作、主要功能（目前版本不支援的變暗並說明原因）、更新資訊與好用連結。不顯示即時數字；內容在 `static/dash.js`，新增功能時一起更新 |
+| 版本管理 | **裝置與 libbladeRF**：連接／釋放裝置，型號、序號、USB、FPGA 容量、iWaveRx 能力、溫度與供電，FX3 韌體、FPGA 與各軟體版本，切換 libbladeRF，目前 RX 狀態、能力範圍、spur 校正與主機；**影像與燒錄**：掃描到的所有 iWaveRx 影像、各版的功能與配對的 libbladeRF，載入 RAM 或寫入 flash、建置缺少的 libbladeRF；**FPGA 資源**：ALM／M10K／DSP 用量、各區塊、各版影像比較 |
 
 **單一功能測試：一次只測 bladeRF 的一項功能**
 
@@ -107,7 +108,6 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 | 頁面 | 內容 |
 |---|---|
-| 版本管理 | 列出掃描到的所有 iWaveRx 影像、各版的功能與配對的 libbladeRF；載入 RAM 或寫入 flash、建置缺少的 libbladeRF、切換 libbladeRF |
 | 顯示設定 | 更新間隔、趨勢圖時間範圍、色階與頻譜縱軸範圍（存在瀏覽器） |
 
 各功能頁只放設定與訊號結果。頁面上方有一列摘要（狀態、速度、成功率、錯誤、警告、CPU），按「效能監控 →」到對應的效能頁；點上方列的任務狀態也會過去。
@@ -123,7 +123,7 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 ## 操作
 
-1. 「總覽」按「連接」（或上方裝置選單）選一片 bladeRF。
+1. 「版本管理」按「連接」（或上方裝置選單）選一片 bladeRF。
 2. 單純看掃頻或 IQ：到「即時 Sweep」或「IQ 擷取」設定後按開始；次數／循環填 0 表示一直跑。
 3. 比較配置：到「任務串」排好步驟執行，在「複合效能監控」看切換損失，換一種配置（例如切換方式或 Wi-Fi 頻道數）再執行一次，
    到「歷史紀錄」勾選這幾筆按「比較勾選的紀錄」。
@@ -132,7 +132,7 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 ### 更換 FPGA 影像
 
-「版本管理」頁掃描 Monitor 所在的**父層資料夾**，把找到的影像都列出來：
+「版本管理」的「影像與燒錄」掃描 Monitor 所在的**父層資料夾**，把找到的影像都列出來：
 
 - 各專案工作目錄的 `fpga/images/`，以及解開的 release 套件；
 - 各專案 git 紀錄中**所有分支與標籤**的 `fpga/images/`。不必切換分支，也不會更動那個專案。
@@ -222,7 +222,7 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r require
 
 沒裝這些套件時其他頁面照常使用，只有這一頁會說明缺什麼。torch、HailoRT、Ultralytics 都是選用：沒有 torch 時 STFT 改用 numpy，沒有 HailoRT 時不能跑 `.hef`。
 
-- 開始辨識時會自動借用「總覽」連接的裝置，停止後接回；期間其他頁面不能執行任務。上方列的「停止任務」也能停止辨識。
+- 開始辨識時會自動借用「版本管理」連接的裝置，停止後接回；期間其他頁面不能執行任務。上方列的「停止任務」也能停止辨識。
 - 模型放 `model/`，在「模型」的「模型檔」選單選擇，辨識中切換會自動重新啟動；放入新檔後，沒在辨識時約 15 秒內會出現在選單。另外會列出 `models/` 與 `/usr/share/hailo-models`，其他目錄用 `--model-dir` 指定（可重複）。預設不選模型，選過的會記住。
 - 啟動參數：`--yolo-source`、`--yolo-model`、`--yolo-autostart`（啟動後直接開始辨識）。
 - 多頻點偵測的全螢幕版面在 `/detections`，網址參數可固定顯示方式，例如 `/detections?mode=last_hit&max=8`。
@@ -232,7 +232,7 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r require
 
 ### FPGA 資源
 
-FPGA 不會回報用量。顯示的是影像編譯時固定的配置，取自 Quartus 報告（`bladerf_monitor/fpga_images.json`），
+在「版本管理」的「FPGA 資源」。FPGA 不會回報用量。顯示的是影像編譯時固定的配置，取自 Quartus 報告（`bladerf_monitor/fpga_images.json`），
 依裝置的能力位元辨識影像，也可以手動指定；不在表內的影像顯示未知。
 v1.3.0 與 v1.4.0 的能力位元相同，會同時列出並顯示 v1.4.0 的用量。有新影像時，用
 `tools/fpga_resources.py <xxx.fit.rpt>` 產生分區資料加進表內。

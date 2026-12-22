@@ -17,7 +17,7 @@ SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
     const context = vm.createContext({ location: { pathname: "/", search: "" }, document: {}, structuredClone,
       localStorage: { getItem: () => null, setItem: () => {} } });
-    for (const name of ["help", "fpga", "wifi", "lab", "versions", "charts", "yolo-help", "yolo", "perf", "app"]) {
+    for (const name of ["help", "fpga", "wifi", "lab", "versions", "charts", "yolo-help", "yolo", "perf", "dash", "app"]) {
       const text = fs.readFileSync(`${dir}/${name}.js`, "utf8");
       vm.runInContext(name === "app" ? text.slice(0, text.indexOf("(async function init()")) : text, context);
     }
@@ -78,7 +78,7 @@ class PerfPageTest(unittest.TestCase):
         return json.loads(done.stdout)
 
     def test_every_id_exists(self):
-        for name in ("perf.js", "app.js", "wifi.js", "yolo.js"):
+        for name in ("perf.js", "app.js", "wifi.js", "yolo.js", "versions.js"):
             text = (STATIC / name).read_text(encoding="utf-8")
             used = set(re.findall(r'["`]#([a-z][\w-]+)["`]', text)) - {"yolo", "set-"}      # location.hash、設定欄位的前綴
             used = {i for i in used if not re.fullmatch(r"[0-9a-f]{6}", i)}
@@ -94,7 +94,35 @@ class PerfPageTest(unittest.TestCase):
         self.assertEqual(groups["single"], ["sweep", "iq", "stft", "wifi", "perf"])
         self.assertEqual(groups["composite"], ["chain", "yolo", "cperf"])
         strips = set(re.findall(r'data-strip="(\w+)"', self.html))
-        self.assertEqual(strips, {"dash", "sweep", "iq", "stft", "wifi", "chain", "yolo"})
+        self.assertEqual(strips, {"sweep", "iq", "stft", "wifi", "chain", "yolo"})
+
+    def test_versions_sit_below_the_overview(self):
+        nav = self.html[self.html.index('<nav id="nav"'):self.html.index("</nav>")]
+        self.assertEqual(re.findall(r'data-page="(\w+)"', nav)[:2], ["dash", "versions"])
+
+    def test_overview_only_introduces_the_program(self):
+        def page(name):
+            start = self.html.index(f'id="page-{name}"')
+            return self.html[start:self.html.index("</section>", start)]
+        moved = ["dev-info", "dev-cards", "ver-info", "lib-select", "host-info", "range-info", "rx-info", "cal-info", "fpga-panel", "btn-release"]
+        for name in moved:
+            self.assertNotIn(f'id="{name}"', page("dash"))
+            self.assertIn(f'id="{name}"', page("versions"))
+        self.assertEqual(re.findall(r'data-view="(\w+)"', page("versions")), self.run_js("VERSION_VIEWS"))
+
+    def test_overview_content_points_to_real_pages(self):
+        pages = set(re.findall(r'id="page-(\w+)"', self.html))
+        features, guide, updates, links = self.run_js("[Object.keys(FEATURES), GUIDE, UPDATES, LINKS]")
+        self.assertEqual(set(features), pages - {"dash", "settings"})
+        targets = {row[3] for row in guide} | {target for _, items in updates for _, target in items}
+        targets |= set(re.findall(r'data-goto="([^"]+)"', self.html))
+        self.assertLessEqual({t.split(":")[0] for t in targets}, pages)
+        self.assertLessEqual({t.split(":")[1] for t in targets if ":" in t}, set(self.run_js("VERSION_VIEWS")))
+        dates = [date for date, _ in updates]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        for _, items in links:
+            for _, href, _ in items:
+                self.assertRegex(href, r"^(https://|/detections$)")
 
     def test_marked_elements_have_help(self):
         keys = sorted(set(re.findall(r'data-help="([^"]+)"', self.html)))

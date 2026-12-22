@@ -203,7 +203,7 @@ async function refreshSystem() {
   $("#sys-temp").textContent = l.temp == null ? "-" : `${l.temp.toFixed(1)}°C`;
   $("#sys-mem").textContent = l.mem == null ? "-" : `${l.mem.toFixed(0)}%`;
   $("#sys-load").textContent = l.load == null ? "-" : l.load.toFixed(2);
-  if (state.page === "dash") { renderHost(); renderVersions(); }
+  if (state.page === "versions" && versionView() === "device") renderVersionPage();
   renderLoad();
   renderStrip();
   renderLiveDots();
@@ -385,7 +385,7 @@ function renderDevices() {
   }
   renderDeviceInfo();
   $$(".need-device").forEach((n) => {
-    n.textContent = lentTo() ? `bladeRF 正由 ${lentTo()}使用，停止後會自動接回。` : state.serial ? "" : "尚未連接裝置：請到「總覽」連接一片 bladeRF。其他程式要使用前請先釋放。";
+    n.textContent = lentTo() ? `bladeRF 正由 ${lentTo()}使用，停止後會自動接回。` : state.serial ? "" : "尚未連接裝置：請到「版本管理」連接一片 bladeRF。其他程式要使用前請先釋放。";
   });
 }
 
@@ -535,7 +535,7 @@ function showPage(page) {
 
 function renderPage(full = false) {
   const page = state.page;
-  if (page === "dash") { renderHost(); renderVersions(); renderDeviceInfo(); renderFpga(); renderRecent(); }
+  if (page === "dash") renderDash();
   if (page === "sweep" && full) { drawSpectrum(); drawWaterfall(); }
   if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
   if (page === "lab" && full) renderLab();
@@ -805,7 +805,7 @@ function stftChain() {
 }
 
 async function start(chain, source, label) {
-  if (!state.serial) throw new Error("請先在「總覽」連接裝置");
+  if (!state.serial) throw new Error("請先在「版本管理」連接裝置");
   const status = await device("start", { chain, source, label });
   resetPlots();
   applyStatus(status);
@@ -1733,17 +1733,9 @@ async function refreshHistory() {
   const ids = new Set(state.history.map((r) => r.id));
   for (const id of state.histSelected) if (!ids.has(id)) state.histSelected.delete(id);
   renderHistoryList();
-  renderRecent();
 }
 
 const runCycle = (run) => cycleRow(run)?.avg_ms;
-function renderRecent() {
-  fillTable($("#recent-runs"), ["時間", "來源", "說明", ["循環", "num"], ["平均循環 ms", "num"]],
-    state.history.slice(0, 8).map((run) => Object.assign([stamp(run.started_at), SOURCE_NAMES[run.source] || run.source,
-      run.label || `${run.chain?.steps.length || 0} 個步驟`, run.cycles, ms(runCycle(run))],
-    { rowClass: "click", onclick: () => { state.histView = { id: run.id }; showPage("history"); } })), "尚無紀錄");
-}
-
 function renderHistoryList() {
   const filter = $("#hist-filter").value;
   const runs = state.history.filter((r) => !filter || r.source === filter);
@@ -1952,7 +1944,7 @@ function redrawAll() {
 function bind() {
   bindHelp();
   $$("#nav button").forEach((b) => { b.onclick = () => showPage(b.dataset.page); });
-  $$("[data-goto]").forEach((b) => { b.onclick = () => showPage(b.dataset.goto); });
+  $$("[data-goto]").forEach((b) => { b.onclick = () => goTo(b.dataset.goto); });
   $$(".menu").forEach((menu) => menu.addEventListener("toggle", () => {
     if (menu.open) refreshDevices().catch((e) => toast(e.message));
   }));
@@ -2051,6 +2043,7 @@ function bind() {
   bindEnvironment();
   bindLab();
   bindVersions();
+  bindDash();
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
   $("#sweep-step").onchange = (e) => {

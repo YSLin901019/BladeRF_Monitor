@@ -413,3 +413,36 @@ nav button.dim::after { content: "不支援"; margin-left: auto; font-size: 10px
 #ver-log { white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin: 6px 0 0; }
 .progress.wait i { width: 30% !important; animation: slide 1.4s infinite ease-in-out; }
 @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+
+/* ---------- 版本管理的分頁 ---------- */
+.gauto { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+#page-versions:not([data-view=device]) .in-device, #page-versions:not([data-view=images]) .in-images, #page-versions:not([data-view=fpga]) .in-fpga { display: none; }
+
+/* ---------- 總覽 ---------- */
+.dashcols { grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); align-items: start; }
+#page-dash h4 { margin: 14px 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+#page-dash h3 + div > h4:first-child { margin-top: 0; }
+#page-dash ul, #page-dash ol { margin: 0; padding: 0; list-style: none; }
+.guide { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.guide li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; }
+.guide .no { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #04121d; font-size: 12px; font-weight: 700; line-height: 22px; text-align: center; }
+.guide p { margin: 0; flex: 1; line-height: 1.6; }
+#page-dash .tips { margin-top: 12px; line-height: 1.8; }
+.tips li::before, .update li::before { content: "·"; margin-right: 6px; color: var(--muted); }
+.features { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.feature { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; text-align: left; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.feature:hover, .feature:focus-visible { border-color: var(--accent); }
+.feature > span:last-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; line-height: 1.5; }
+.feature .ico { flex: none; width: 20px; color: var(--accent); font-size: 16px; text-align: center; }
+.feature.off b, .feature.off .ico, .feature.off .hint:not(.warn) { opacity: .5; }
+.update { font-size: 13px; }
+.update + .update, #dash-updates details { margin-top: 12px; }
+#dash-updates details .update { margin-top: 10px; }
+.update time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.update li { display: flex; margin-top: 4px; line-height: 1.5; }
+.plain { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.plain:hover, .plain:focus-visible { color: var(--accent); text-decoration: underline; }
+.links li { margin-top: 6px; font-size: 13px; }
+.links a { color: var(--accent); }
+.links .hint { display: block; }
+@media (max-width: 1100px) { .dashcols { grid-template-columns: minmax(0, 1fr); } }

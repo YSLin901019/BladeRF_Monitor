@@ -19,7 +19,7 @@ const YOLO_HELP = {
   // ── 資料來源 ──
   "source.type": h("來源", "bladeRF（IQ）：實機擷取 IQ，由本程式做 STFT。\nbladeRF FPGA 時頻圖：v1.0.3 時頻圖影像在 FPGA 內算好 STFT，直接收時頻圖；板子要載入 iwave_rx_stft 影像，並用同版的 libbladeRF。\n模擬 IQ：程式合成雜訊＋寬頻週期突發（像影像鏈路）＋窄頻跳頻（像遙控），沒有硬體也能跑完整流程。\nIQ 檔案：重播 data/yolo/iq/ 的錄音。\n時頻圖檔案：直接讀 data/yolo/spectrogram/*.npy（dB），跳過 STFT。\n改了會自動重啟。"),
   "source.file": h("檔案", "要重播的檔案。IQ 檔放 data/yolo/iq/，時頻圖檔放 data/yolo/spectrogram/。頁面上方「儲存這筆」存下的檔案也會出現在這裡。"),
-  "source.serial": h("bladeRF 序號", "辨識要用哪一片 bladeRF。「目前連接的裝置」＝「總覽」連接的那一片；都沒連接時用找到的第一片。\n辨識期間裝置由 YOLO 使用，其他頁面不能執行任務；停止後自動接回。"),
+  "source.serial": h("bladeRF 序號", "辨識要用哪一片 bladeRF。「目前連接的裝置」＝「版本管理」連接的那一片；都沒連接時用找到的第一片。\n辨識期間裝置由 YOLO 使用，其他頁面不能執行任務；停止後自動接回。"),
   "source.pipelined": h("擷取與處理分執行緒", "開：擷取執行緒持續收資料放進佇列，處理執行緒同時做 STFT／推論，吞吐量較高，但兩者會互搶 CPU。\n關：擷取完一張才處理一張，各段耗時互不干擾，適合單獨量測每段的成本。"),
   "source.queue_depth": h("佇列深度", "擷取與處理之間最多暫存幾張。滿了就丟掉最舊的，計入「丟棄」。越深越不容易丟，但「佇列等待」與端到端延遲會變長。"),
   "source.realtime": h("依擷取時長節流", "模擬／檔案來源每張至少間隔一個擷取時長（約 15.36 ms），模擬實機收資料的速度。關掉則全速送資料，用來量測處理的極限速度。"),

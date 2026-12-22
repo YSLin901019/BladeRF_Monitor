@@ -36,6 +36,7 @@ function whyNot(type, info = state.info) {
 
 /** 不支援的頁面與按鈕都留在畫面上：變暗、不能操作，並寫明原因與去哪裡更換。 */
 function renderAvailable() {
+  if (state.page === "dash") renderDash();
   for (const button of $$("#nav button")) {
     const why = whyNot(button.dataset.page);
     button.classList.toggle("dim", Boolean(why));   // 仍可點進去看說明
@@ -51,11 +52,20 @@ function renderAvailable() {
     const why = whyNot(note.dataset.note);
     note.hidden = !why;
     note.replaceChildren(...(why ? [el("b", {}, `目前不支援：${FEATURE_NAMES[note.dataset.note]}`), el("span", {}, `${why}。`),
-      el("button", { className: "btn sm", onclick: () => showPage("versions") }, "到版本管理更換")] : []));
+      el("button", { className: "btn sm", onclick: () => goTo("versions:images") }, "到版本管理更換")] : []));
   }
 }
 
 // ── 版本管理頁 ──────────────────────────────────────────
+const VERSION_VIEWS = ["device", "images", "fpga"];
+const versionView = () => VERSION_VIEWS.includes(ver.view ||= readStorage("versionView").name) ? ver.view : "device";
+/** 切換分頁：裝置與 libbladeRF、影像與燒錄、FPGA 資源。會記住，Monitor 重新啟動後也留在同一個分頁。 */
+function setVersionView(view) {
+  ver.view = view;
+  writeStorage("versionView", { name: view });
+  if (state.page === "versions") renderVersionPage();
+}
+
 const verBoard = () => state.devices.find((d) => d.serial === ver.board);
 /** 板子的 FPGA 是 A4 或 A9；沒連接過的板子不知道，由載入程式核對。 */
 const verSize = () => {
@@ -96,6 +106,16 @@ function renderVersionPage() {
   $("#ver-live").hidden = !ver.job?.running;
   if (state.page !== "versions") return;
   renderVersionJob();
+  const view = versionView();
+  $("#page-versions").dataset.view = view;
+  $$("#ver-view button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+  if (view === "device") { renderHost(); renderVersions(); renderDeviceInfo(); }
+  else if (view === "fpga") renderFpga();
+  else renderImages();
+}
+
+/** 影像與燒錄：板子、載入選項、支援的版本與掃描到的專案。 */
+function renderImages() {
   const present = state.devices.filter((d) => d.present);
   if (!present.some((d) => d.serial === ver.board)) ver.board = state.serial || present[0]?.serial || "";
   const select = $("#ver-board");
@@ -168,7 +188,7 @@ function renderVersionJob() {
   $("#ver-progress").classList.toggle("wait", job.running && job.percent == null);
   $("#ver-progress i").style.width = `${job.running ? job.percent ?? 0 : job.error ? 0 : 100}%`;
   const note = job.error ? job.error : job.running && job.target === "flash" ? "寫入中請不要拔掉板子或關閉電腦"
-    : !job.running && job.kind === "load" && job.targets.at(-1) === "flash" ? "已寫入 flash。拔掉板子的電源再接回後生效；之後如果提示版本不相符，請在「總覽」切換 libbladeRF。" : "";
+    : !job.running && job.kind === "load" && job.targets.at(-1) === "flash" ? "已寫入 flash。拔掉板子的電源再接回後生效；之後如果提示版本不相符，請在「裝置與 libbladeRF」切換 libbladeRF。" : "";
   $("#ver-job-error").textContent = note;
   $("#ver-log").textContent = job.log.join("\n") || "—";
 }
@@ -230,5 +250,6 @@ function bindVersions() {
     $(id).onchange = () => writeStorage("versions", { switch: $("#ver-switch").checked, alsoRam: $("#ver-also-ram").checked });
   }
   $("#ver-board").onchange = (e) => { ver.board = e.target.value; e.target.blur(); renderVersionPage(); };
+  $$("#ver-view button").forEach((b) => { b.onclick = () => setVersionView(b.dataset.view); });
   $("#ver-rescan").onclick = guard(() => refreshVersions(true));
 }

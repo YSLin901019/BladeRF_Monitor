@@ -453,13 +453,13 @@ function headline(live) {
 /** 一頁的效能列要顯示什麼。cells 是 [標籤, 文字, 樣式]。 */
 function stripData(page) {
   const live = state.live, active = Boolean(live?.started_at);
-  const mine = page === "dash" ? active : active && SOURCE_PAGES[live.source] === page;
+  const mine = active && SOURCE_PAGES[live.source] === page;
   const cpu = ["CPU 使用率", state.system?.load.cpu == null ? "—" : `${fx(state.system.load.cpu, 0)}%`];
-  if (page === "yolo" || (page === "dash" && yoloActive())) {
+  if (page === "yolo") {
     const { text, cls, cells } = Yolo.head();
-    return { pill: page === "dash" ? [`YOLO 辨識 · ${text === "—" ? "執行中" : text}`, cls || "run"] : [text, cls], cells: page === "dash" ? [cpu] : [...cells, cpu], target: "cperf", view: "yolo" };
+    return { pill: [text, cls], cells: [...cells, cpu], target: "cperf", view: "yolo" };
   }
-  const composite = page === "chain" || (page === "dash" && isChain(live));
+  const composite = page === "chain";
   const target = { target: composite ? "cperf" : "perf", view: composite ? "chain" : "" };
   if (!mine) {
     const busy = yoloActive() ? "YOLO 辨識" : state.running ? SOURCE_NAMES[state.source] : "";
@@ -467,7 +467,7 @@ function stripData(page) {
   }
   const [text, cls] = runState(live), rate = successRate(live), cycle = live.stats && cycleRow(live.stats);
   const errors = issueCount(live.issues, "error"), warnings = issueCount(live.issues, "warning");
-  return { pill: [page === "dash" ? `${SOURCE_NAMES[live.source]} · ${text}` : text, cls], cells: [
+  return { pill: [text, cls], cells: [
     ...(live.stats ? [headline(live)] : []),
     ["平均循環", cycle ? `${ms(cycle.avg_ms)} ms` : "—"],
     ["步驟成功率", rate == null ? "—" : `${fx(rate, rate === 100 ? 0 : 1)}%`, rate < 100 ? "bad" : ""],

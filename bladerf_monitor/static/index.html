@@ -25,6 +25,7 @@
   <nav id="nav" aria-label="主要功能">
     <div class="navgroup">
       <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
+      <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-single"><div class="navhead" id="nav-single" data-help="nav/single">單一功能測試</div>
       <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
@@ -43,45 +44,22 @@
       <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-system"><div class="navhead" id="nav-system" data-help="nav/system">系統</div>
-      <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
       <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
     </div>
   </nav>
 
   <main>
-    <!-- ======================= 總覽 ======================= -->
+    <!-- ======================= 總覽（內容在 dash.js） ======================= -->
     <section class="page active" id="page-dash">
-      <div class="row mb"><h2 style="margin:0">總覽</h2><div class="sp"></div>
-        <button class="btn sm" id="btn-refresh">↻ 重新查詢裝置</button>
-        <button class="btn sm danger" id="btn-release" data-help="sys/release" disabled>釋放裝置</button></div>
-      <div class="strip mb" data-strip="dash"></div>
-      <div class="grid g3">
-        <div class="panel"><h3>裝置資訊</h3><dl class="kv" id="dev-info"></dl><div id="dev-cards"></div></div>
-        <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl>
-          <div class="libpick mt"><label class="hint" for="lib-select" data-help="lib/select">改用其他 libbladeRF</label>
-            <div class="row"><select id="lib-select" data-help="lib/select"></select><button class="btn sm" id="lib-apply" disabled>切換並重新啟動</button></div>
-            <div class="hint" id="lib-note" aria-live="polite"></div></div></div>
-        <div class="panel"><h3>主機</h3><dl class="kv" id="host-info"></dl></div>
-      </div>
-      <div class="grid g3 mt">
-        <div class="panel"><h3>RX 能力範圍</h3><dl class="kv" id="range-info"></dl></div>
-        <div class="panel"><h3>目前 RX 狀態</h3><dl class="kv" id="rx-info"></dl></div>
-        <div class="panel"><h3>Spur 校正（flash）</h3><dl class="kv" id="cal-info"></dl></div>
-      </div>
-      <div class="panel mt" id="fpga-panel">
-        <h3>FPGA 資源（ALM / M10K / DSP） <span class="sp"></span>
-          <label class="hint" for="fpga-image" data-help="fpga/image">影像</label><select data-help="fpga/image" id="fpga-image" style="width:auto"></select></h3>
-        <div id="fpga-meters"></div>
-        <div class="hint warn mt" id="fpga-warn"></div>
-        <div class="hint mt">FPGA 沒有即時回報用量的功能：這是影像編譯時就固定的配置，來自 Quartus 報告。「使用中」只表示目前任務會用到的區塊，待命的區塊一樣占用資源。<span id="fpga-source"></span></div>
-        <div class="grid g2 mt">
-          <details><summary>各區塊用量與是否使用中</summary><div class="tblwrap mt" style="max-height:340px"><table id="fpga-blocks"></table></div></details>
-          <details><summary>各版影像比較</summary><div class="tblwrap mt"><table id="fpga-versions"></table></div></details>
+      <div class="mb"><h2 style="margin-bottom:4px">BladeRF Monitor <span class="hint mono" id="dash-version"></span></h2>
+        <div class="hint">在瀏覽器上測試 bladeRF 2.0 micro 的接收功能：單獨測一項，或組合成完整的任務，並量出每個環節花了多少時間。</div></div>
+      <div class="panel mb"><h3>開始使用</h3><ol class="guide" id="dash-guide"></ol><ul class="tips hint" id="dash-tips"></ul></div>
+      <div class="grid dashcols">
+        <div class="panel"><h3>主要功能</h3><div id="dash-features"></div></div>
+        <div class="grid" style="align-content:start">
+          <div class="panel"><h3>更新資訊</h3><div id="dash-updates"></div></div>
+          <div class="panel"><h3>好用連結</h3><div id="dash-links"></div></div>
         </div>
-      </div>
-      <div class="mt">
-        <div class="panel"><h3><span data-help="dash/recent">最近任務</span> <span class="sp"></span><button class="btn sm" data-goto="history">全部紀錄 →</button></h3>
-          <div class="tblwrap" style="max-height:210px"><table id="recent-runs"></table></div></div>
       </div>
     </section>
 
@@ -194,7 +172,7 @@
             <h3>解碼設定</h3>
             <div class="form" id="wifi-form"></div>
             <div class="calc mt" id="wifi-calc"></div>
-            <div class="hint warn" id="wifi-limit" hidden><span></span> <button class="link" data-goto="versions">到版本管理切換</button></div>
+            <div class="hint warn" id="wifi-limit" hidden><span></span> <button class="link" data-goto="versions:device">到版本管理切換</button></div>
             <div class="row mt">
               <button class="btn primary" id="wifi-start">▶ 開始解碼</button>
               <button class="btn danger" data-stop>■ 停止</button>
@@ -366,26 +344,61 @@
 
     <!-- ======================= 版本管理 ======================= -->
     <section class="page" id="page-versions">
-      <div class="row mb"><h2>版本管理</h2><div class="sp"></div>
-        <button class="btn sm" id="ver-rescan" data-help="versions/rescan">↻ 重新掃描</button></div>
+      <div class="row mb"><h2 style="margin:0">版本管理</h2>
+        <div class="tabs" id="ver-view" role="group" aria-label="版本管理">
+          <button data-view="device" data-help="versions/view-device">裝置與 libbladeRF</button><button data-view="images" data-help="versions/view-images">影像與燒錄</button><button data-view="fpga" data-help="versions/view-fpga">FPGA 資源</button></div>
+        <div class="sp"></div>
+        <button class="btn sm in-device" id="btn-refresh" data-help="versions/refresh">↻ 重新查詢裝置</button>
+        <button class="btn sm danger in-device" id="btn-release" data-help="sys/release" disabled>釋放裝置</button>
+        <button class="btn sm in-images" id="ver-rescan" data-help="versions/rescan">↻ 重新掃描</button></div>
       <div class="panel mb" id="ver-job" hidden><div class="row"><span class="mono" id="ver-job-text" role="status"></span></div>
         <div class="progress mt" id="ver-progress"><i></i></div>
         <div class="hint warn mt" id="ver-job-error"></div>
         <details class="mt"><summary>訊息</summary><pre class="mono hint" id="ver-log"></pre></details></div>
-      <div class="grid g2">
-        <div class="panel"><h3><span data-help="versions/board">板子</span> <span class="sp"></span>
-            <select id="ver-board" style="width:auto;max-width:100%" aria-label="要載入的 bladeRF" data-help="versions/board"></select></h3>
-          <dl class="kv" id="ver-board-info"></dl></div>
-        <div class="panel"><h3>載入選項</h3>
-          <div class="chkfield"><label class="chk" data-help="versions/switch"><input type="checkbox" id="ver-switch" checked>載入後改用配對的 libbladeRF（Monitor 會重新啟動）</label></div>
-          <div class="chkfield"><label class="chk" data-help="versions/also-ram"><input type="checkbox" id="ver-also-ram" checked>寫入 flash 後也載入 RAM，不必重新上電就能用</label></div>
-          <div class="hint mt">RAM：立即生效，斷電後恢復成 flash 內的影像。flash：每次上電自動載入，寫入前要輸入 FLASH 確認。</div>
-          <div class="hint warn mt" id="ver-busy"></div></div>
+      <div class="in-device">
+        <div class="grid g2">
+          <div class="panel"><h3>裝置</h3><dl class="kv" id="dev-info"></dl><div id="dev-cards"></div></div>
+          <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl>
+            <div class="libpick mt"><label class="hint" for="lib-select" data-help="lib/select">改用其他 libbladeRF</label>
+              <div class="row"><select id="lib-select" data-help="lib/select"></select><button class="btn sm" id="lib-apply" disabled>切換並重新啟動</button></div>
+              <div class="hint" id="lib-note" aria-live="polite"></div></div></div>
+        </div>
+        <div class="grid gauto mt">
+          <div class="panel"><h3>目前 RX 狀態</h3><dl class="kv" id="rx-info"></dl></div>
+          <div class="panel"><h3>RX 能力範圍</h3><dl class="kv" id="range-info"></dl></div>
+          <div class="panel"><h3>Spur 校正（flash）</h3><dl class="kv" id="cal-info"></dl></div>
+          <div class="panel"><h3>主機</h3><dl class="kv" id="host-info"></dl></div>
+        </div>
       </div>
-      <div class="panel mt"><h3><span data-help="versions/list">支援的版本</span> <span class="sp"></span><span class="hint" id="ver-note"></span></h3>
-        <div class="tblwrap"><table id="ver-table"></table></div></div>
-      <div class="panel mt"><h3><span data-help="versions/projects">掃描到的專案</span> <span class="sp"></span><span class="hint mono" id="ver-root"></span></h3>
-        <div class="tblwrap"><table id="ver-projects"></table></div></div>
+      <div class="in-images">
+        <div class="grid g2">
+          <div class="panel"><h3><span data-help="versions/board">板子</span> <span class="sp"></span>
+              <select id="ver-board" style="width:auto;max-width:100%" aria-label="要載入的 bladeRF" data-help="versions/board"></select></h3>
+            <dl class="kv" id="ver-board-info"></dl></div>
+          <div class="panel"><h3>載入選項</h3>
+            <div class="chkfield"><label class="chk" data-help="versions/switch"><input type="checkbox" id="ver-switch" checked>載入後改用配對的 libbladeRF（Monitor 會重新啟動）</label></div>
+            <div class="chkfield"><label class="chk" data-help="versions/also-ram"><input type="checkbox" id="ver-also-ram" checked>寫入 flash 後也載入 RAM，不必重新上電就能用</label></div>
+            <div class="hint mt">RAM：立即生效，斷電後恢復成 flash 內的影像。flash：每次上電自動載入，寫入前要輸入 FLASH 確認。</div>
+            <div class="hint warn mt" id="ver-busy"></div></div>
+        </div>
+        <div class="panel mt"><h3><span data-help="versions/list">支援的版本</span> <span class="sp"></span><span class="hint" id="ver-note"></span></h3>
+          <div class="tblwrap"><table id="ver-table"></table></div></div>
+        <div class="panel mt"><h3><span data-help="versions/projects">掃描到的專案</span> <span class="sp"></span><span class="hint mono" id="ver-root"></span></h3>
+          <div class="tblwrap"><table id="ver-projects"></table></div></div>
+      </div>
+      <div class="in-fpga">
+        <div class="panel" id="fpga-panel">
+          <h3>FPGA 資源（ALM / M10K / DSP） <span class="sp"></span>
+            <label class="hint" for="fpga-image" data-help="fpga/image">影像</label><select data-help="fpga/image" id="fpga-image" style="width:auto"></select></h3>
+          <div id="fpga-meters"></div>
+          <div class="hint warn mt" id="fpga-warn"></div>
+          <div class="hint mt">FPGA 沒有即時回報用量的功能：這是影像編譯時就固定的配置，來自 Quartus 報告。「使用中」只表示目前任務會用到的區塊，待命的區塊一樣占用資源。<span id="fpga-source"></span></div>
+          <div class="grid g2 mt">
+            <details open><summary>各區塊用量與是否使用中</summary><div class="tblwrap mt" style="max-height:340px"><table id="fpga-blocks"></table></div></details>
+            <details open><summary>各版影像比較</summary><div class="tblwrap mt"><table id="fpga-versions"></table></div></details>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- ======================= 任務串 ======================= -->
@@ -651,6 +664,7 @@
 <script src="lab.js"></script>
 <script src="versions.js"></script>
 <script src="perf.js"></script>
+<script src="dash.js"></script>
 <script src="charts.js"></script>
 <script src="yolo-help.js"></script>
 <script src="yolo.js"></script>

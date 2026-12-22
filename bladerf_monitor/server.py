@@ -38,6 +38,7 @@ STATIC_FILES = {
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
     "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
     "/perf.js": ("perf.js", "text/javascript; charset=utf-8"),
+    "/dash.js": ("dash.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/yolo.js": ("yolo.js", "text/javascript; charset=utf-8"),
     "/yolo-help.js": ("yolo-help.js", "text/javascript; charset=utf-8"),

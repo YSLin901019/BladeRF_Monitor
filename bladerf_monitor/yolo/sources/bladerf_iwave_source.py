@@ -27,10 +27,10 @@ def _iq_module():
         from bladerf import iwave_rx
     except Exception as exc:
         raise SourceError(f"這版 libbladeRF 沒有 iWaveRx（{exc}），請改用其他接收模式，"
-                          "或在「總覽」改用 iWaveRx 的 libbladeRF") from exc
+                          "或在「版本管理」改用 iWaveRx 的 libbladeRF") from exc
     if not all(library_iq_option(name, iwave_rx) for name in ("antenna", "sample_rate_hz")):
         raise SourceError("這版 libbladeRF 的 iWaveRx IQ 只有 76.8 MS/s、兩支天線同時收，YOLO 需要 61.44 MS/s 的 RX1。"
-                          "請改用其他接收模式，或在「總覽」改用較新的 libbladeRF")
+                          "請改用其他接收模式，或在「版本管理」改用較新的 libbladeRF")
     return iwave_rx
 
 
