@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from . import detector, dsp, library, noise
-from .recording import RATE_HZ
+from .recording import CLIP_LEVEL, RATE_HZ
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCK = int(0.025 * RATE_HZ) // detector.ALIGN * detector.ALIGN
@@ -37,14 +37,15 @@ RECEIVERS = {
 
 
 def receivers(centre_mhz: float, decode: dict) -> list[detector.Receiver]:
-    """這個中心頻率要開的接收器。decode 有 dji、dsss、ofdm 與 wifi_channels；不在頻段內的頻道略過。"""
+    """這個中心頻率要開的接收器。decode 有 dji、dsss、ofdm、wifi_channels 與 ofdm_shift；不在頻段內的頻道略過。"""
     plan = RECEIVERS.get(centre_mhz)
     if plan is None:
         return []
     out = [detector.Receiver("dji", i, mhz, centre_mhz) for i, mhz in enumerate(plan["dji"])] if decode["dji"] else []
     dsss = decode["dsss"] and plan["dsss"]
     if dsss or decode["ofdm"]:
-        out += [detector.Receiver("wifi", c, plan["wifi"][c], centre_mhz, dsss=dsss, ofdm=decode["ofdm"])
+        out += [detector.Receiver("wifi", c, plan["wifi"][c], centre_mhz, dsss=dsss, ofdm=decode["ofdm"],
+                                  ofdm_shift=decode.get("ofdm_shift", detector.OFDM_SHIFT))
                 for c in decode["wifi_channels"] if c in plan["wifi"]]
     return out
 
@@ -78,18 +79,26 @@ class Packet:
     complete: bool = True            # 視窗在錄製結束前收完
     target: str = ""                 # dji:<識別碼>、odid:<位址>；一般 Wi-Fi 是空字串
     snr_db: float | None = None
+    level_dbfs: float | None = None  # 訊號本身的強度，同頻寬的雜訊已扣掉
+    peak_dbfs: float | None = None   # I 或 Q 最大的絕對值；0 就是碰到滿刻度
+    clip_pct: float | None = None
+    gain_db: int = 0
     detail: dict = field(default_factory=dict)
 
 
 # ── 一塊的處理（在工作程序內） ─────────────────────────────
-def _snr(raw: np.ndarray, start: int, count: int, offset_hz: float, width_hz: float, floor: np.ndarray) -> float | None:
-    """封包功率對同頻寬雜訊的比，封包內容本身含有的雜訊已扣掉。"""
+def _measure(packet: Packet, raw: np.ndarray, start: int, count: int, offset_hz: float, width_hz: float, floor: np.ndarray) -> None:
+    """量封包的強度與 SNR（對同頻寬雜訊的比），封包內容本身含有的雜訊已扣掉。"""
     part = raw[max(0, start):max(0, start) + count]
     if len(part) < noise.BINS:
-        return None
+        return
     quiet = noise.band_power(floor, offset_hz, width_hz)
-    signal = noise.band_power(noise.power_bins(part), offset_hz, width_hz) - quiet
-    return 10 * float(np.log10(max(signal, quiet * 1e-3) / max(quiet, 1e-9)))
+    signal = max(noise.band_power(noise.power_bins(part), offset_hz, width_hz) - quiet, quiet * 1e-3, 1e-9)
+    largest = np.abs(part.astype(np.int32)).max(axis=1)
+    packet.snr_db = 10 * float(np.log10(signal / max(quiet, 1e-9)))
+    packet.level_dbfs = 10 * float(np.log10(signal / dsp.FULL_SCALE ** 2))
+    packet.peak_dbfs = 20 * float(np.log10(max(int(largest.max()), 1) / dsp.FULL_SCALE))
+    packet.clip_pct = float(np.mean(largest >= CLIP_LEVEL)) * 100
 
 
 def _decode(item, api) -> Packet:
@@ -126,7 +135,7 @@ def _decode(item, api) -> Packet:
     return packet
 
 
-# 量 SNR 的範圍：封包在接收器自己的樣本位置 → 76.8 MS/s 的（起點, 長度）
+# 量強度與 SNR 的範圍：封包在接收器自己的樣本位置 → 76.8 MS/s 的（起點, 長度）
 def _extent(item) -> tuple[int, int, float]:
     if item.phy == "dji":        # 視窗前有 256 點的餘裕；封包長 9 個符號，約 0.64 ms
         return round(item.time_s * RATE_HZ) + detector.DJI_PRE * 5, 9600 * 5, 15.36e6
@@ -175,10 +184,11 @@ def process(task: Task, api) -> dict:
     places = {("dji" if r.kind == "dji" else "wifi", r.channel): (r.mhz - r.centre_mhz) * 1e6 for r in task.receivers}
     for item in found:
         packet = _decode(item, api)
+        packet.gain_db = task.group[1]
         if task.floor is not None and (packet.decoded or item.phy == "dji"):
             at, count, width = _extent(item)
-            packet.snr_db = _snr(raw, at - start, count, places[("dji" if item.phy == "dji" else "wifi", item.channel)],
-                                 width, task.floor)
+            _measure(packet, raw, at - start, count, places[("dji" if item.phy == "dji" else "wifi", item.channel)],
+                     width, task.floor)
         out["packets"].append(packet)
     return out
 

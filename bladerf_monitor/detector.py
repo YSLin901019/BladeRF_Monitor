@@ -74,6 +74,7 @@ class Receiver:
     centre_mhz: float
     dsss: bool = False
     ofdm: bool = False
+    ofdm_shift: int = OFDM_SHIFT     # 每減 1，OFDM 偵測器的輸入加倍（v1.4.0 可設 8 到 15）
 
     @property
     def step(self) -> int:
@@ -398,7 +399,7 @@ def scan_block(raw: np.ndarray, first: int, own: tuple[int, int], receivers: lis
             items, counts[f"dji:{rx.channel}"] = detect_dji(*x, rx.channel, first // 5, narrow)
             found += items
             continue
-        outputs = [(5, WIFI_SHIFT)] * rx.dsss + [(3, OFDM_SHIFT)] * rx.ofdm
+        outputs = [(5, WIFI_SHIFT)] * rx.dsss + [(3, rx.ofdm_shift)] * rx.ofdm
         results = downconvert(raw, rx.step, outputs)
         if rx.dsss:
             found += detect_dsss(*results.pop(0), rx.channel, first // 5, narrow)

@@ -6,7 +6,9 @@ const LAB_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aa
 const LAB_PHY = { dji: "DJI", dsss: "DSSS", ofdm: "OFDM" };
 const LAB_PHY_COLORS = { dji: "#ffffff", dsss: "#ff5dd2", ofdm: "#7dffef" };   // 疊在瀑布圖上的標記，要和色階分得開
 const LAB_RATE = 76.8;                 // MS/s
+const LAB_OFDM_SHIFT = 12;             // iWaveRx 的預設值
 const LAB_LOG_ROWS = 200;
+const LAB_MAX_LEVELS = 80;             // 和 lab.py 的 MAX_LEVELS 相同
 const REC_BANDS = { "2.4": 2437, "5.8": 5765, "5.8v": 5786.5 };
 const LAB_WIFI = { 2437: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 5765: [149, 153, 157], 5786.5: [153, 157, 161] };
 
@@ -115,7 +117,7 @@ function selectRecording(id, render = true) {
   if (chosen) {
     const options = labChannels(), f = state.labForm;
     f.wifi_channels = f.wifi_channels.filter((c) => options.includes(c));
-    if (!f.wifi_channels.length && options.length) f.wifi_channels = [options.includes(6) ? 6 : options[0]];
+    if (!f.wifi_channels.length && options.length) f.wifi_channels = options.includes(6) ? [6] : options;   // 5 GHz 不知道發射源在哪個頻道，全部都收
     const latest = lab.results.find((r) => r.kind === "play" && r.recording.id === id);
     if (!lab.play && latest) guard(() => openPlay(latest.id))();
   }
@@ -167,12 +169,14 @@ function pollLab() {
 }
 
 // ── 表單 ────────────────────────────────────────────────
-const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], library: "auto", mode: "distance", background: "",
+const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], ofdm_shift: LAB_OFDM_SHIFT, library: "auto", mode: "distance", background: "",
   drop_db: 0, seed: 1, by: "drop", from: 0, to: 30, step: 3, snr_from: 20, snr_to: -6, reference: "auto", repeats: 1, scope: "packets", name: "" });
 const LAB_DECODE_SPECS = [
   { key: "dji", label: "DJI", kind: "check", help: "lab_dji" },
   { key: "dsss", label: "DSSS", kind: "check" }, { key: "ofdm", label: "OFDM", kind: "check" },
   { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", options: labChannels, max: () => labChannels().length, help: "lab_channels", cls: "full" },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", help: "lab_ofdm_shift", cls: "full",
+    options: [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, `${n}${n === LAB_OFDM_SHIFT ? "（預設，即時解碼使用）" : n < LAB_OFDM_SHIFT ? `（輸入 × ${2 ** (LAB_OFDM_SHIFT - n)}）` : `（輸入 ÷ ${2 ** (n - LAB_OFDM_SHIFT)}）`}`]) },
   { key: "library", label: "解碼用的 libbladeRF", kind: "select", help: "lab_library", cls: "full",
     options: () => [["auto", `自動${lab.decoders?.[0] ? `（${lab.decoders[0].version}）` : ""}`], ...(lab.decoders || []).map((d) => [d.id, `${d.name} · ${d.version}`])] },
 ];
@@ -198,7 +202,9 @@ const LAB_META_SPECS = [
   { key: "note", label: "備註", kind: "text", help: "rec_note", cls: "full" }];
 
 const labRecipe = (f) => ({ mode: f.mode, background: f.background || null, drop_db: f.drop_db, seed: f.seed });
-const labDecode = (f) => ({ dji: f.dji, dsss: f.dsss, ofdm: f.ofdm, wifi_channels: f.wifi_channels });
+const labDecode = (f) => ({ dji: f.dji, dsss: f.dsss, ofdm: f.ofdm, wifi_channels: f.wifi_channels, ofdm_shift: f.ofdm_shift });
+/** 較早的結果沒有記，都是用預設值。 */
+const shiftOf = (r) => r.decode?.ofdm_shift ?? LAB_OFDM_SHIFT;
 
 /** 測試點：從起點到終點，每隔 step 一個，含兩端。 */
 function levelValues(from, to, step) {
@@ -241,7 +247,7 @@ function renderLabCalc() {
   $("#lab-noise-calc").textContent = lab.view === "test" ? "" : dropNote(f.drop_db, f.mode);
   const levels = labLevels(f);
   const last = levels.at(-1);
-  $("#lab-test-calc").textContent = levels.length > 24 ? "▲ 測試點最多 24 個，請加大間隔" :
+  $("#lab-test-calc").textContent = levels.length > LAB_MAX_LEVELS ? `▲ 測試點最多 ${LAB_MAX_LEVELS} 個，請加大間隔` :
     `${levels.length} 個測試點 × ${f.repeats} 次` + (f.by === "drop" && levels.length ? `\n${dropNote(last, f.mode)}` : "");
   for (const id of ["#lab-play", "#lab-start"]) $(id).disabled = !ready || device;
   $("#lab-export").disabled = !ready || device || !f.drop_db;
@@ -362,8 +368,77 @@ function drawPlay() {
   ctx.fillRect(x(lab.cursor) - 1, p.t, 2, hgt);
 }
 
-const PLAY_PACKET_HEADERS = [["時間 s", "num"], "訊號", ["頻率 MHz", "num"], "結果", "目標", ["SNR dB", "num"], "內容"];
-const PLAY_GROUP_HEADERS = ["訊號", "頻道", ["解出", "num"], ["每秒", "num"], ["SNR dB", "num"], ["10–90%", "num"]];
+const PLAY_PACKET_HEADERS = [["時間 s", "num"], "訊號", ["頻率 MHz", "num"], "結果", "目標", ["強度 dBFS", "num"], ["SNR dB", "num"], "內容"];
+const PLAY_GROUP_HEADERS = ["訊號", "頻道", ["解出", "num"], ["每秒", "num"], ["強度 dBFS", "num"], ["扣除增益 dB", "num"],
+  ["封包削波 %", "num"], ["SNR dB", "num"]];
+/** 中位數，括號內是 10–90% 的範圍。 */
+const spread = (mid, low, high) => fx(mid, 1) + (low == null ? "" : ` (${fx(low, 1)} … ${fx(high, 1)})`);
+
+/** 無人機（DJI 與 RID）解出的封包，且量過強度；較早的結果沒有強度。 */
+const strengthPackets = (play) => (play?.packets || []).filter((k) => k.decoded && k.target && k.level_dbfs != null);
+const median = (values) => { const v = [...values].sort((a, b) => a - b), n = v.length; return n ? (v[(n - 1) >> 1] + v[n >> 1]) / 2 : null; };
+
+/** 每個無人機封包一點：橫軸時間、縱軸強度或 SNR。 */
+function drawStrength() {
+  const canvas = $("#lab-strength"), { ctx, width, height } = prepare(canvas), p = { l: 46, r: 12, t: 12, b: 24 };
+  const w = width - p.l - p.r, hgt = height - p.t - p.b, field = $("#lab-strength-unit").value;
+  const packets = strengthPackets(lab.play);
+  canvas._marks = null;
+  $("#lab-strength-csv").disabled = !packets.length;
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = css("--muted");
+  const names = new Map(lab.play?.groups.map((g) => [g.key, groupName(g)]) || []), keys = [...new Set(packets.map((k) => k.key))];
+  $("#lab-strength-legend").replaceChildren(...keys.map((key, i) => el("span", {}, swatch(LAB_COLORS[i % 8], names.get(key) || key), " ")));
+  if (!packets.length) {
+    ctx.textAlign = "center";
+    ctx.fillText(!lab.play ? "尚未回放" : lab.play.packets.some((k) => k.target) ? "這筆結果沒有強度資料，請重新回放一次" : "沒有解出無人機的封包", width / 2, height / 2);
+    return;
+  }
+  const values = packets.map((k) => k[field]), low = Math.min(...values), high = Math.max(...values);
+  const pad = Math.max(2, (high - low) * 0.15), lo = low - pad, hi = high + pad, total = lab.play.duration_s;
+  const x = (t) => p.l + w * t / total, y = (v) => p.t + hgt * (hi - v) / (hi - lo);
+  const step = niceStep(hi - lo, 4);
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(p.l, y(v)); ctx.lineTo(width - p.r, y(v)); ctx.stroke();
+    ctx.textAlign = "right";
+    ctx.fillText(+v.toFixed(2), p.l - 6, y(v));
+  }
+  ctx.textAlign = "center";
+  const every = niceStep(total, Math.max(2, w / 90));
+  for (let t = 0; t <= total + 1e-9; t += every) ctx.fillText(`${+t.toFixed(3)} s`, Math.min(x(t), width - 16), height - 9);
+  for (const k of packets) {
+    ctx.globalAlpha = k.t <= lab.cursor ? 0.85 : 0.2;
+    ctx.fillStyle = LAB_COLORS[keys.indexOf(k.key) % 8];
+    ctx.beginPath(); ctx.arc(x(k.t), y(k[field]), 3, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = css("--accent");
+  ctx.fillRect(x(lab.cursor) - 1, p.t, 2, hgt);
+  canvas._marks = packets.map((k) => ({ px: x(k.t), py: y(k[field]), k, name: names.get(k.key) || k.key }));
+}
+
+function strengthHover(event) {
+  const near = (event.target._marks || []).map((m) => ({ ...m, d: Math.hypot(m.px - event.offsetX, m.py - event.offsetY) }))
+    .reduce((a, b) => !a || b.d < a.d ? b : a, null);
+  if (!near || near.d > 30) { tooltip(null); return; }
+  const { k } = near;
+  tooltip(event, [near.name, `${fx(k.t, 4)} s · ${LAB_PHY[k.phy]} · ${k.mhz} MHz`,
+    `強度 ${fx(k.level_dbfs, 1)} dBFS（增益 ${k.gain_db} dB，扣除後 ${fx(k.level_dbfs - k.gain_db, 1)} dB）`,
+    `峰值 ${fx(k.peak_dbfs, 1)} dBFS · 削波 ${fx(k.clip_pct, 2)}%`, `SNR ${fx(k.snr_db, 1)} dB`].join("\n"));
+}
+
+/** 每個無人機封包一列的強度紀錄；t_s 是錄製開始後的秒數。 */
+function strengthCsv() {
+  const play = lab.play, from = play.recording;
+  const rows = [["recording", "distance_m", "drop_db", "mode", "t_s", "signal", "channel", "mhz", "target", "serial", "gain_db", "level_dbfs", "level_minus_gain_db",
+    "peak_dbfs", "clip_pct", "snr_db"]];
+  const serials = new Map(play.groups.map((g) => [g.key, g.names?.[0]]));
+  for (const k of strengthPackets(play)) rows.push([from.name, from.distance_m, play.recipe.drop_db, play.recipe.mode, k.t, k.phy, k.channel, k.mhz, k.target,
+    serials.get(k.key), k.gain_db, k.level_dbfs, k.level_dbfs - k.gain_db, k.peak_dbfs, k.clip_pct, k.snr_db].map((v) => typeof v === "number" ? +v.toFixed(7) : v));
+  return csvText(rows);
+}
 
 function packetText(k) {
   const d = k.detail;
@@ -376,6 +451,7 @@ const packetTarget = (k) => !k.decoded ? "" : k.phy === "dji" ? k.target.slice(4
 function renderPlay() {
   const play = lab.play;
   drawPlay();
+  drawStrength();
   $("#lab-cursor").max = play?.duration_s || 1;
   $("#lab-cursor").value = lab.cursor;
   $("#lab-cursor").disabled = $("#lab-toggle").disabled = !play;
@@ -391,13 +467,16 @@ function renderPlay() {
   fillTiles($("#lab-tiles"), play ? [
     ["DJI 解出", djiOk, "個", { sub: `偵測到 ${dji} · ${fx(djiOk / seconds, 2)} 個/s` }],
     ["RID 解出", rid, "個", { sub: `${fx(rid / seconds, 2)} 個/s` }],
+    ["RID 強度", fx(median(strengthPackets(play).filter((k) => k.phy !== "dji" && k.t <= lab.cursor).map((k) => k.level_dbfs)), 1), "dBFS", { sub: "中位數" }],
     ["一般 Wi-Fi 解出", count((k) => k.phy !== "dji" && !k.target), "個"],
     ["目標數", new Set(seen.filter((k) => k.decoded && k.target && k.target !== "dji:").map((k) => k.target)).size, "個"],
     ["回放削波", fx(play.clip_pct, 3), "%", { bad: play.clip_pct > 0.1 }],
   ] : [], "尚未回放");
   const rows = seen.slice(-LAB_LOG_ROWS).reverse().map((k) => {
     const cells = [fx(k.t, 4), `${LAB_PHY[k.phy]}${k.phy === "dji" ? "" : ` ch ${k.channel}`}`, k.mhz,
-      k.decoded ? { v: "解出", cls: "good" } : { v: "解不開", cls: "bad" }, packetTarget(k), fx(k.snr_db, 1), { v: packetText(k), cls: "fold" }];
+      k.decoded ? { v: "解出", cls: "good" } : { v: "解不開", cls: "bad" }, packetTarget(k),
+      { v: fx(k.level_dbfs, 1), title: k.level_dbfs == null ? "" : `峰值 ${fx(k.peak_dbfs, 1)} dBFS · 削波 ${fx(k.clip_pct, 2)}%`, cls: k.clip_pct > 0.1 ? "bad" : "" },
+      fx(k.snr_db, 1), { v: packetText(k), cls: "fold" }];
     cells.rowClass = "click";
     cells.onclick = () => { lab.playing = false; lab.cursor = k.t; renderPlay(); updatePreview(); };
     return cells;
@@ -405,7 +484,8 @@ function renderPlay() {
   fillTable($("#lab-packets"), PLAY_PACKET_HEADERS, rows, play ? "這個時間之前沒有封包" : "尚未回放");
   $("#lab-packets-note").textContent = play && play.packets_total > play.packets.length ? `封包太多，只列出前 ${play.packets.length} 個` : "";
   fillTable($("#lab-groups"), PLAY_GROUP_HEADERS, (play?.groups || []).map((g) => [groupName(g), g.phy === "dji" ? g.channels.length + " 個頻點" : g.channels.join("、"),
-    g.count, fx(g.count / play.duration_s, 2), fx(g.snr_db, 1), g.snr_low == null ? null : `${fx(g.snr_low, 1)}–${fx(g.snr_high, 1)}`]), play ? "沒有解出任何封包" : "尚未回放");
+    g.count, fx(g.count / play.duration_s, 2), spread(g.level_dbfs, g.level_low, g.level_high), fx(g.input_db, 1),
+    { v: fx(g.clip_pct, 2), cls: g.clip_pct > 0.1 ? "bad" : "" }, spread(g.snr_db, g.snr_low, g.snr_high)]), play ? "沒有解出任何封包" : "尚未回放");
   fillTable($("#lab-phys"), ["訊號", ["偵測", "num"], ["解出", "num"], ["解出比例", "num"], "說明"], Object.entries(play?.phys || {}).map(([phy, c]) => {
     const real = c.detected - c.noise - c.short;
     return [LAB_PHY[phy], real, c.decoded, real ? `${fx(c.decoded / real * 100, 1)}%` : "—",
@@ -470,6 +550,9 @@ function renderPreview() {
 const groupKind = (g) => g.phy === "dji" || g.target ? "target" : "wifi";
 const AXES = { snr: "SNR (dB)", drop: "SNR 降低 (dB)", distance: "等效距離 (m)" };
 
+/** 這個測試點的訊號強度：模擬距離時跟著衰減，只加雜訊時不變。 */
+const levelAt = (result, g, drop) => g.level_dbfs == null ? null : g.level_dbfs - (result.recipe.mode === "distance" ? drop : 0);
+
 /** 勾選的測試 × 訊號，一組一條線；顏色跟著線走，篩選時不變。 */
 function resultLines() {
   const out = [];
@@ -484,7 +567,7 @@ function resultLines() {
       const points = result.levels.map((level) => {
         const row = level.groups.find((r) => r.key === g.key);
         const x = lab.axis === "drop" ? level.drop_db : lab.axis === "snr" ? row.snr_db : far ? far * farther(level.drop_db) : null;
-        return { ...row, x, drop: level.drop_db, distance: far ? far * farther(level.drop_db) : null, clip: level.clip_pct };
+        return { ...row, x, drop: level.drop_db, level: levelAt(result, g, level.drop_db), distance: far ? far * farther(level.drop_db) : null, clip: level.clip_pct };
       });
       out.push({ key, result, group: g, name: groupName(g), points });
     }
@@ -564,7 +647,7 @@ function rateHover(event) {
 
 const RESULT_HEADERS = ["", "名稱", "種類", "執行時間", "錄製檔", ["距離 m", "num"], "加工", "解出的封包", "libbladeRF", ""];
 const COMPARE_HEADERS = ["結果", "訊號", ["距離 m", "num"], ["原始解出", "num"], ["每秒", "num"], ["原始 SNR", "num"], ["90% SNR", "num"], ["50% SNR", "num"], ["90% 等效距離 m", "num"]];
-const LEVEL_HEADERS = ["結果", "訊號", ["SNR 降低", "num"], ["SNR dB", "num"], ["偵測", "num"], ["解出", "num"], ["總數", "num"], ["解碼率", "num"], ["95% 區間", "num"], ["削波 %", "num"]];
+const LEVEL_HEADERS = ["結果", "訊號", ["SNR 降低", "num"], ["SNR dB", "num"], ["強度 dBFS", "num"], ["偵測", "num"], ["解出", "num"], ["總數", "num"], ["解碼率", "num"], ["95% 區間", "num"], ["削波 %", "num"]];
 
 function resultRow(r) {
   const box = el("input", { type: "checkbox", checked: lab.checked.has(r.id), ariaLabel: `比較 ${r.name}` });
@@ -583,7 +666,7 @@ function resultRow(r) {
   });
   const counts = Object.entries(r.phys).map(([phy, c]) => `${LAB_PHY[phy]} ${c.decoded}`).join(" · ");
   const how = r.kind === "test" ? `${r.recipe.mode === "add" ? "提高雜訊底" : "模擬距離"} · ${r.levels} 點` : r.recipe.drop_db ? `−${r.recipe.drop_db} dB` : "原始";
-  return [box, r.name, JOB_NAMES[r.kind], stamp(r.created), r.recording.name, r.recording.distance_m, how, counts || "—", r.library.version, rename];
+  return [box, r.name, JOB_NAMES[r.kind], stamp(r.created), r.recording.name, r.recording.distance_m, how + (shiftOf(r) === LAB_OFDM_SHIFT ? "" : ` · OFDM 縮放 ${shiftOf(r)}`), counts || "—", r.library.version, rename];
 }
 
 const swatch = (color, text) => el("span", {}, el("i", { className: "swatch", style: `background:${color || "transparent"}` }), text);
@@ -612,25 +695,29 @@ function renderCompareLab() {
   drawRates(lines);
   $("#lab-chart-note").textContent = lines.length > LAB_COLORS.length ? `一次最多畫 ${LAB_COLORS.length} 條線，其餘只列在表格` : "";
   fillTable($("#lab-compare"), COMPARE_HEADERS, compareRows(lines), "勾選上方的結果");
-  fillTable($("#lab-levels"), LEVEL_HEADERS, lines.flatMap((l) => l.points.map((p) => [swatch(l.color, l.result.name), l.name, p.drop, fx(p.snr_db, 1), p.detected, p.decoded, p.total,
+  fillTable($("#lab-levels"), LEVEL_HEADERS, lines.flatMap((l) => l.points.map((p) => [swatch(l.color, l.result.name), l.name, p.drop, fx(p.snr_db, 1), fx(p.level, 1), p.detected, p.decoded, p.total,
     `${fx(p.rate * 100, 1)}%`, `${fx(p.low * 100, 0)}–${fx(p.high * 100, 0)}%`, fx(p.clip, 3)])), "勾選 SNR 測試的結果");
   $("#lab-csv").disabled = $("#lab-json").disabled = $("#lab-remove").disabled = !lab.checked.size;
 }
 
 /** 勾選的結果匯出成 CSV：每個訊號、每個測試點一列。 */
 function labCsv() {
-  const rows = [["result", "recording", "distance_m", "mode", "library", "signal", "target", "drop_db", "snr_db", "detected", "decoded", "valid", "total", "rate", "ci_low", "ci_high"]];
+  const rows = [["result", "recording", "distance_m", "mode", "library", "ofdm_shift", "signal", "target", "drop_db", "snr_db", "level_dbfs", "detected", "decoded", "valid", "total", "rate", "ci_low", "ci_high"]];
   for (const id of lab.checked) {
     const r = lab.cache.get(id);
-    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version];
+    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version, shiftOf(r)];
     for (const g of r.groups) {
-      if (!r.levels) { rows.push([...about, g.phy, g.target, r.recipe.drop_db, g.snr_db, "", g.count, "", "", "", "", ""]); continue; }
+      if (!r.levels) { rows.push([...about, g.phy, g.target, r.recipe.drop_db, g.snr_db, g.level_dbfs, "", g.count, "", "", "", "", ""]); continue; }
       for (const level of r.levels) {
         const p = level.groups.find((q) => q.key === g.key);
-        rows.push([...about, g.phy, g.target, level.drop_db, p.snr_db, p.detected, p.decoded, p.valid, p.total, p.rate, p.low, p.high]);
+        rows.push([...about, g.phy, g.target, level.drop_db, p.snr_db, levelAt(r, g, level.drop_db), p.detected, p.decoded, p.valid, p.total, p.rate, p.low, p.high]);
       }
     }
   }
+  return csvText(rows);
+}
+
+function csvText(rows) {
   const cell = (v) => {
     let text = v == null ? "" : String(v);
     if (typeof v === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;   // 空中收到的內容不能被試算表當成公式
@@ -686,6 +773,10 @@ function bindLab() {
     renderPlay();
     updatePreview();
   };
+  $("#lab-strength-unit").onchange = drawStrength;
+  $("#lab-strength").onpointermove = strengthHover;
+  $("#lab-strength").onpointerleave = () => tooltip(null);
+  $("#lab-strength-csv").onclick = () => downloadBlob("bladerf_strength.csv", strengthCsv(), "text/csv");
   $("#lab-axis").onchange = (e) => { lab.axis = e.target.value; renderCompareLab(); };
   for (const box of $$("[data-lab-kind]")) box.onchange = () => { if (box.checked) lab.kinds.add(box.dataset.labKind); else lab.kinds.delete(box.dataset.labKind); renderCompareLab(); };
   $("#lab-chart").onpointermove = rateHover;

@@ -1,0 +1,3 @@
+[INFO @ host/libraries/libbladeRF/src/helpers/version.c:103] FPGA version (v1.4.0) is newer than entries in libbladeRF's compatibility table. Please update libbladeRF if problems arise.
+libbladeRF 2.6.1-iWaveRx.1.4.0 (/home/iwave/git_repos/iWave_BladeRF_ismartwave/BladeRF_Monitor/libbladeRF/v1.4.0/lib/libbladeRF.so.2)
+BladeRF Monitor: http://localhost:8097/

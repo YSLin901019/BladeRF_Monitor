@@ -7,6 +7,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
+from bladerf_monitor import lab
+
 STATIC = Path(__file__).resolve().parents[1] / "bladerf_monitor/static"
 SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
@@ -53,9 +55,25 @@ class LabPageTest(unittest.TestCase):
 
     def test_csv_quotes_text_from_the_air(self):
         text = self.run_js("""(lab.checked.add("a"), lab.cache.set("a", { name: '=1+1', recording: { name: 'x,"y"', distance_m: 5 },
-            recipe: { mode: "add" }, library: { version: "v" }, groups: [{ phy: "dji", target: "dji:1", snr_db: 9 }], levels: [{ drop_db: 3,
+            recipe: { mode: "add" }, library: { version: "v" }, groups: [{ phy: "dji", target: "dji:1", snr_db: 9, level_dbfs: -20 }], levels: [{ drop_db: 3,
             groups: [{ key: undefined, snr_db: -6, detected: 1, decoded: 1, valid: 1, total: 2, rate: .5, low: .1, high: .9 }] }] }), labCsv())""")
-        self.assertEqual(text.splitlines()[1], '\'=1+1,"x,""y""",5,add,v,dji,dji:1,3,-6,1,1,1,2,0.5,0.1,0.9')
+        self.assertEqual(text.splitlines()[1], '\'=1+1,"x,""y""",5,add,v,12,dji,dji:1,3,-6,-20,1,1,1,2,0.5,0.1,0.9')
+
+    def test_level_follows_the_simulated_distance(self):
+        self.assertEqual(self.run_js("""[["distance", -20], ["add", -20], ["add", undefined]].map(([mode, level_dbfs]) =>
+            levelAt({ recipe: { mode } }, { level_dbfs }, 6))"""), [-26, -20, None])
+
+    def test_strength_csv_lists_decoded_drones_only(self):
+        packet = {"t": 1.5, "phy": "ofdm", "channel": 153, "mhz": 5765, "target": "odid:a", "key": "k", "decoded": True, "gain_db": 15,
+                  "level_dbfs": -12, "peak_dbfs": -5, "clip_pct": 0, "snr_db": 46}
+        packets = [packet, {**packet, "decoded": False}, {**packet, "target": ""}, {**packet, "level_dbfs": None}]
+        play = {"recording": {"name": "r", "distance_m": 1}, "recipe": {"drop_db": 0, "mode": "distance"},
+                "groups": [{"key": "k", "names": ["=S1"]}], "packets": packets}
+        lines = self.run_js(f"(lab.play = {json.dumps(play)}, strengthCsv())").splitlines()
+        self.assertEqual(lines[1:], ["r,1,0,distance,1.5,ofdm,153,5765,odid:a,'=S1,15,-12,-27,-5,0,46"])
+
+    def test_level_limit_matches_the_server(self):
+        self.assertEqual(self.run_js("LAB_MAX_LEVELS"), lab.MAX_LEVELS)
 
 
 if __name__ == "__main__":

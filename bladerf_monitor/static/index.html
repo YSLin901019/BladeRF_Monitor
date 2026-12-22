@@ -321,6 +321,10 @@
             <div class="grid g2 lab-pair">
               <div id="lab-before" hidden><div class="ct">原始</div><canvas></canvas><div class="hint"></div></div>
               <div id="lab-after" hidden><div class="ct">加工後</div><canvas></canvas><div class="hint"></div></div></div></div>
+          <div class="panel mt"><h3><span data-help="lab/strength">無人機訊號強度</span> <span class="hint" id="lab-strength-legend"></span><span class="sp"></span>
+              <select id="lab-strength-unit" style="width:auto" aria-label="縱軸"><option value="level_dbfs">縱軸：強度 dBFS</option><option value="snr_db">縱軸：SNR dB</option></select>
+              <button class="btn sm" id="lab-strength-csv" disabled>匯出 CSV</button></h3>
+            <div class="chartbox"><canvas id="lab-strength" height="180"></canvas></div></div>
           <div class="panel mt"><h3><span data-help="lab/groups">解出的訊號</span></h3><div class="tblwrap"><table id="lab-groups"></table></div></div>
           <div class="panel mt"><h3><span data-help="lab/phys">偵測與解碼</span></h3><div class="tblwrap"><table id="lab-phys"></table></div></div>
           <div class="panel mt"><h3><span data-help="lab/packets">封包</span> <span class="hint" id="lab-packets-note"></span></h3>

@@ -337,6 +337,40 @@ class LabTest(Temporary):
         self.assertLess(times[-1], 0.35)
         self.assertEqual(self.lab.results()[0]["id"], out["id"])
 
+    def test_packet_strength(self):
+        def play(**recipe):
+            out = self.lab.result(self.run_job("play", recipe=recipe))
+            return next(g for g in out["groups"] if g["key"] == "dji|dji:0011"), next(p for p in out["packets"] if p["phy"] == "dji")
+        group, packet = play()
+        at = round(packet["t"] * RATE) + d.DJI_PRE * 5
+        part = self.raw[at:at + 48_000].astype(float)          # DJI 封包長 9 個符號
+        quiet = self.raw[at - 60_000:at - 20_000].astype(float)
+        power = np.mean(np.sum(part ** 2, axis=1)) - np.mean(np.sum(quiet ** 2, axis=1))
+        self.assertAlmostEqual(packet["level_dbfs"], 10 * np.log10(power / 2048 ** 2), delta=0.2)
+        self.assertAlmostEqual(group["input_db"], group["level_dbfs"] - 30, places=6)      # 錄製的增益是 30 dB
+        self.assertLessEqual(group["level_low"], group["level_dbfs"])
+        self.assertEqual((packet["gain_db"], packet["clip_pct"]), (30, 0))
+        self.assertGreater(packet["peak_dbfs"], packet["level_dbfs"])
+        farther, _ = play(drop_db=6, mode="distance")
+        self.assertAlmostEqual(farther["level_dbfs"], group["level_dbfs"] - 6, delta=0.2)
+        noisier, _ = play(drop_db=6, mode="add")
+        self.assertAlmostEqual(noisier["level_dbfs"], group["level_dbfs"], delta=0.2)
+
+    def test_ofdm_shift_reaches_the_detector(self):
+        self.assertEqual(lab.validate_decode({"wifi_channels": [6]})["ofdm_shift"], d.OFDM_SHIFT)
+        decode = lab.validate_decode({"wifi_channels": [6], "ofdm_shift": 9})
+        self.assertEqual([r.ofdm_shift for r in replay.receivers(2437.0, decode) if r.kind == "wifi"], [9])
+        for bad in (7, 16, "9", True, 9.5):
+            with self.assertRaisesRegex(ValueError, "OFDM 縮放"):
+                lab.validate_decode({"wifi_channels": [6], "ofdm_shift": bad})
+
+    def test_clipped_packets_are_marked(self):
+        raw = np.clip(self.raw.astype(np.int32) * 60, -2048, 2047).astype(np.int16)
+        self.key = save(self.store, raw)["id"]
+        out = self.lab.result(self.run_job("play"))
+        self.assertGreater(max(p["clip_pct"] for p in out["packets"]), 1)
+        self.assertGreater(max(g["clip_pct"] for g in out["groups"]), 1)
+
     def test_snr_levels(self):
         out = self.lab.result(self.run_job("test", levels={"by": "drop", "values": [30, 6]}, repeats=2))
         self.assertEqual([level["drop_db"] for level in out["levels"]], [0.0, 6.0, 30.0])

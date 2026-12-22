@@ -19,14 +19,15 @@ from pathlib import Path
 
 import numpy as np
 
-from . import dsp, noise, replay
+from . import detector, dsp, noise, replay
 from .recording import RATE_HZ, RecordingStore, summary
 
 logger = logging.getLogger("bladerf_monitor.lab")
 
 MATCH_S = 50e-6
-MAX_LEVELS = 24
+MAX_LEVELS = 80               # 近距離的錄製約 50 dB，逐 dB 降到 -9 dB 要 60 個左右
 MAX_REPEATS = 20
+OFDM_SHIFTS = range(8, 16)    # iWaveRx.h 的 ofdm_shift 可以設的範圍
 MAX_PACKETS = 5000            # 回放結果最多列出幾個封包
 VIEW_ROWS = 2000
 VIEW_COLS = 256
@@ -72,6 +73,10 @@ def validate_decode(body) -> dict:
     out["wifi_channels"] = sorted(set(channels))
     if not channels:
         out["dsss"] = out["ofdm"] = False
+    shift = body.get("ofdm_shift", detector.OFDM_SHIFT)
+    if isinstance(shift, bool) or shift not in OFDM_SHIFTS:
+        raise ValueError(f"OFDM 縮放需為 {OFDM_SHIFTS[0]} 到 {OFDM_SHIFTS[-1]} 的整數")
+    out["ofdm_shift"] = int(shift)
     if not (out["dji"] or out["dsss"] or out["ofdm"]):
         raise ValueError("DJI、DSSS、OFDM 至少要開一個；DSSS 與 OFDM 要選 Wi-Fi 頻道")
     return out
@@ -121,19 +126,26 @@ class Reference:
         out: dict[str, dict] = {}
         for _, p in self.packets:
             row = out.setdefault(group_key(p), {"key": group_key(p), "phy": p.phy, "target": p.target, "count": 0,
-                                                "snr": [], "channels": set(), "names": set()})
+                                                "snr": [], "level": [], "input": [], "clip_pct": 0.0,
+                                                "channels": set(), "names": set()})
             row["count"] += 1
             row["channels"].add(p.channel)
             if p.snr_db is not None:
                 row["snr"].append(p.snr_db)
+                row["level"].append(p.level_dbfs)
+                row["input"].append(p.level_dbfs - p.gain_db)
+                row["clip_pct"] = max(row["clip_pct"], p.clip_pct)
             odid = p.detail.get("odid")
             name = p.detail.get("aircraft_id") if p.phy == "dji" else odid and odid.get("serial")
             if name:
                 row["names"].add(name)
         for row in out.values():
-            snr = row.pop("snr")
-            row["snr_db"] = float(np.median(snr)) if snr else None
-            row["snr_low"], row["snr_high"] = (float(v) for v in np.percentile(snr, (10, 90))) if snr else (None, None)
+            for name, values in (("snr", row.pop("snr")), ("level", row.pop("level"))):
+                unit = "db" if name == "snr" else "dbfs"
+                row[f"{name}_low"], row[f"{name}_{unit}"], row[f"{name}_high"] = (
+                    (float(v) for v in np.percentile(values, (10, 50, 90))) if values else (None, None, None))
+            gained = row.pop("input")
+            row["input_db"] = float(np.median(gained)) if gained else None      # 扣掉增益，不同增益的錄製才能比
             row["channels"], row["names"] = sorted(row["channels"]), sorted(row["names"])[:6]
         return dict(sorted(out.items(), key=lambda item: (not item[1]["target"], item[0])))
 
@@ -590,4 +602,5 @@ def packet_row(packet: replay.Packet, start_s: float, segment: dict) -> dict:
     mhz = plan["dji"][packet.channel] if packet.phy == "dji" else plan["wifi"][packet.channel]
     return {"t": round(start_s + packet.time_s, 7), "phy": packet.phy, "channel": packet.channel, "mhz": mhz,
             "centre_mhz": segment["centre_mhz"], "decoded": packet.decoded, "target": packet.target, "key": group_key(packet),
-            "snr_db": packet.snr_db, "detail": packet.detail}
+            "snr_db": packet.snr_db, "level_dbfs": packet.level_dbfs, "peak_dbfs": packet.peak_dbfs, "clip_pct": packet.clip_pct,
+            "gain_db": segment["gain_db"], "detail": packet.detail}
