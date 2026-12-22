@@ -25,6 +25,7 @@ SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
 MAX_ISSUES = 60                  # 同類的警告與錯誤合併成一筆，最多保留幾種
 LOG_SENT = 100                   # 每次更新送給瀏覽器的訊息數
+RUN_TELEMETRY_INTERVAL_S = 1.0   # 執行中讀取裝置狀態的最短間隔；讀一次約 5 ms，不必每個步驟都讀
 # 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼，以及 WiFi 解碼頁的錄製
 SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record")
 
@@ -331,8 +332,10 @@ class Session:
                     try:
                         with self._device_lock:
                             self._run_step(index, step, cycle)
-                            with self.stats.timed(index, "讀取裝置狀態"):
-                                self.telemetry = self.device.telemetry()
+                            if time.monotonic() - self._telemetry_at >= RUN_TELEMETRY_INTERVAL_S:
+                                with self.stats.timed(index, "讀取裝置狀態"):
+                                    self.telemetry = self.device.telemetry()
+                                self._telemetry_at = time.monotonic()
                         errors = 0
                     except Exception as exc:
                         errors += 1

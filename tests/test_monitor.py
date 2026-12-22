@@ -1147,6 +1147,20 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(sum(r["kind"] == "cycle" for r in runs), 3)
         json.dumps(summary, allow_nan=False)
 
+    def test_running_chain_reads_device_status_at_most_once_per_interval(self):
+        chain = validate_chain({"steps": [{"type": "iq", "freqs_mhz": [2440], "duration_ms": 1}] * 3, "loops": 4})
+        for interval, expected in ((3600.0, 1), (0.0, 12)):
+            session = Session("abc", device_factory=FakeDevice)
+            read = mock.Mock(return_value={"rfic_temp_c": 31.0, "rx": []})
+            session.device.telemetry = read
+            session._telemetry_at = -7200.0     # 開機不久時 monotonic() 可能小於間隔
+            with mock.patch("bladerf_monitor.session.RUN_TELEMETRY_INTERVAL_S", interval):
+                session.start(chain)
+                session._thread.join(10)
+            self.assertEqual(read.call_count, expected)
+            self.assertEqual(session.telemetry["rfic_temp_c"], 31.0)
+            session.close()
+
     def test_error_stops_chain_and_stop_works(self):
         session = Session("abc", FakeDevice)
         self.addCleanup(session.close)
