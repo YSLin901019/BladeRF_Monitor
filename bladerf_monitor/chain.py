@@ -157,6 +157,8 @@ def _decode_step(step: dict) -> dict:
     dsss, ofdm, dji = (bool(step.get(k, d)) for k, d in (("dsss", plan["dsss"]), ("ofdm", True), ("dji", False)))
     if dsss and not plan["dsss"]:
         raise ValueError("5 GHz 頻道沒有 DSSS，只能開 OFDM")
+    if dji and plan["dji_mhz"] == []:
+        raise ValueError("5.1 GHz 沒有已知的 DJI DroneID 頻率，不能收 DJI")
     if not (dsss or ofdm or dji):
         raise ValueError("DSSS、OFDM、DJI 至少要開一個")
     channels = step.get("wifi_channels", [])

@@ -28,11 +28,15 @@ ROOT = Path(__file__).resolve().parent.parent
 BLOCK = int(0.025 * RATE_HZ) // detector.ALIGN * detector.ALIGN
 VIEW_FFT = 512                       # 瀑布圖的頻率格數
 
-# 每個中心頻率可以收的 DJI 通道與 Wi-Fi 頻道；2.4 與 2.4v 的中心相同，錄一次就涵蓋兩種配置的通道
+# 每個中心頻率可以收的 DJI 通道與 Wi-Fi 頻道；2.4 與 2.4v 的中心相同，錄一次就涵蓋兩種配置的通道。
+# 5786.5 是 5.8v 以前的中心，留著才能回放那時錄的檔案
 RECEIVERS = {
     2437.0: {"dji": (2414.5, 2429.5, 2444.5, 2459.5), "wifi": {c: 2407.0 + 5 * c for c in range(1, 12)}, "dsss": True},
     5765.0: {"dji": (5756.5, 5776.5, 5796.5), "wifi": {c: 5000.0 + 5 * c for c in (149, 153, 157)}, "dsss": False},
     5786.5: {"dji": (5776.5, 5796.5, 5816.5), "wifi": {c: 5000.0 + 5 * c for c in (153, 157, 161)}, "dsss": False},
+    5806.5: {"dji": (5796.5, 5816.5, 5836.5), "wifi": {c: 5000.0 + 5 * c for c in (157, 161, 165)}, "dsss": False},
+    5200.0: {"dji": (), "wifi": {c: 5000.0 + 5 * c for c in (36, 40, 44)}, "dsss": False},
+    5221.5: {"dji": (), "wifi": {c: 5000.0 + 5 * c for c in (40, 44, 48)}, "dsss": False},
 }
 
 

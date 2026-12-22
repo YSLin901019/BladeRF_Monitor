@@ -154,7 +154,7 @@ class RecordChainTest(unittest.TestCase):
 
     def test_defaults(self):
         step = self.chain(entries=[{"band": "2.4"}, {"band": "5.8v", "gain_db": 20, "dwell_ms": 100}])
-        self.assertEqual([(e["centre_mhz"], e["gain_db"], e["dwell_ms"]) for e in step["entries"]], [(2437.0, 30, 500), (5786.5, 20, 100)])
+        self.assertEqual([(e["centre_mhz"], e["gain_db"], e["dwell_ms"]) for e in step["entries"]], [(2437.0, 30, 500), (5806.5, 20, 100)])
         self.assertEqual((step["channel"], step["bandwidth_mhz"], step["distance_m"]), (0, 56.0, None))
 
     def test_rejected(self):

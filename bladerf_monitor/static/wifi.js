@@ -3,7 +3,8 @@
 // 共用工具在 app.js，這個檔只定義函式與常數，先載入。
 
 const BAND_NAMES = {
-  "2.4": "2.4 GHz", "2.4v": "2.4 GHz（DJI 上移 15 MHz）", "5.8": "5.8 GHz（中心 5765）", "5.8v": "5.8 GHz（中心 5786.5）",
+  "2.4": "2.4 GHz", "2.4v": "2.4 GHz（DJI 上移 15 MHz）", "5.8": "5.8 GHz（ch 149–157）", "5.8v": "5.8 GHz（ch 157–165）",
+  "5.1": "5.1 GHz（ch 36–44）", "5.1v": "5.1 GHz（ch 40–48）",
   "2.4all": "2.4 GHz 雙天線（xA9）", "5.8all": "5.8 GHz 雙天線（xA9）",
 };
 const OFDM_RESULTS = {   // 主機解一個視窗的結果；順序是顯示順序，說明在 help.js 的 code/…
@@ -22,6 +23,8 @@ const bandOptions = () => {
     return [b, BAND_NAMES[b] || b, (iwave ? iwave.bands.includes(b) : !dual) ? "" : dual ? "需要 xA9 影像" : "目前不支援"];
   });
 };
+/** 5.1 GHz 沒有 DJI 通道；雙天線頻段的 dji_mhz 是 null，有 4 個。 */
+const bandHasDji = (band) => bandPlan(band)?.dji_mhz?.length !== 0;
 const antennaOptions = (o) => bandPlan(o.band)?.dual ? [...CHANNELS, [2, "RX1 + RX2"]] : CHANNELS;
 
 function setBand(o, band) {
@@ -31,16 +34,41 @@ function setBand(o, band) {
   const preferred = plan.wifi.length > 3 ? [1, 6, 11] : plan.wifi;
   o.wifi_channels = preferred.slice(0, wifiLimit(band));
   o.dsss = plan.dsss;
+  if (!bandHasDji(band)) o.dji = false;
   o.gain_db = plan.gain_db;
   if (!plan.dual && o.channel > 1) o.channel = 0;
 }
 
-const OFDM_SHIFT = 12;             // iWaveRx 的預設值，與 detector.py 相同
+/** 補齊之前存的設定：沒有 OFDM 縮放的用預設值；這個頻段已經沒有的頻道（5.8v 以前是 153–161）拿掉，否則畫面上取消不掉。 */
+function updateDecodeStep(o) {
+  o.ofdm_shift ??= OFDM_SHIFT;
+  const plan = bandPlan(o.band);
+  if (!plan) return o;
+  const kept = o.wifi_channels.filter((c) => plan.wifi.includes(c));
+  if (kept.length < o.wifi_channels.length) o.wifi_channels = kept.length ? kept : plan.wifi.slice(0, wifiLimit(o.band));
+  return o;
+}
+
+const OFDM_SHIFT = 10;             // 預設值，與 detector.py 相同
+const OLD_OFDM_SHIFT = 12;         // 以前的預設值
 const ofdmShiftOptions = () => [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, n === OFDM_SHIFT ? `${n}（預設）`
   : n < OFDM_SHIFT ? `${n}（靈敏度 +${6 * (OFDM_SHIFT - n)} dB）` : `${n}（靈敏度 −${6 * (n - OFDM_SHIFT)} dB）`]);
-/** 較早存的步驟與結果沒有這一項，都是用預設值。 */
-const shiftOf = (o) => o?.ofdm_shift ?? OFDM_SHIFT;
+/** 紀錄與結果當時用的值；較早的沒有存這一項，都是 12。 */
+const shiftOf = (o) => o?.ofdm_shift ?? OLD_OFDM_SHIFT;
 const shiftNote = (o) => o?.ofdm && shiftOf(o) !== OFDM_SHIFT ? ` · OFDM 縮放 ${shiftOf(o)}` : "";
+
+/** 預設值由 12 改成 10 時，瀏覽器存著的 12 多半只是當時的預設，換一次；之後自己選的 12 會保留。 */
+function moveOldShift(storage) {
+  if (storage.getItem("blademon.ofdmShift")) return;
+  const move = (o) => { if (o?.ofdm_shift === OLD_OFDM_SHIFT) o.ofdm_shift = OFDM_SHIFT; };
+  for (const key of Object.keys(storage).filter((k) => /^blademon\.(wifiForm|labForm|chain\..+)$/.test(k))) {
+    const saved = JSON.parse(storage.getItem(key));
+    move(saved);
+    saved?.chain?.steps?.forEach(move);
+    storage.setItem(key, JSON.stringify(saved));
+  }
+  storage.setItem("blademon.ofdmShift", String(OFDM_SHIFT));
+}
 
 /** 解碼步驟的欄位，WiFi 頁與任務串共用。 */
 const DECODE_FIELDS = [
@@ -49,11 +77,11 @@ const DECODE_FIELDS = [
     options: (o) => bandPlan(o.band)?.wifi || o.wifi_channels, max: (o) => wifiLimit(o.band) },
   { key: "dsss", label: "DSSS", kind: "check", disabled: (o) => bandPlan(o.band)?.dsss === false },
   { key: "ofdm", label: "OFDM", kind: "check", rerender: true },
-  { key: "dji", label: "同時收 DJI", kind: "check" },
+  { key: "dji", label: "同時收 DJI", kind: "check", disabled: (o) => !bandHasDji(o.band) },
   { key: "channel", label: "天線", kind: "select", options: antennaOptions, help: "antenna" },
   { key: "bandwidth_mhz", label: "頻寬 (MHz)", help: "decode_bandwidth" },
   { key: "gain_db", label: "增益 (dB)", help: "decode_gain" }, { key: "dwell_ms", label: "停留時間 (ms)" },
-  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", options: ofdmShiftOptions, get: shiftOf, disabled: (o) => !o.ofdm },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", options: ofdmShiftOptions, disabled: (o) => !o.ofdm },
 ];
 const WIFI_SPECS = [...DECODE_FIELDS, { key: "loops", label: "停留次數 (0 = 持續)", help: "dwells" }];
 
@@ -75,8 +103,9 @@ function wifiCalc(f) {
   // 56 MHz 已是最寬，外側頻道的邊緣本來就會衰減一些
   const outside = f.bandwidth_mhz < 56 ? channelsOutside(f, base, plan.centre_mhz) : [];
   const narrow = outside.length ? `\n▲ 頻寬 ${f.bandwidth_mhz} MHz 蓋不滿 ch ${outside.join("、")}，這些頻道會變弱` : "";
+  const dji = f.dji && plan.dji_mhz?.length ? `\nDJI ${plan.dji_mhz.join("、")} MHz` : "";
   return `中心 ${plan.centre_mhz} MHz · 最多同時 ${wifiLimit(f.band)} 個頻道\n` +
-    f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + narrow + iwaveBandwidthWarning(f) + warn;
+    f.wifi_channels.map((c) => `ch ${c} = ${base + 5 * c} MHz`).join(" · ") + dji + narrow + iwaveBandwidthWarning(f) + warn;
 }
 
 /** 頻道數被影像或 libbladeRF 限制時，說明是哪一邊。 */

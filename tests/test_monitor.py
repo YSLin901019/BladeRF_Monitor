@@ -24,7 +24,7 @@ from bladerf_monitor import bench
 from bladerf_monitor import device as device_module
 from bladerf_monitor import dsp, fpga, library
 from bladerf_monitor.chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
-from bladerf_monitor.decode import DecodeCollector, DecodeLog, describe_frame
+from bladerf_monitor.decode import DECODE_BANDS, LEGACY_BANDS, DecodeCollector, DecodeLog, describe_frame
 from bladerf_monitor.device import capture_samples, drain_samples, grid_los_for, stft_frames
 from bladerf_monitor.server import Monitor, make_server
 from bladerf_monitor.session import Session
@@ -372,6 +372,7 @@ class DecodeTest(unittest.TestCase):
         for changes in ({"band": "9"}, {"wifi_channels": []}, {"wifi_channels": [1, 1]},
                         {"wifi_channels": [1, 2, 3, 4]}, {"wifi_channels": [149]}, {"gain_db": -1},
                         {"band": "5.8", "wifi_channels": [149], "dsss": True}, {"channel": 2},
+                        {"band": "5.8v", "wifi_channels": [153], "dsss": False}, {"band": "5.1", "wifi_channels": [36], "dsss": False, "dji": True},
                         {"dsss": False, "ofdm": False}, {"dwell_ms": 10_001}):
             with self.assertRaises(ValueError, msg=changes):
                 decode_step(**changes)
@@ -949,7 +950,7 @@ class IwaveDeviceTest(unittest.TestCase):
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual((options["wifi_channel"], options["wifi_channel2"]), (6, 11))
         self.assertNotIn("wifi_channel3", options)   # 舊版 binding 沒有這個欄位
-        self.assertEqual((options["dji_mask"], options["ofdm_shift"]), (0, 12))
+        self.assertEqual((options["dji_mask"], options["ofdm_shift"]), (0, 10))
         self.dev.decode(decode_step(band="2.4all", wifi_channels=[1, 11], dji=True), None, self.timer)
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual(options["wifi_mask"], 0b101)
@@ -959,6 +960,36 @@ class IwaveDeviceTest(unittest.TestCase):
         for bad in (7, 16, "8", True, None):
             with self.assertRaisesRegex(ValueError, "OFDM 縮放"):
                 decode_step(ofdm_shift=bad)
+
+    def test_channels_above_161_and_at_5g1(self):
+        cases = (("5.8v", [165, 157], True, 3, [161, 153], 5_806_500_000), ("5.1", [36, 44], False, 2, [149, 157], 5_200_000_000),
+                 ("5.1v", [48], False, 3, [161], 5_221_500_000))
+        for band, channels, dji, legacy_id, legacy_channels, centre in cases:
+            step = decode_step(band=band, wifi_channels=channels, dsss=False, dji=dji)
+            self.rx.Band = mock.Mock(side_effect=int)                   # 有 B5G1 的版本：頻道編號照用
+            self.dev.decode(step, None, self.timer)
+            options = self.rx.decode_config.call_args.kwargs
+            self.assertEqual(([options.get(k) for k in ("wifi_channel", "wifi_channel2")], "centre_hz" in options),
+                             ((channels + [None])[:2], False))
+            self.assertEqual(self.rx.Band.call_args.args, (DECODE_BANDS[band]["id"],))
+            self.rx.Band = mock.Mock(side_effect=int, spec=["B5G8_VARIANT"])   # 較舊的版本：同樣排列的配置，改中心頻率
+            events = []
+            self.dev.decode(step, events.append, self.timer)
+            options = self.rx.decode_config.call_args.kwargs
+            self.assertEqual(([options.get(k) for k in ("wifi_channel", "wifi_channel2")], options["centre_hz"]),
+                             ((legacy_channels + [None])[:2], centre))
+            self.assertEqual(self.rx.Band.call_args.args, (legacy_id,))
+            forward = self.rx.Receiver.return_value.decode.call_args.args[1]
+            for number in legacy_channels:
+                forward(Status(Source.WIFI_OFDM, number, 1, 2, 0))
+            forward(Status(Source.DJI, 0, 1, 1, 0, dji_channel=1, channel_hz=5_816_500_000))
+            self.assertEqual([e.wifi_channel for e in events], [*(DECODE_BANDS[band]["wifi"][LEGACY_BANDS[band][1].index(n)] for n in legacy_channels), 0])
+
+    def test_legacy_bands_have_the_same_layout(self):
+        old = {2: 5765.0, 3: 5786.5}
+        for name, (band_id, numbers) in LEGACY_BANDS.items():
+            band = DECODE_BANDS[name]
+            self.assertEqual([5000 + 5 * c - band["centre_mhz"] for c in band["wifi"]], [5000 + 5 * c - old[band_id] for c in numbers], name)
 
     def test_sweep_timing_flags_are_not_errors(self):
         trace = mock.Mock(mean_dbfs=np.zeros((2, 4)), max_dbfs=np.ones((2, 4)), first_bin_hz=2.4e9, bin_width_hz=6e4)

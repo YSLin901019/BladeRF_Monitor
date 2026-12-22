@@ -29,10 +29,10 @@ MARGIN_BEFORE = 2 * ALIGN
 MARGIN_AFTER = 22 * ALIGN  # 最長的 DSSS frame 約 4.2 ms
 _CHUNK = PHASE_MOD * 5 * 2  # 降頻一次算多少樣本；要能留在 L2 快取
 
-# iwave_rx_decode_config_init() 的預設縮放
+# iwave_rx_decode_config_init() 的預設縮放；OFDM 在較早的 libbladeRF 是 12，5 GHz 的弱訊號幾乎偵測不到，Monitor 一律用 10
 DJI_SHIFT = {True: 10, False: 9}   # 2.4 GHz、5.8 GHz
 WIFI_SHIFT = 15
-OFDM_SHIFT = 12
+OFDM_SHIFT = 10
 OFDM_SHIFTS = range(8, 16)         # ofdm_shift 可以設的範圍（iWaveRx.h）
 
 # DJI

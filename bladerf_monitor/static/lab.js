@@ -8,8 +8,10 @@ const LAB_PHY_COLORS = { dji: "#ffffff", dsss: "#ff5dd2", ofdm: "#7dffef" };   /
 const LAB_RATE = 76.8;                 // MS/s
 const LAB_LOG_ROWS = 200;
 const LAB_MAX_LEVELS = 80;             // 和 lab.py 的 MAX_LEVELS 相同
-const REC_BANDS = { "2.4": 2437, "5.8": 5765, "5.8v": 5786.5 };
-const LAB_WIFI = { 2437: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 5765: [149, 153, 157], 5786.5: [153, 157, 161] };
+const REC_BANDS = { "2.4": 2437, "5.8": 5765, "5.8v": 5806.5, "5.1": 5200, "5.1v": 5221.5 };
+/** 中心頻率 → Wi-Fi 頻道，和 replay.py 的 RECEIVERS 相同；5786.5 是 5.8v 以前的中心，舊的錄製檔會用到。 */
+const LAB_WIFI = { 2437: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 5765: [149, 153, 157], 5786.5: [153, 157, 161],
+  5806.5: [157, 161, 165], 5200: [36, 40, 44], 5221.5: [40, 44, 48] };
 
 const lab = {
   recordings: [], results: [], disk: null, decoders: null, job: null, running: false, selected: null,
@@ -26,13 +28,13 @@ const recBands = (f) => f.mode === "fixed" ? [f.band] : f.bands;
 const REC_SPECS = [
   { key: "mode", label: "錄製方式", kind: "select", options: [["fixed", "固定頻段（連續）"], ["poll", "輪詢多個頻段"]], help: "rec_mode", rerender: true, cls: "full" },
   { key: "band", label: "頻段", kind: "select", help: "rec_band", rerender: true, cls: "full", show: (f) => f.mode === "fixed",
-    options: [["2.4", "2.4 GHz（中心 2437）"], ["5.8", "5.8 GHz（中心 5765）"], ["5.8v", "5.8 GHz（中心 5786.5）"]] },
-  { key: "bands", label: "輪詢順序", kind: "chips", help: "rec_bands", options: Object.keys(REC_BANDS), max: () => 3, rerender: true, cls: "full",
+    options: Object.keys(REC_BANDS).map((b) => [b, BAND_NAMES[b]]) },
+  { key: "bands", label: "輪詢順序", kind: "chips", help: "rec_bands", options: Object.keys(REC_BANDS), max: () => Object.keys(REC_BANDS).length, rerender: true, cls: "full",
     show: (f) => f.mode === "poll" },
   { key: "dwell_ms", label: "每段停留 (ms)", help: "rec_dwell", show: (f) => f.mode === "poll" },
   { key: "duration_s", label: "錄製時間 (s)", help: "rec_duration" },
   { key: "gain_24", label: "2.4 GHz 增益 (dB)", help: "decode_gain", show: (f) => recBands(f).includes("2.4") },
-  { key: "gain_58", label: "5.8 GHz 增益 (dB)", help: "decode_gain", show: (f) => recBands(f).some((b) => b !== "2.4") },
+  { key: "gain_58", label: "5 GHz 增益 (dB)", help: "decode_gain", show: (f) => recBands(f).some((b) => b !== "2.4") },
   { key: "channel", label: "天線", kind: "select", options: CHANNEL_NAMES(), help: "rec_antenna" },
   DISTANCE_FIELD,
   { key: "name", label: "名稱", kind: "text", help: "rec_name", placeholder: "空白時用頻段與時間", cls: "full" },

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import logging
 import math
@@ -21,7 +22,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from . import fpga, stft_stream
-from .decode import BOTH_ANTENNAS, DECODE_BANDS
+from .decode import BOTH_ANTENNAS, DECODE_BANDS, LEGACY_BANDS
 from .receive import DEFAULT_STREAM
 
 logger = logging.getLogger("bladerf_monitor.device")
@@ -109,6 +110,14 @@ SWEEP_SPUR_CAL_APPLIED = 1 << 7
 
 def sweep_flag_names(flags: int) -> list[str]:
     return [name for bit, name, _ in SWEEP_FLAGS if flags & bit]
+
+
+def _renumber(on_event, real: dict[int, int]):
+    """把事件裡的 Wi-Fi 頻道編號換成實際收聽的頻道。"""
+    def forward(event):
+        channel = getattr(event, "wifi_channel", None)
+        on_event(dataclasses.replace(event, wifi_channel=real[channel]) if channel in real else event)
+    return forward
 
 
 def library_wifi_channels() -> int:
@@ -949,18 +958,23 @@ class BladeDevice:
     def decode(self, step: dict, on_event, timer):
         """一次解碼停留，回傳 ``iwave_rx.DecodeStats``；事件在停留期間送到 on_event。"""
         band = DECODE_BANDS[step["band"]]
-        channels = step["wifi_channels"]
+        band_id, channels = band["id"], step["wifi_channels"]
         options = {"dsss": step["dsss"], "ofdm": step["ofdm"], "dji_decode": step["dji"],
                    "antenna": iwave_rx.Antenna(step["channel"]), "gain_db": step["gain_db"],
                    "dwell_ms": step["dwell_ms"], "ofdm_shift": step["ofdm_shift"]}
         if not step["dji"]:
             options["dji_mask"] = 0
+        if step["band"] in LEGACY_BANDS and not hasattr(iwave_rx.Band, "B5G1"):
+            band_id, numbers = LEGACY_BANDS[step["band"]]
+            channels = [numbers[band["wifi"].index(c)] for c in channels]
+            options["centre_hz"] = int(band["centre_mhz"] * 1e6)
+            on_event = _renumber(on_event, dict(zip(numbers, band["wifi"])))
         if band["dual"]:
             options["wifi_mask"] = sum(1 << band["wifi"].index(c) for c in channels)
         else:
             names = ("wifi_channel", "wifi_channel2", "wifi_channel3")
             options.update(zip(names, channels))
-        config = iwave_rx.decode_config(iwave_rx.Band(band["id"]), **options)
+        config = iwave_rx.decode_config(iwave_rx.Band(band_id), **options)
         try:
             with self._iwave(timer) as receiver:
                 self._iwave_streaming = False  # 解碼會自行結束 IQ 串流

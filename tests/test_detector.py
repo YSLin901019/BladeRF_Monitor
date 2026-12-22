@@ -95,7 +95,7 @@ class RtlVectorTest(unittest.TestCase):
 
     def test_ofdm_matches_the_rtl(self):
         raw, model, words = vector("f76_ofdm")
-        ((xi, xq),) = d.downconvert(raw, d.Receiver("wifi", 1, 2412.0, 2437.0).step, [(3, d.OFDM_SHIFT)])
+        ((xi, xq),) = d.downconvert(raw, d.Receiver("wifi", 1, 2412.0, 2437.0).step, [(3, 12)])   # 模擬檔是用 12 產生的
         items, runs = d.detect_ofdm(xi, xq, 1, 0, WHOLE)
         self.assertEqual(runs, model["ofdm"]["runs_ok"])
         found = d.Sequencer().accept(items)

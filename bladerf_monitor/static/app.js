@@ -9,6 +9,8 @@ const el = (tag, attrs = {}, ...children) => {
   return node;
 };
 
+try { moveOldShift(localStorage); } catch { /* 私密視窗，或存的內容壞了 */ }
+
 const settings = Object.assign(
   { interval: 200, window: 300, colormap: "rainbow", dbmin: -110, dbmax: -30, ymin: -120, ymax: -10 },
   readStorage("settings"));
@@ -456,6 +458,7 @@ async function openDevice(serial) {
   const saved = status.source === "chain" && status.chain ? status.chain : readStorage("chain." + serial).chain;
   state.chain = withEnvironment(structuredClone(saved || defaultChain()));
   for (const step of state.chain.steps) if (step.type === "stft") step.tune ||= "iwave";   // 之前存的任務串沒有這個欄位
+  for (const step of state.chain.steps) if (step.type === "decode") updateDecodeStep(step);
   state.running = status.running;
   resetPlots();
   fitForms();
@@ -1106,6 +1109,7 @@ function useChain(chain) {
       const merged = { ...structuredClone(NEW_STEP[s.type]), ...structuredClone(s) };
       if ((s.type === "iq" || s.type === "stft") && !Array.isArray(merged.freqs_mhz)) merged.freqs_mhz = [];
       if (s.type === "decode" && !Array.isArray(merged.wifi_channels)) merged.wifi_channels = [];
+      if (s.type === "decode") updateDecodeStep(merged);
       return merged;
     }),
     ...(chain.rx ? { rx: chain.rx } : {}),
@@ -1118,6 +1122,7 @@ async function refreshPresets(data) {
   if (data.default) Object.assign(state, { defaultChain: data.default, defaultIwaveChain: data.default_iwave,
     defaultStftChain: data.default_stft, bands: data.bands,
     environment: data.environment, bufferSizes: data.buffer_sizes });
+  if (data.default) updateDecodeStep(state.wifiForm);
   state.presets = data.presets;
   const names = Object.keys(data.presets);
   const select = $("#preset-select");

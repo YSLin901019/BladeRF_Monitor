@@ -18,13 +18,21 @@ DECODE_BANDS: dict[str, dict] = {
              "dji_mhz": [2429.5, 2444.5, 2459.5], "dual": False},
     "5.8": {"id": 2, "centre_mhz": 5765.0, "wifi": [149, 153, 157], "dsss": False, "gain_db": 35,
             "dji_mhz": [5756.5, 5776.5, 5796.5], "dual": False},
-    "5.8v": {"id": 3, "centre_mhz": 5786.5, "wifi": [153, 157, 161], "dsss": False, "gain_db": 35,
-             "dji_mhz": [5776.5, 5796.5, 5816.5], "dual": False},
+    "5.8v": {"id": 3, "centre_mhz": 5806.5, "wifi": [157, 161, 165], "dsss": False, "gain_db": 35,
+             "dji_mhz": [5796.5, 5816.5, 5836.5], "dual": False},
+    # 5.1 GHz 沒有已知的 DJI DroneID 頻率，只收 Wi-Fi
+    "5.1": {"id": 6, "centre_mhz": 5200.0, "wifi": [36, 40, 44], "dsss": False, "gain_db": 35,
+            "dji_mhz": [], "dual": False},
+    "5.1v": {"id": 7, "centre_mhz": 5221.5, "wifi": [40, 44, 48], "dsss": False, "gain_db": 35,
+             "dji_mhz": [], "dual": False},
     "2.4all": {"id": 4, "centre_mhz": 2437.0, "wifi": [1, 6, 11], "dsss": True, "gain_db": 30,
                "dji_mhz": None, "dual": True},
     "5.8all": {"id": 5, "centre_mhz": 5786.5, "wifi": [153, 157, 161], "dsss": False, "gain_db": 35,
                "dji_mhz": None, "dual": True},
 }
+# 較舊的 libbladeRF（v1.4.0 正式版以前）5.8v 的中心是 5786.5、也沒有 5.1 GHz。FPGA 只固定各頻道與中心的差，
+# 所以用同樣排列的配置、改中心頻率，收到的頻道相同：(配置, 它的 Wi-Fi 頻道編號，依序對應上面的 wifi)
+LEGACY_BANDS = {"5.8v": (3, [153, 157, 161]), "5.1": (2, [149, 153, 157]), "5.1v": (3, [153, 157, 161])}
 MAX_WIFI_CHANNELS = 3
 BOTH_ANTENNAS = 2
 

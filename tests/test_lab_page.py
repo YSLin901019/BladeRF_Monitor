@@ -7,7 +7,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from bladerf_monitor import detector, lab
+from bladerf_monitor import detector, lab, replay
+from bladerf_monitor.decode import DECODE_BANDS
 
 STATIC = Path(__file__).resolve().parents[1] / "bladerf_monitor/static"
 SCRIPT = """
@@ -74,10 +75,45 @@ class LabPageTest(unittest.TestCase):
 
     def test_ofdm_shift_defaults_and_choices_match_the_server(self):
         field = 'DECODE_FIELDS.find((f) => f.key === "ofdm_shift")'
-        self.assertEqual(self.run_js(f"[OFDM_SHIFT, ofdmShiftOptions().map((o) => o[0]), {field}.get({{}}), {field}.disabled({{ ofdm: false }})]"),
-                         [detector.OFDM_SHIFT, list(detector.OFDM_SHIFTS), 12, True])      # 較早存的步驟沒有這一項
-        self.assertEqual(self.run_js("[{}, { ofdm: true, ofdm_shift: 12 }, { ofdm: false, ofdm_shift: 8 }, { ofdm: true, ofdm_shift: 8 }].map(shiftNote)"),
-                         ["", "", "", " · OFDM 縮放 8"])
+        self.assertEqual(self.run_js(f"[OFDM_SHIFT, ofdmShiftOptions().map((o) => o[0]), updateDecodeStep({{ wifi_channels: [] }}).ofdm_shift, {field}.disabled({{ ofdm: false }})]"),
+                         [detector.OFDM_SHIFT, list(detector.OFDM_SHIFTS), detector.OFDM_SHIFT, True])      # 較早存的步驟沒有這一項
+        self.assertEqual(self.run_js("[{}, { ofdm: true }, { ofdm: true, ofdm_shift: 10 }, { ofdm: false, ofdm_shift: 8 }, { ofdm: true, ofdm_shift: 8 }].map(shiftNote)"),
+                         ["", " · OFDM 縮放 12", "", "", " · OFDM 縮放 8"])              # 沒有存的舊紀錄是用 12
+
+    def test_saved_old_default_moves_once(self):
+        moved, kept = self.run_js("""(() => {
+            const s = Object.defineProperties({}, { getItem: { value: (k) => s[k] ?? null }, setItem: { value: (k, v) => { s[k] = v; } } });
+            s["blademon.wifiForm"] = '{"ofdm_shift":12,"gain_db":15}'; s["blademon.labForm"] = '{"ofdm_shift":8}';
+            s["blademon.chain.abc"] = '{"chain":{"steps":[{"type":"iq"},{"type":"decode","ofdm_shift":12}]}}'; s["other"] = "x";
+            moveOldShift(s); const first = { ...s };
+            s["blademon.wifiForm"] = '{"ofdm_shift":12}'; moveOldShift(s);
+            return [first, s["blademon.wifiForm"]];
+        })()""")
+        self.assertEqual(json.loads(moved["blademon.wifiForm"]), {"ofdm_shift": 10, "gain_db": 15})
+        self.assertEqual(json.loads(moved["blademon.labForm"]), {"ofdm_shift": 8})
+        self.assertEqual(json.loads(moved["blademon.chain.abc"])["chain"]["steps"][1]["ofdm_shift"], 10)
+        self.assertEqual(moved["other"], "x")
+        self.assertEqual(json.loads(kept), {"ofdm_shift": 12})             # 之後自己選的不再換
+
+    def test_bands_match_the_server(self):
+        self.assertEqual({float(c): w for c, w in self.run_js("LAB_WIFI").items()}, {c: list(p["wifi"]) for c, p in replay.RECEIVERS.items()})
+        self.assertEqual(self.run_js("REC_BANDS"), {b: DECODE_BANDS[b]["centre_mhz"] for b in ("2.4", "5.8", "5.8v", "5.1", "5.1v")})
+        self.assertEqual(set(self.run_js("Object.keys(BAND_NAMES)")), set(DECODE_BANDS))
+        for name, band in DECODE_BANDS.items():       # 每個可以錄的頻段，錄下的檔案都收得到即時解碼的頻道
+            if not band["dual"]:
+                plan = replay.RECEIVERS[band["centre_mhz"]]
+                self.assertLessEqual(set(band["wifi"]), set(plan["wifi"]), name)
+                self.assertLessEqual(set(band["dji_mhz"]), set(plan["dji"]), name)
+
+    def test_changing_bands_keeps_the_form_valid(self):
+        self.assertEqual(self.run_js(f"""(state.bands = {json.dumps(DECODE_BANDS)}, [["5.8v", [153, 157]], ["5.8v", [153]], ["5.8", [149]]]
+            .map(([band, wifi_channels]) => updateDecodeStep({{ band, wifi_channels }}).wifi_channels))"""), [[157], [157, 161, 165], [149]])
+        form = "{ band: '5.8', wifi_channels: [149], dji: true, dsss: false, channel: 0 }"
+        self.assertEqual(self.run_js(f"""(state.bands = {json.dumps(DECODE_BANDS)}, ["5.8v", "5.1", "5.8all"]
+            .map((band) => {{ const f = {form}; setBand(f, band); return [f.wifi_channels, f.dji, bandHasDji(band)]; }}))"""),
+            [[[157, 161, 165], True, True], [[36, 40, 44], False, False], [[153, 157, 161], True, True]])
+        self.assertIn("DJI 5796.5、5816.5、5836.5 MHz", self.run_js(f"""(state.bands = {json.dumps(DECODE_BANDS)},
+            wifiCalc({{ band: "5.8v", wifi_channels: [165], dji: true, bandwidth_mhz: 56 }}))"""))
 
     def test_level_limit_matches_the_server(self):
         self.assertEqual(self.run_js("LAB_MAX_LEVELS"), lab.MAX_LEVELS)
