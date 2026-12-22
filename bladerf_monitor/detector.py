@@ -33,6 +33,7 @@ _CHUNK = PHASE_MOD * 5 * 2  # 降頻一次算多少樣本；要能留在 L2 快�
 DJI_SHIFT = {True: 10, False: 9}   # 2.4 GHz、5.8 GHz
 WIFI_SHIFT = 15
 OFDM_SHIFT = 12
+OFDM_SHIFTS = range(8, 16)         # ofdm_shift 可以設的範圍（iWaveRx.h）
 
 # DJI
 _SYM = 1024
@@ -63,6 +64,13 @@ _LAG, _WINLEN = 20, 60
 _PMIN = 500
 _RUN_MIN, _RUN_MAX = 80, 220
 _OFDM_PRE, OFDM_WINDOW = 80, 15360
+
+
+def check_ofdm_shift(value) -> int:
+    """Raises: ValueError: 不是 8 到 15 的整數；訊息可直接顯示給使用者。"""
+    if isinstance(value, bool) or value not in OFDM_SHIFTS:
+        raise ValueError(f"OFDM 縮放需為 {OFDM_SHIFTS[0]} 到 {OFDM_SHIFTS[-1]} 的整數")
+    return int(value)
 
 
 @dataclass(frozen=True)

@@ -35,17 +35,25 @@ function setBand(o, band) {
   if (!plan.dual && o.channel > 1) o.channel = 0;
 }
 
+const OFDM_SHIFT = 12;             // iWaveRx 的預設值，與 detector.py 相同
+const ofdmShiftOptions = () => [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, n === OFDM_SHIFT ? `${n}（預設）`
+  : n < OFDM_SHIFT ? `${n}（靈敏度 +${6 * (OFDM_SHIFT - n)} dB）` : `${n}（靈敏度 −${6 * (n - OFDM_SHIFT)} dB）`]);
+/** 較早存的步驟與結果沒有這一項，都是用預設值。 */
+const shiftOf = (o) => o?.ofdm_shift ?? OFDM_SHIFT;
+const shiftNote = (o) => o?.ofdm && shiftOf(o) !== OFDM_SHIFT ? ` · OFDM 縮放 ${shiftOf(o)}` : "";
+
 /** 解碼步驟的欄位，WiFi 頁與任務串共用。 */
 const DECODE_FIELDS = [
   { key: "band", label: "頻段", kind: "select", options: bandOptions, set: setBand, rerender: true, cls: "wide full" },
   { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", cls: "wide full", rerender: true,
     options: (o) => bandPlan(o.band)?.wifi || o.wifi_channels, max: (o) => wifiLimit(o.band) },
   { key: "dsss", label: "DSSS", kind: "check", disabled: (o) => bandPlan(o.band)?.dsss === false },
-  { key: "ofdm", label: "OFDM", kind: "check" },
+  { key: "ofdm", label: "OFDM", kind: "check", rerender: true },
   { key: "dji", label: "同時收 DJI", kind: "check" },
   { key: "channel", label: "天線", kind: "select", options: antennaOptions, help: "antenna" },
   { key: "bandwidth_mhz", label: "頻寬 (MHz)", help: "decode_bandwidth" },
   { key: "gain_db", label: "增益 (dB)", help: "decode_gain" }, { key: "dwell_ms", label: "停留時間 (ms)" },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", options: ofdmShiftOptions, get: shiftOf, disabled: (o) => !o.ofdm },
 ];
 const WIFI_SPECS = [...DECODE_FIELDS, { key: "loops", label: "停留次數 (0 = 持續)", help: "dwells" }];
 
@@ -95,7 +103,7 @@ function wifiChain() {
     chain: { loops: Math.max(0, Math.round(loops)), continue_on_error: false,
       steps: [{ type: "decode", enabled: true, repeats: 1, ...step }] },
     label: `${BAND_NAMES[step.band] || step.band} · ch ${step.wifi_channels.join("/")} · ` +
-      `${["dsss", "ofdm"].filter((k) => step[k]).join("+").toUpperCase() || "DJI"} · ${step.dwell_ms} ms`,
+      `${["dsss", "ofdm"].filter((k) => step[k]).join("+").toUpperCase() || "DJI"} · ${step.dwell_ms} ms${shiftNote(step)}`,
   };
 }
 

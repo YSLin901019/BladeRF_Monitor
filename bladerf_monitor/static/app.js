@@ -35,7 +35,7 @@ const state = {
   stftForm: Object.assign({ tune: "iwave", freqs_mhz: [2440], bandwidth_mhz: 56, gain_db: 40, duration_ms: 15.33, repeats: 1,
     channel: 0, loops: 0 }, readStorage("stftForm")),
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
-    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, loops: 0 }, readStorage("wifiForm")),
+    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, ofdm_shift: OFDM_SHIFT, loops: 0 }, readStorage("wifiForm")),
   recForm: null, labForm: null,   // lab.js
 };
 
@@ -820,7 +820,7 @@ const NEW_STEP = {
   sweep: { type: "sweep", enabled: true, mode: "quick", channel: 0, start_mhz: 2400, stop_mhz: 2500,
     gain_db: 40, dwell_us: 100, sweeps: 5, usable_bw_mhz: 40 },
   decode: { type: "decode", enabled: true, band: "2.4", wifi_channels: [6], dsss: true, ofdm: true, dji: false,
-    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, repeats: 1 },
+    channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, ofdm_shift: OFDM_SHIFT, repeats: 1 },
   wait: { type: "wait", enabled: true, duration_ms: 100 },
 };
 /** 新步驟用這片裝置能用的第一種方式。 */
@@ -950,7 +950,7 @@ function stepSummary(s) {
   if (s.type === "record") return `${s.entries.map((e) => `${e.centre_mhz} MHz (${e.gain_db} dB)`).join(" → ")} · ${s.duration_s} s · ${antenna}`;
   if (s.type === "decode") {
     const kinds = ["dsss", "ofdm", "dji"].filter((k) => s[k]).join("+").toUpperCase();
-    return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}`;
+    return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}${shiftNote(s)}`;
   }
   if (s.type === "iq") {
     return `${s.freqs_mhz.join(", ")} MHz · ${s.sample_rate_msps} MS/s · BW ${s.bandwidth_mhz} MHz · ` +

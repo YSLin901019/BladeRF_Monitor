@@ -6,7 +6,6 @@ const LAB_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aa
 const LAB_PHY = { dji: "DJI", dsss: "DSSS", ofdm: "OFDM" };
 const LAB_PHY_COLORS = { dji: "#ffffff", dsss: "#ff5dd2", ofdm: "#7dffef" };   // 疊在瀑布圖上的標記，要和色階分得開
 const LAB_RATE = 76.8;                 // MS/s
-const LAB_OFDM_SHIFT = 12;             // iWaveRx 的預設值
 const LAB_LOG_ROWS = 200;
 const LAB_MAX_LEVELS = 80;             // 和 lab.py 的 MAX_LEVELS 相同
 const REC_BANDS = { "2.4": 2437, "5.8": 5765, "5.8v": 5786.5 };
@@ -169,14 +168,14 @@ function pollLab() {
 }
 
 // ── 表單 ────────────────────────────────────────────────
-const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], ofdm_shift: LAB_OFDM_SHIFT, library: "auto", mode: "distance", background: "",
+const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], ofdm_shift: OFDM_SHIFT, library: "auto", mode: "distance", background: "",
   drop_db: 0, seed: 1, by: "drop", from: 0, to: 30, step: 3, snr_from: 20, snr_to: -6, reference: "auto", repeats: 1, scope: "packets", name: "" });
 const LAB_DECODE_SPECS = [
   { key: "dji", label: "DJI", kind: "check", help: "lab_dji" },
   { key: "dsss", label: "DSSS", kind: "check" }, { key: "ofdm", label: "OFDM", kind: "check" },
   { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", options: labChannels, max: () => labChannels().length, help: "lab_channels", cls: "full" },
-  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", help: "lab_ofdm_shift", cls: "full",
-    options: [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, `${n}${n === LAB_OFDM_SHIFT ? "（預設，即時解碼使用）" : n < LAB_OFDM_SHIFT ? `（輸入 × ${2 ** (LAB_OFDM_SHIFT - n)}）` : `（輸入 ÷ ${2 ** (n - LAB_OFDM_SHIFT)}）`}`]) },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", cls: "full",
+    options: () => ofdmShiftOptions() },
   { key: "library", label: "解碼用的 libbladeRF", kind: "select", help: "lab_library", cls: "full",
     options: () => [["auto", `自動${lab.decoders?.[0] ? `（${lab.decoders[0].version}）` : ""}`], ...(lab.decoders || []).map((d) => [d.id, `${d.name} · ${d.version}`])] },
 ];
@@ -203,8 +202,6 @@ const LAB_META_SPECS = [
 
 const labRecipe = (f) => ({ mode: f.mode, background: f.background || null, drop_db: f.drop_db, seed: f.seed });
 const labDecode = (f) => ({ dji: f.dji, dsss: f.dsss, ofdm: f.ofdm, wifi_channels: f.wifi_channels, ofdm_shift: f.ofdm_shift });
-/** 較早的結果沒有記，都是用預設值。 */
-const shiftOf = (r) => r.decode?.ofdm_shift ?? LAB_OFDM_SHIFT;
 
 /** 測試點：從起點到終點，每隔 step 一個，含兩端。 */
 function levelValues(from, to, step) {
@@ -666,7 +663,7 @@ function resultRow(r) {
   });
   const counts = Object.entries(r.phys).map(([phy, c]) => `${LAB_PHY[phy]} ${c.decoded}`).join(" · ");
   const how = r.kind === "test" ? `${r.recipe.mode === "add" ? "提高雜訊底" : "模擬距離"} · ${r.levels} 點` : r.recipe.drop_db ? `−${r.recipe.drop_db} dB` : "原始";
-  return [box, r.name, JOB_NAMES[r.kind], stamp(r.created), r.recording.name, r.recording.distance_m, how + (shiftOf(r) === LAB_OFDM_SHIFT ? "" : ` · OFDM 縮放 ${shiftOf(r)}`), counts || "—", r.library.version, rename];
+  return [box, r.name, JOB_NAMES[r.kind], stamp(r.created), r.recording.name, r.recording.distance_m, how + shiftNote(r.decode), counts || "—", r.library.version, rename];
 }
 
 const swatch = (color, text) => el("span", {}, el("i", { className: "swatch", style: `background:${color || "transparent"}` }), text);
@@ -705,7 +702,7 @@ function labCsv() {
   const rows = [["result", "recording", "distance_m", "mode", "library", "ofdm_shift", "signal", "target", "drop_db", "snr_db", "level_dbfs", "detected", "decoded", "valid", "total", "rate", "ci_low", "ci_high"]];
   for (const id of lab.checked) {
     const r = lab.cache.get(id);
-    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version, shiftOf(r)];
+    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version, shiftOf(r.decode)];
     for (const g of r.groups) {
       if (!r.levels) { rows.push([...about, g.phy, g.target, r.recipe.drop_db, g.snr_db, g.level_dbfs, "", g.count, "", "", "", "", ""]); continue; }
       for (const level of r.levels) {

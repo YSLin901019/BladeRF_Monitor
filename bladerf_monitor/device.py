@@ -952,7 +952,7 @@ class BladeDevice:
         channels = step["wifi_channels"]
         options = {"dsss": step["dsss"], "ofdm": step["ofdm"], "dji_decode": step["dji"],
                    "antenna": iwave_rx.Antenna(step["channel"]), "gain_db": step["gain_db"],
-                   "dwell_ms": step["dwell_ms"]}
+                   "dwell_ms": step["dwell_ms"], "ofdm_shift": step["ofdm_shift"]}
         if not step["dji"]:
             options["dji_mask"] = 0
         if band["dual"]:

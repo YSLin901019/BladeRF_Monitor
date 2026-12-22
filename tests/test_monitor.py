@@ -887,11 +887,16 @@ class IwaveDeviceTest(unittest.TestCase):
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual((options["wifi_channel"], options["wifi_channel2"]), (6, 11))
         self.assertNotIn("wifi_channel3", options)   # 舊版 binding 沒有這個欄位
-        self.assertEqual(options["dji_mask"], 0)
+        self.assertEqual((options["dji_mask"], options["ofdm_shift"]), (0, 12))
         self.dev.decode(decode_step(band="2.4all", wifi_channels=[1, 11], dji=True), None, self.timer)
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual(options["wifi_mask"], 0b101)
         self.assertNotIn("dji_mask", options)
+        self.dev.decode(decode_step(ofdm_shift=8), None, self.timer)
+        self.assertEqual(self.rx.decode_config.call_args.kwargs["ofdm_shift"], 8)
+        for bad in (7, 16, "8", True, None):
+            with self.assertRaisesRegex(ValueError, "OFDM 縮放"):
+                decode_step(ofdm_shift=bad)
 
     def test_sweep_timing_flags_are_not_errors(self):
         trace = mock.Mock(mean_dbfs=np.zeros((2, 4)), max_dbfs=np.ones((2, 4)), first_bin_hz=2.4e9, bin_width_hz=6e4)

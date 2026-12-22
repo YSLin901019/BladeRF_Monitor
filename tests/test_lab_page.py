@@ -7,13 +7,13 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from bladerf_monitor import lab
+from bladerf_monitor import detector, lab
 
 STATIC = Path(__file__).resolve().parents[1] / "bladerf_monitor/static"
 SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
     const context = vm.createContext({ state: { labForm: {}, page: "" } });
-    for (const name of ["help.js", "lab.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
+    for (const name of ["help.js", "wifi.js", "lab.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
     console.log(JSON.stringify(vm.runInContext(expression, context)));
 """
 
@@ -71,6 +71,13 @@ class LabPageTest(unittest.TestCase):
                 "groups": [{"key": "k", "names": ["=S1"]}], "packets": packets}
         lines = self.run_js(f"(lab.play = {json.dumps(play)}, strengthCsv())").splitlines()
         self.assertEqual(lines[1:], ["r,1,0,distance,1.5,ofdm,153,5765,odid:a,'=S1,15,-12,-27,-5,0,46"])
+
+    def test_ofdm_shift_defaults_and_choices_match_the_server(self):
+        field = 'DECODE_FIELDS.find((f) => f.key === "ofdm_shift")'
+        self.assertEqual(self.run_js(f"[OFDM_SHIFT, ofdmShiftOptions().map((o) => o[0]), {field}.get({{}}), {field}.disabled({{ ofdm: false }})]"),
+                         [detector.OFDM_SHIFT, list(detector.OFDM_SHIFTS), 12, True])      # 較早存的步驟沒有這一項
+        self.assertEqual(self.run_js("[{}, { ofdm: true, ofdm_shift: 12 }, { ofdm: false, ofdm_shift: 8 }, { ofdm: true, ofdm_shift: 8 }].map(shiftNote)"),
+                         ["", "", "", " · OFDM 縮放 8"])
 
     def test_level_limit_matches_the_server(self):
         self.assertEqual(self.run_js("LAB_MAX_LEVELS"), lab.MAX_LEVELS)

@@ -36,6 +36,7 @@ const TIPS = [
 const UPDATES = [
   ["2026-12-22", [
     ["回放時量測每個 RID 與 DJI 封包的強度，可看變化並匯出；SNR 測試最多 80 個測試點，並可比較 OFDM 縮放", "lab"],
+    ["WiFi 解碼與任務串可以調整 OFDM 縮放，收更弱的 RID", "wifi"],
     ["總覽改為介紹頁；裝置、libbladeRF 與 FPGA 資源集中到版本管理", "versions"],
     ["選單分成單一功能與複合任務，各有自己的效能監控頁", "cperf"],
     ["任務串與 YOLO 辨識可以設定專屬的接收環境", "chain"],

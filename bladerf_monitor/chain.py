@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from . import detector
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, MAX_WIFI_CHANNELS
 from .device import grid_los_for
 from .receive import inherit, validate_environment
@@ -170,6 +171,7 @@ def _decode_step(step: dict) -> dict:
         "band": band,
         "wifi_channels": [int(c) for c in channels],
         "dsss": dsss, "ofdm": ofdm, "dji": dji,
+        "ofdm_shift": detector.check_ofdm_shift(step.get("ofdm_shift", detector.OFDM_SHIFT)),
         "channel": _choice(step, "channel", antennas, 0, "天線"),
         "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
         "gain_db": _integer(step, "gain_db", 0, 60, plan["gain_db"], "增益 (dB)"),

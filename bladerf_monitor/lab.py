@@ -27,7 +27,6 @@ logger = logging.getLogger("bladerf_monitor.lab")
 MATCH_S = 50e-6
 MAX_LEVELS = 80               # 近距離的錄製約 50 dB，逐 dB 降到 -9 dB 要 60 個左右
 MAX_REPEATS = 20
-OFDM_SHIFTS = range(8, 16)    # iWaveRx.h 的 ofdm_shift 可以設的範圍
 MAX_PACKETS = 5000            # 回放結果最多列出幾個封包
 VIEW_ROWS = 2000
 VIEW_COLS = 256
@@ -73,10 +72,7 @@ def validate_decode(body) -> dict:
     out["wifi_channels"] = sorted(set(channels))
     if not channels:
         out["dsss"] = out["ofdm"] = False
-    shift = body.get("ofdm_shift", detector.OFDM_SHIFT)
-    if isinstance(shift, bool) or shift not in OFDM_SHIFTS:
-        raise ValueError(f"OFDM 縮放需為 {OFDM_SHIFTS[0]} 到 {OFDM_SHIFTS[-1]} 的整數")
-    out["ofdm_shift"] = int(shift)
+    out["ofdm_shift"] = detector.check_ofdm_shift(body.get("ofdm_shift", detector.OFDM_SHIFT))
     if not (out["dji"] or out["dsss"] or out["ofdm"]):
         raise ValueError("DJI、DSSS、OFDM 至少要開一個；DSSS 與 OFDM 要選 Wi-Fi 頻道")
     return out
