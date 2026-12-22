@@ -330,7 +330,7 @@ function updateWifiFrames(decode, started) {
 // ── 離線速度測試 ────────────────────────────────────────
 async function refreshBench() {
   state.bench = await api("/api/bench");
-  if (state.page === "wifi") { renderBench(); renderWifiResults(); }
+  if (state.page === "perf") { renderBench(); renderPerfPage(); }
   if (state.bench.running) setTimeout(() => refreshBench().catch((e) => toast(e.message)), 400);
 }
 
@@ -369,39 +369,15 @@ function wifiSeries(fields) {
     points: runs.filter((r) => r[field] != null).map((r) => [r.t, r[field], `${r.run}.${r.step}`]) }));
 }
 
-/** 有資料沒能解碼；看目標時也要知道，因為可能因此漏掉目標。 */
+/** 有資料沒能解碼；目標頁的效能列也要顯示，因為可能因此漏掉目標。 */
 const decodeLoss = (steps) => steps.reduce((sum, { counts: c }) =>
   sum + c.ofdm_dropped + c.ofdm_overflow + c.ofdm_incomplete + c.dji_dropped, 0);
 
-function setWifiView(view) {
-  state.wifiView = view;
-  writeStorage("wifiView", { name: view });
-  renderWifiPage();
-}
+const wifiEmpty = () => !state.serial ? "尚未連接裝置" : state.running ? "等待第一次停留結束…" : "尚無解碼資料，按「開始解碼」";
 
-function renderWifiViews() {
-  $("#page-wifi").dataset.view = state.wifiView;
-  const decode = state.live?.decode;
-  const lost = decodeLoss(decode?.steps || []);
-  for (const button of $$("#wifi-view button")) {
-    const { view } = button.dataset;
-    button.setAttribute("aria-pressed", view === state.wifiView);
-    if (view === "targets") button.textContent = decode?.targets.length ? `目標 ${decode.targets.length}` : "目標";
-    else {
-      button.textContent = lost ? "▲ 運行狀況" : "運行狀況";
-      button.classList.toggle("warn", lost > 0);
-    }
-  }
-}
-
-function renderWifiResults() {
-  renderWifiViews();
-  const empty = !state.serial ? "尚未連接裝置" : state.running ? "等待第一次停留結束…" : "尚無解碼資料，按「開始解碼」";
-  if (state.wifiView === "targets") renderWifiTargets(empty);
-  else renderWifiStatus(empty);
-}
-
-function renderWifiStatus(empty) {
+/** 功能效能監控頁的「解碼細節」。 */
+function renderWifiStatus() {
+  const empty = wifiEmpty();
   const live = state.live;
   const entry = wifiStep();
   const steps = live?.decode?.steps || [];
@@ -422,23 +398,20 @@ function renderWifiStatus(empty) {
   if (entry?.setup.dji) fillTable($("#wifi-dji"), DJI_CHANNEL_HEADERS, djiChannelRows(entry), "沒有收到 DJI 通道的計數");
   fillTable($("#wifi-funnel"), WIFI_FUNNEL_HEADERS, entry?.setup.ofdm ? wifiFunnelRows(entry) : [],
     entry && !entry.setup.ofdm ? "這個步驟沒有開 OFDM" : empty);
-}
 
-function renderWifiPage() {
-  const live = state.live;
-  renderWifiResults();
-  if (state.wifiView !== "status") return;
   const rate = { unit: "個/s" };
   lineChart($("#ch-wifi-ofdm"), wifiSeries([["windows_per_s", "收到視窗"], ["decoded_per_s", "主機解碼"]]), { title: "OFDM（個/s，每次停留）", ...rate });
   lineChart($("#ch-wifi-dsss"), wifiSeries([["sfd_per_s", "找到 SFD"], ["fcs_ok_per_s", "FCS 正確"]]), { title: "DSSS（個/s，每次停留）", ...rate });
   lineChart($("#ch-wifi-extra"), wifiSeries([["extra_ms", "額外時間"]]), { title: "每次停留的額外時間 (ms)", unit: "ms" });
   lineChart($("#ch-wifi-cpu"), wifiSeries([["cpu_pct", "行程 CPU"]]), { title: "行程 CPU（%，100 = 一個核心）", unit: "%" });
 
-  const isDecode = (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === "wifi" : live.chain?.steps[r.step]?.type === "decode";
-  fillTable($("#wifi-stages"), STAGE_HEADERS, live?.stats ? stageRows(live.stats.stages, isDecode, live.chain) : []);
   const { image } = state.fpga ? fpgaSelection() : { image: null };
   $("#wifi-fpga-src").textContent = image ? image.name : "";
   fillTable($("#wifi-fpga"), FPGA_BLOCK_HEADERS,
     image ? fpgaBlockRows(image, (b) => ["wifi", "decode"].includes(b.group)) : [],
     image ? "這個影像只有總量，沒有分區資料" : "影像未知");
+}
+
+function renderWifiPage() {
+  renderWifiTargets(wifiEmpty());
 }

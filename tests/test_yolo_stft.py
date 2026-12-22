@@ -415,7 +415,7 @@ class IwaveModeTest(unittest.TestCase):
         frame = source.read()
         np.testing.assert_array_equal(frame.spectrogram_db, whole.spectrogram_db)
         self.assertEqual(source.describe()["counts"], {"captures": 1, "lost": 1})
-        self.assertAlmostEqual(frame.info["clip_ratio"], 3514 / fpga.CLIP_COMPONENTS)   # 掉資料那次的不算
+        self.assertAlmostEqual(frame.info["clip_ratio"], 3514 / fpga.clip_components(3514))   # 掉資料那次的不算
         self.assertEqual({"rf.iwave", "rf.stft_db"} - set(frame.timings), set())
 
     def test_library_with_a_fixed_bandwidth(self):

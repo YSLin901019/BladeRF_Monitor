@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import threading
 import time
+from collections import deque
 from importlib import metadata
 from pathlib import Path
 
@@ -89,3 +91,53 @@ class SysSampler:
         if mem.get("MemTotal") and "MemAvailable" in mem:
             out["mem"] = round(100.0 * (1 - mem["MemAvailable"] / mem["MemTotal"]), 1)
         return out
+
+
+class LoadRecorder:
+    """在背景定時取樣主機負載，網頁沒開的時候也有紀錄。
+
+    probe 回傳要一起記的其他數值（例如 bladeRF 的溫度）。
+    """
+
+    def __init__(self, probe=None, interval: float = 2.0, limit: int = 1800):
+        self._sampler = SysSampler()
+        self._probe = probe
+        self._interval = interval
+        self._samples: deque[dict] = deque(maxlen=limit)
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="load-recorder", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            sample = self._sampler.sample()
+            if self._probe is not None:
+                sample.update(self._probe())
+            with self._lock:
+                self._samples.append(sample)
+
+    def since(self, t: float) -> list[dict]:
+        with self._lock:
+            return [s for s in self._samples if s["t"] > t]
+
+    def latest(self) -> dict:
+        with self._lock:
+            if self._samples:
+                return self._samples[-1]
+        return self._sampler.sample()
+
+    def usage(self, start: float | None, end: float | None) -> dict | None:
+        """一段時間內各項的平均與最高；沒有取樣時是 None。"""
+        with self._lock:
+            chosen = [s for s in self._samples if (start or 0) <= s["t"] <= (end or math.inf)]
+        out = {}
+        for key in ("cpu", "temp", "mem", "load", "rfic"):
+            values = [s[key] for s in chosen if s.get(key) is not None]
+            if values:
+                out[key] = {"avg": round(sum(values) / len(values), 1), "max": round(max(values), 1)}
+        return out or None
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)

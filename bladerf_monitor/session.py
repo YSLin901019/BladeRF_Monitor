@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -14,6 +15,7 @@ from . import dsp
 from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
 from .device import (IWAVE_RATE_HZ, STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
                      sweep_flag_names)
+from .receive import stream_options
 from .recording import Writer
 from .stats import Stats
 
@@ -21,6 +23,8 @@ logger = logging.getLogger("bladerf_monitor.session")
 
 SPECTROGRAM_MIN_INTERVAL = 0.15  # 每個中心頻最多約 6 張/秒
 MAX_CONSECUTIVE_ERRORS = 5
+MAX_ISSUES = 60                  # 同類的警告與錯誤合併成一筆，最多保留幾種
+LOG_SENT = 100                   # 每次更新送給瀏覽器的訊息數
 # 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼，以及 WiFi 解碼頁的錄製
 SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record")
 
@@ -99,6 +103,18 @@ def _iq_image(raw: np.ndarray) -> dict:
 ZERO_RUN_WARN = 16
 
 
+def _air_seconds(step: dict) -> float | None:
+    """每次擷取涵蓋的訊號長度；sweep 與解碼沒有固定的長度，階段本身就是收訊時間。"""
+    if step["type"] == "iq":
+        if step["tune"] == "iwave":
+            return step["duration_ms"] / 1e3
+        rate = int(round(step["sample_rate_msps"] * 1e6))
+        return capture_samples(rate, step["duration_ms"]) / rate
+    if step["type"] == "stft":
+        return stft_frames(step["duration_ms"]) * STFT_HOP / STFT_RATE_HZ
+    return None
+
+
 class Session:
     """擁有一個 ``BladeDevice``；硬體只由持有 ``_device_lock`` 的執行緒存取。"""
 
@@ -117,6 +133,7 @@ class Session:
         self._sweep_seq = 0
         self.decodes = DecodeLog()
         self._log: deque[dict] = deque(maxlen=200)
+        self._issues: dict[tuple[str, str], dict] = {}  # 這次任務的警告與錯誤，數字不同的視為同一種
         self._progress = {"cycle": 0, "step": -1, "loops": 0}
         self._error: str | None = None
         self.chain: dict | None = None
@@ -127,6 +144,7 @@ class Session:
         self._cycles_done = 0
         self._recorded: str | None = None  # 最近一筆錄製檔的編號
         self.recordings = None  # 錄製檔的 RecordingStore（由 Monitor 設定）
+        self.host_usage = None  # 給一段時間（起、迄）回傳主機資源用量（由 Monitor 設定）
         self.on_finish = None  # 任務鏈結束時以執行摘要呼叫（由 Monitor 設定，用來存歷史紀錄）
         self._telemetry_at = 0.0
         try:
@@ -144,8 +162,17 @@ class Session:
         return self._thread is not None and self._thread.is_alive()
 
     def log(self, level: str, message: str) -> None:
+        now = time.time()
         with self._lock:
-            self._log.append({"t": time.time(), "level": level, "message": message})
+            self._log.append({"t": now, "level": level, "message": message})
+            if level == "info":
+                return
+            key = (level, re.sub(r"\d[\d,.]*", "#", message))
+            issue = self._issues.pop(key, None) or {"level": level, "count": 0, "first_t": now}
+            issue.update(message=message, count=issue["count"] + 1, last_t=now)
+            self._issues[key] = issue       # 移到最後＝最近發生
+            while len(self._issues) > MAX_ISSUES:
+                self._issues.pop(next(iter(self._issues)))
 
     def status(self) -> dict:
         with self._lock:
@@ -165,6 +192,11 @@ class Session:
                 "lent_to": self.lent_to,
                 "recorded": self._recorded,
             }
+
+    def issues(self) -> list[dict]:
+        """這次任務的警告與錯誤，最近發生的在前；同類的合併並累計次數。"""
+        with self._lock:
+            return [dict(issue) for issue in reversed(self._issues.values())]
 
     def refresh_telemetry(self) -> None:
         """閒置時更新溫度與 RF 設定（最多每 2 秒）；執行中由任務執行緒更新。"""
@@ -212,6 +244,7 @@ class Session:
             self._error = None
             self._progress = {"cycle": 0, "step": -1, "loops": chain["loops"]}
             self._sweeps.clear()
+            self._issues.clear()
             self._stop.clear()
             self.stats.reset()
             self.spectrograms.clear()
@@ -298,10 +331,12 @@ class Session:
                     try:
                         with self._device_lock:
                             self._run_step(index, step, cycle)
-                            self.telemetry = self.device.telemetry()
+                            with self.stats.timed(index, "讀取裝置狀態"):
+                                self.telemetry = self.device.telemetry()
                         errors = 0
                     except Exception as exc:
                         errors += 1
+                        self.stats.interrupt()
                         message = f"步驟 {index + 1} 失敗：{type(exc).__name__}: {exc}"
                         logger.exception("step failed")
                         self.log("error", message)
@@ -351,7 +386,12 @@ class Session:
             "steps": snapshot["steps"],
             "kinds": snapshot["kinds"],
             "timeline": snapshot["timeline"],
+            "switches": snapshot["switches"],
+            "cycle": snapshot["cycle"],
+            "issues": self.issues(),
         }
+        if self.host_usage is not None:
+            summary["host"] = self.host_usage(status["started_at"], status["ended_at"])
         try:
             self.on_finish(summary)
         except Exception:
@@ -359,6 +399,10 @@ class Session:
 
     def _prepare(self, chain: dict) -> bool:
         """一次性的準備放在第一個循環之前，耗時另列在「整體」，不算進任何循環。"""
+        configure = getattr(self.device, "set_stream_options", None)
+        if configure is not None:
+            with self._device_lock:
+                configure(stream_options(chain["rx"]) if chain.get("rx") else None)
         prepare = getattr(self.device, "prepare", None)
         if prepare is None:
             return True
@@ -380,6 +424,7 @@ class Session:
         def timer(stage: str):
             return self.stats.timed(index, stage)
 
+        self.stats.begin_step(index, _air_seconds(step))
         started = time.perf_counter()
         if step["type"] == "iq":
             amounts = self._run_iq(index, step, timer)
@@ -623,8 +668,9 @@ class Session:
         out = {**self.status(), "stats": self.stats.snapshot(), "iq": frames, "iq_keys": keys}
         if runs_since is not None:
             out["runs"] = self.stats.runs_since(runs_since)
+        out["issues"] = self.issues()
         with self._lock:
-            out["log"] = list(self._log)[-50:]
+            out["log"] = list(self._log)[-LOG_SENT:]
             out["sweep_steps"] = sorted(self._sweeps)
             entry = None
             if self._sweeps:

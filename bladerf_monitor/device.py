@@ -22,6 +22,7 @@ import numpy as np
 
 from . import fpga, stft_stream
 from .decode import BOTH_ANTENNAS, DECODE_BANDS
+from .receive import DEFAULT_STREAM
 
 logger = logging.getLogger("bladerf_monitor.device")
 
@@ -38,19 +39,19 @@ try:
 except (ImportError, OSError, AttributeError):  # v1.0.0 以前的 libbladeRF 沒有
     iwave_rx = None
 
-SYNC_NUM_BUFFERS = 16
-SYNC_BUFFER_SIZE = 8192
-SYNC_NUM_TRANSFERS = 8
-SYNC_TIMEOUT_MS = 3500
-RETUNE_SETTLE_MS = 10.0
+# 以下的串流與穩定時間是預設值，複合任務可以在接收環境改（receive.STREAM_FIELDS）
+SYNC_NUM_BUFFERS = DEFAULT_STREAM["num_buffers"]
+SYNC_BUFFER_SIZE = DEFAULT_STREAM["buffer_size"]
+SYNC_TIMEOUT_MS = DEFAULT_STREAM["timeout_ms"]
+RETUNE_SETTLE_MS = DEFAULT_STREAM["settle_ms"]
 # quick tune 換頻後的穩定時間。實測（2026-12-01，61.44 MS/s、增益 40 dB）：呼叫後約 0.25 ms
 # 才生效，頻譜在 0.1–0.3 ms 內就正確；只有 2.4↔5 GHz 這類大跳躍有直流偏移暫態，
 # 0.5 ms 約 7 LSB、1 ms 約 3 LSB、2 ms 回到量測底限（雜訊 σ 約 9 LSB）。取 2 ms 再加 1 ms 餘裕。
 # 一般換頻、改取樣率／頻寬／增益與新建串流仍用 RETUNE_SETTLE_MS（未量測）。
-QUICK_RETUNE_SETTLE_MS = 3.0
+QUICK_RETUNE_SETTLE_MS = DEFAULT_STREAM["quick_settle_ms"]
 # 只改增益後的穩定時間。實測（2026-12-02）：set_gain 約 2.3 ms，新增益在呼叫返回時生效，
 # 直流暫態最壞（2455 MHz、40→55 dB）約 2 ms 內回到量測底限，一般 1.5 ms 內。同樣取 2 ms + 1 ms 餘裕。
-GAIN_SETTLE_MS = 3.0
+GAIN_SETTLE_MS = DEFAULT_STREAM["gain_settle_ms"]
 SWEEP_TIMEOUT_MS = 2000
 
 GRID_STEP_HZ = 50_000_000
@@ -174,10 +175,11 @@ def grid_los_for(start_hz: float, stop_hz: float) -> list[int]:
     return [lo for lo in GRID_HZ if lo + half > start_hz and lo - half < stop_hz]
 
 
-def drain_samples(sample_rate: int, settle_ms: float = RETUNE_SETTLE_MS) -> int:
+def drain_samples(sample_rate: int, settle_ms: float = RETUNE_SETTLE_MS, num_buffers: int = SYNC_NUM_BUFFERS,
+                  buffer_size: int = SYNC_BUFFER_SIZE) -> int:
     """參數變更後要丟棄的樣本數：host ring backlog + settling，對齊 buffer。"""
-    required = SYNC_NUM_BUFFERS * SYNC_BUFFER_SIZE + math.ceil(sample_rate * settle_ms / 1000.0)
-    return -(-required // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
+    required = num_buffers * buffer_size + math.ceil(sample_rate * settle_ms / 1000.0)
+    return -(-required // buffer_size) * buffer_size
 
 
 def capture_samples(sample_rate: int, duration_ms: float) -> int:
@@ -284,6 +286,7 @@ class BladeDevice:
             self.handle.close()
             raise
         self.serial = serial
+        self._stream = dict(DEFAULT_STREAM)
         self._forget_rf_state()
         self._stream_channel: int | None = None
         self._stft_reader: stft_stream.FrameReader | None = None   # 目前的串流是 STFT 時才有
@@ -313,12 +316,20 @@ class BladeDevice:
     def _forget_rf_state(self) -> None:
         self._rf: dict[tuple[int, str], int] = {}
         self._needs_drain = True
-        self._settle_ms = RETUNE_SETTLE_MS
+        self._settle_ms = self._stream["settle_ms"]
 
-    def _need_drain(self, settle_ms: float = RETUNE_SETTLE_MS) -> None:
+    def _need_drain(self, kind: str = "settle_ms") -> None:
         """下次擷取前要丟棄舊樣本；穩定時間取所有待處理變更中最長的。"""
         self._needs_drain = True
-        self._settle_ms = max(self._settle_ms, settle_ms)
+        self._settle_ms = max(self._settle_ms, self._stream[kind])
+
+    def set_stream_options(self, options: dict | None = None) -> None:
+        """設定串流緩衝與穩定時間（``receive.STREAM_FIELDS``），沒給的用預設值。iWaveRx 自己管理這些，只影響其他接收模式。"""
+        options = {**DEFAULT_STREAM, **(options or {})}
+        if options != self._stream:
+            self.release_rx()       # 下次使用時以新的設定重建
+            self._stream = options
+            self._needs_drain, self._settle_ms = True, options["settle_ms"]
 
     def _forget_rf(self, *names: str) -> None:
         """只讓指定項目的快取失效（兩個通道）。
@@ -524,7 +535,7 @@ class BladeDevice:
         if name != "gain":
             self._rf.pop((1 - channel, name), None)
         self._rf[(channel, name)] = value
-        self._need_drain(GAIN_SETTLE_MS if name == "gain" else RETUNE_SETTLE_MS)
+        self._need_drain("gain_settle_ms" if name == "gain" else "settle_ms")
 
     # ── 資訊 ────────────────────────────────────────────────
     def static_info(self) -> dict:
@@ -715,7 +726,7 @@ class BladeDevice:
                                             self._quick_tunes[(channel, frequency)])
                 self._rf.pop((1 - channel, "frequency"), None)
                 self._rf[(channel, "frequency")] = frequency
-                self._need_drain(QUICK_RETUNE_SETTLE_MS)
+                self._need_drain("quick_settle_ms")
             else:
                 self._apply(channel, "frequency", frequency)
 
@@ -731,23 +742,24 @@ class BladeDevice:
             with timer("建立串流"):
                 self.handle.sync_config(
                     layout=_bladerf.ChannelLayout.RX_X1, fmt=_bladerf.Format.SC16_Q11,
-                    num_buffers=SYNC_NUM_BUFFERS, buffer_size=SYNC_BUFFER_SIZE,
-                    num_transfers=SYNC_NUM_TRANSFERS, stream_timeout=SYNC_TIMEOUT_MS)
+                    num_buffers=self._stream["num_buffers"], buffer_size=self._stream["buffer_size"],
+                    num_transfers=self._stream["num_transfers"], stream_timeout=self._stream["timeout_ms"])
                 self.handle.enable_module(_bladerf.CHANNEL_RX(channel), True)
                 self._stream_channel = channel
                 self._need_drain()
         if self._needs_drain:
             with timer("丟棄舊樣本"):
-                count = drain_samples(sample_rate, self._settle_ms)
+                count = drain_samples(sample_rate, self._settle_ms, self._stream["num_buffers"],
+                                      self._stream["buffer_size"])
                 if len(self._drain_buffer) < count * 4:
                     self._drain_buffer = bytearray(count * 4)
-                self.handle.sync_rx(self._drain_buffer, count, SYNC_TIMEOUT_MS)
+                self.handle.sync_rx(self._drain_buffer, count, self._stream["timeout_ms"])
                 self._needs_drain = False
                 self._settle_ms = 0.0
         if len(self._rx_buffer) < num_samples * 4:
             self._rx_buffer = bytearray(num_samples * 4)
         with timer("IQ 擷取"):
-            self.handle.sync_rx(self._rx_buffer, num_samples, SYNC_TIMEOUT_MS)
+            self.handle.sync_rx(self._rx_buffer, num_samples, self._stream["timeout_ms"])
         return np.frombuffer(self._rx_buffer, dtype=np.int16, count=num_samples * 2)
 
     @staticmethod
@@ -857,7 +869,7 @@ class BladeDevice:
 
         def read_words(buffer: np.ndarray) -> int:
             meta.flags = stft_stream.META_FLAG_RX_NOW
-            self.handle.sync_rx(buffer, buffer.size, SYNC_TIMEOUT_MS, meta)
+            self.handle.sync_rx(buffer, buffer.size, self._stream["timeout_ms"], meta)
             return meta.actual_count
 
         self._stream_channel = channel   # 先記下，途中失敗時 release_rx() 才會還原
@@ -866,7 +878,7 @@ class BladeDevice:
         # RX2 要兩個接收通道都啟用；雙通道的串流啟用 RX1 就會兩個一起啟動
         layouts = _bladerf.ChannelLayout
         self.handle.sync_config(layout=layouts.RX_X2 if channel else layouts.RX_X1, fmt=_bladerf.Format.SC16_Q11_META,
-                                stream_timeout=SYNC_TIMEOUT_MS, **stft_stream.STREAM_CONFIG)
+                                stream_timeout=self._stream["timeout_ms"], **stft_stream.STREAM_CONFIG)
         self.handle.enable_module(_bladerf.CHANNEL_RX(0), True)
 
     def _timestamp(self) -> int:

@@ -119,7 +119,7 @@ class IqFileSource(FrameSource):
         self._fs = float(self._meta.get("sample_rate_hz", rp.SAMPLE_RATE_HZ))
         self._bw = float(self._meta.get("bandwidth_hz", min(rp.BANDWIDTH_HZ, self._fs)))
         self._fc = float(self._meta.get("center_freq_mhz", 0.0)) * 1e6
-        self._n = rp.calc_num_samples(self._fs, rp.CAPTURE_DURATION_S)
+        self._n = rp.calc_num_samples(self._fs, self._settings["rf"]["capture_ms"] / 1e3)
         self._iq = load_iq(path)
         if self._iq.size < self._n:
             raise SourceError(f"檔案只有 {self._iq.size} 點，少於一次擷取的 {self._n} 點")

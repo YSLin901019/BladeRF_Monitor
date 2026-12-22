@@ -5,7 +5,13 @@
 const YOLO_HELP = {
   // ── 側欄區塊 ──
   "panel.source": h("資料來源", "要分析的資料從哪裡來：bladeRF 實機、模擬訊號，或 data/yolo/ 底下錄好的 IQ／時頻圖檔案。"),
-  "panel.rf": h("bladeRF 擷取設定", "取樣率、類比頻寬、擷取時長固定不變，只開放接收模式、中心頻率與增益。"),
+  "panel.rf": h("接收環境", "YOLO 辨識專用的接收設定，和任務串、單一功能測試互不影響。改變天線、取樣率、頻寬、擷取長度或串流會重新啟動來源。\n取樣率、頻寬與擷取長度的預設值就是模型的訓練條件，改了之後時頻圖的形狀不同，偵測結果可能不準。"),
+  "rf-default": h("還原預設", "接收環境改回預設值（模型的訓練條件）。接收模式與中心頻率不變。"),
+  "panel.stream": h("串流緩衝與穩定時間", "較底層的接收參數，用在 quick tune 與一般換頻。用 iWaveRx 或 FPGA 時頻圖時由它們自己管理，不適用的欄位不能改。"),
+  "rf.antenna": h("天線", "使用哪一支接收天線（RX1 或 RX2）。"),
+  "rf.sample_rate_msps": h("取樣率", "每秒取幾百萬個複數樣本。預設 61.44，也是模型的訓練條件。iWaveRx 只有 76.8 與 61.44；其他方式最高 61.44。FPGA 時頻圖固定 61.44。"),
+  "rf.bandwidth_mhz": h("類比頻寬", "接收濾波器的寬度，也是時頻圖保留的頻寬。預設 50 MHz，不能大於取樣率。FPGA 時頻圖固定保留 50 MHz，這裡只影響濾波器。"),
+  "rf.capture_ms": h("擷取長度", "每張時頻圖涵蓋的時間，0.5–100 ms，預設 15.36 ms。越長每張收到的訊號越完整，但一輪巡頻越久。"),
   "panel.stft": h("時頻圖（STFT）", "短時傅立葉轉換：把 IQ 切成很多小段各做 FFT，排成「時間 × 頻率」的功率圖。這些參數決定時頻圖的尺寸與時間／頻率解析度。"),
   "panel.model": h("模型", "YOLO 模型檔、模型輸入尺寸與前／後處理門檻。"),
   "panel.runtime": h("執行", "執行緒的 CPU 綁定與處理速率上限，用來測試不同的資源配置。"),
@@ -25,12 +31,11 @@ const YOLO_HELP = {
   "rf.receive_mode": h("接收模式", "bladeRF 怎麼換頻與接收。取樣率、擷取長度、時頻圖格式三種都相同。\niWaveRx：呼叫 iWaveRx 介面，換頻也用 quick tune，丟棄舊資料由它處理。增益 0～60 dB。來源是 IQ 時串流持續開啟，需要能選天線與 61.44 MS/s 的 libbladeRF；來源是 FPGA 時頻圖時也一樣，但舊版 libbladeRF 每張重開串流。\nquick tune 換頻：直接呼叫 libbladeRF，換頻套用預載的設定（settle 3 ms）。預設。\n一般換頻：每次都完整調頻（約 110 ms，settle 10 ms），用來和另外兩種比較。\n改了會自動重啟。"),
   "rf.quick_tune": h("Quick tune 預載", "接收模式是 quick tune 時才有。Quick tune：事先把每個頻率的 PLL 設定存成 profile，換頻時直接套用，比完整調諧快（settle 3 ms 對 10 ms）。\nlist：只預載清單上的頻率（啟動快）。\ngrid：預載 75～5975 MHz 每 50 MHz 共 119 點，再加上清單頻率。"),
   "rf.stft_bins": h("頻率 bin 數", "FPGA 把 384 點的窗補零到 512 點，每張輸出 416 個 120 kHz 的 bin。\n312：在 dB 上內插到 160 kHz 格點，讓模糊與縮放的效果和 IQ 來源（FFT size 384）相同（預設）。\n416：原始輸出。頻點較密，實測會讓已知類別的偵測框變多，適合單獨觀察時頻圖。"),
-  "FPGA 擷取": h("FPGA 擷取", "一次收 3,514 個連續的 frame，與 IQ 來源一張時頻圖的幀數相同。只用 RX1。"),
+  "FPGA 擷取": h("FPGA 擷取", "一次收 3,514 個連續的 frame，與 IQ 來源一張時頻圖的幀數相同；改擷取長度時跟著變。"),
   "取樣率": h("取樣率", "每秒取樣數 fs。複數 IQ 取樣下，可觀察的頻寬等於 fs（61.44 MHz）。"),
   "類比頻寬": h("類比頻寬", "bladeRF 類比低通濾波器的頻寬（50 MHz）。兩側被濾波器衰減的頻段會在時頻圖裡裁掉，只保留這個範圍。有些版本的 iWaveRx 固定 56 MHz，時頻圖保留的範圍不變。"),
-  "擷取時長": h("擷取時長", "每張時頻圖涵蓋的時間。固定 15.36 ms，實際樣本數會向下對齊 sync buffer（8192 點）的整數倍。"),
+  "擷取時長": h("擷取時長", "每張時頻圖涵蓋的時間。由「擷取長度」決定，實際樣本數會向下對齊 sync buffer（8192 點）的整數倍。"),
   "串流": h("串流", "sync_rx 串流設定：樣本格式 SC16_Q11（I、Q 各 16 bit，±2048 ＝ 滿刻度）、buffer 數 × 每個 buffer 的樣本數、同時進行的 USB transfer 數。"),
-  "Settle": h("Settle", "改參數後要丟掉的不穩定時間：quick tune 換頻 3 ms、一般換頻 10 ms、只改增益 3 ms、其他（改取樣率、頻寬）10 ms。接收模式是 iWaveRx 時由它自己處理。"),
 
   // ── STFT ──
   "spectrogram.fft_size": h("FFT size（N）", "每一幀 FFT 的點數。N 越大，頻率解析度越細（fs/N），但每幀涵蓋的時間越長、時間解析度越粗。預設 384（160 kHz/bin）。"),
@@ -189,7 +194,7 @@ const YOLO_HELP = {
   "描述檔": h("描述檔", "檔案旁的 .json 描述（取樣率、中心頻率等）。"),
 
   // ── 多頻點偵測頁 ──
-  "det.page": h("多頻點偵測", "每個中心頻率各佔一格，顯示該頻率最新（或最近一次有偵測）的時頻圖、模型輸入與偵測結果。資料來自「流程監控」同一條處理流程，這裡只負責顯示。\n「全螢幕版面」另開一頁，網址參數可固定顯示方式，例如 /detections?mode=last_hit&max=8。"),
+  "det.page": h("多頻點偵測", "每個中心頻率各佔一格，顯示該頻率最新（或最近一次有偵測）的時頻圖、模型輸入與偵測結果。資料來自同一條辨識流程，這裡只負責顯示。\n「全螢幕版面」另開一頁，網址參數可固定顯示方式，例如 /detections?mode=last_hit&max=8。"),
   "det.mode": h("顯示", "最新一張：每格顯示該頻率最新處理完的一張。\n最近有偵測：每格停在該頻率最近一次有偵測框的那張，方便檢查偵測結果，不會被後面沒訊號的張數洗掉。"),
   "det.layout": h("方向", "時間軸水平：時間由左到右、頻率由下到上，每格較矮，一畫面容易放下十組。\n時間軸垂直：與模型輸入方向相同（時間由上到下）。"),
   "det.which": h("影像", "兩張對照：原始解析度時頻圖與模型輸入並排。也可以只看其中一種，讓每格大一點。"),
@@ -203,6 +208,9 @@ const YOLO_HELP = {
 for (const [key, entry] of Object.entries(YOLO_HELP)) {
   HELP[`yolo/${key}`] = entry;
   if (/^(source|rf|spectrogram|model|runtime)\./.test(key)) HELP[`field/yolo.${key}`] = entry;   // 設定欄位
+}
+for (const key of ["num_buffers", "buffer_size", "num_transfers", "timeout_ms", "settle_ms", "quick_settle_ms", "gain_settle_ms"]) {
+  HELP[`field/yolo.stream.${key}`] = HELP[`field/stream.${key}`];   // 和任務串的接收環境相同
 }
 HELP["field/yolo.fft-preset"] = YOLO_HELP["fft-preset"];
 for (const label of ["處理速度", "端到端延遲 p50", "時頻圖轉換", "前處理", "模型推論", "後處理", "CPU 使用率", "CPU 溫度"]) {

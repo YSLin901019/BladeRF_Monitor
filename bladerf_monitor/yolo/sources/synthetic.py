@@ -72,16 +72,17 @@ class SyntheticSource(FrameSource):
         self._freqs = list(rf["frequencies_mhz"])
         self._hop = bool(rf["hop"])
         self._gain = int(rf["gain_db"])
+        self._profile = rp.RxProfile.from_settings(rf)
         self._idx = 0
         self._realtime = bool(settings["source"]["realtime"])
-        self._num_samples = rp.calc_num_samples(rp.SAMPLE_RATE_HZ, rp.CAPTURE_DURATION_S)
-        self._period = self._num_samples / rp.SAMPLE_RATE_HZ
+        self._num_samples = self._profile.num_samples
+        self._period = self._num_samples / self._profile.sample_rate_hz
         self._bank: list[np.ndarray] = []
         self._next_due = 0.0
 
     def open(self) -> None:
         self._bank = [
-            synthesize(self._num_samples, rp.SAMPLE_RATE_HZ, seed).astype(np.complex64)
+            synthesize(self._num_samples, self._profile.sample_rate_hz, seed).astype(np.complex64)
             for seed in range(BANK_SIZE)
         ]
         self._next_due = time.perf_counter()
@@ -114,7 +115,7 @@ class SyntheticSource(FrameSource):
         iq = self._bank[seq % len(self._bank)].copy()   # 比照實機：每筆是新的 buffer
         timings["src.copy"] = perf() - t0
         return Frame(seq=seq, source=self.name, center_freq_hz=fc * 1e6,
-                     sample_rate_hz=rp.SAMPLE_RATE_HZ, bandwidth_hz=rp.BANDWIDTH_HZ,
+                     sample_rate_hz=self._profile.sample_rate_hz, bandwidth_hz=self._profile.bandwidth_hz,
                      captured_at=time.time(), capture_started=t_start, iq=iq,
                      gain_db=self._gain, timings=timings)
 

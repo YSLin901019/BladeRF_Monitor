@@ -26,12 +26,13 @@ from . import render as rd
 from . import rf_profile as rp
 from .dsp import stft
 from .frames import KIND_IQ, Frame
+from .metrics.patrol import PatrolStats
 from .metrics.stats import RollingStats
 from .metrics.system import SystemSampler
 from .model import ModelError, create_detector, installed_backends, list_models, warmup
 from .model.preprocess import ModelInputBuilder, to_uint8
 from .sources import SOURCE_LABELS, SourceError, create_source
-from .sources.bladerf_stft_source import stft_geometry, window_info
+from .sources.bladerf_stft_source import frame_count, stft_geometry, window_info
 from .sources.file_source import IQ_EXTS, SPEC_EXTS, list_files
 
 logger = logging.getLogger("bladerf_monitor.yolo.pipeline")
@@ -57,6 +58,7 @@ class Engine:
         self._borrowed: str | None = None     # 向 Monitor 借來的 bladeRF 序號
         self._settings = settings
         self.stats = RollingStats(window=300)
+        self.patrol = PatrolStats()
         self.system = SystemSampler()
         self.system.add_probe(self._probe_devices)
         self.system.start()
@@ -65,7 +67,7 @@ class Engine:
         self._lock = threading.RLock()        # 狀態與最新結果
         self._state = "idle"
         self._error: str | None = None
-        self._messages: deque = deque(maxlen=30)
+        self._messages: deque = deque(maxlen=100)
         self._started_at: float | None = None
         self._stop_evt = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -85,7 +87,7 @@ class Engine:
         self._source_info: dict = {}
         self._window_info: dict = {}
         self._stft_engine = ""
-        self._last_num_samples = rp.calc_num_samples(rp.SAMPLE_RATE_HZ, rp.CAPTURE_DURATION_S)
+        self._last_num_samples: int | None = None
 
     @property
     def active(self) -> bool:
@@ -247,7 +249,9 @@ class Engine:
             self._recent.clear()
             self._by_fc.clear()
             self._history.clear()
+            self._last_num_samples = None
         self.stats.reset()
+        self.patrol.reset()
         self._threads.extend(workers)
         for t in workers:
             t.start()
@@ -269,12 +273,18 @@ class Engine:
         while not self._stop_evt.is_set():
             try:
                 frame = self._source.read()
-                frame.timings["acquire.total"] = time.perf_counter() - frame.capture_started
+                now = time.perf_counter()
+                frame.timings["acquire.total"] = now - frame.capture_started
                 self.stats.event("captured")
+                samples = frame.iq.size if frame.iq is not None else (frame.spectrogram_params or {}).get("num_samples")
+                if samples:
+                    self.patrol.observe(frame.seq, round(frame.center_freq_hz / 1e6, 4), now,
+                                        samples / frame.sample_rate_hz, frame.timings)
                 return frame
             except SourceError as exc:
                 errors += 1
                 self.stats.count("source_errors")
+                self.patrol.interrupt()
                 self._note(str(exc), level="warn")
                 if errors >= MAX_CONSECUTIVE_SOURCE_ERRORS:
                     try:
@@ -455,7 +465,7 @@ class Engine:
 
     def _describe_detections(self, dets, frame: Frame, num_samples: int | None) -> list[dict]:
         mh, mw = self._input_hw
-        duration = (num_samples / frame.sample_rate_hz) if num_samples else rp.CAPTURE_DURATION_S
+        duration = (num_samples / frame.sample_rate_hz) if num_samples else self.settings["rf"]["capture_ms"] / 1e3
         out = []
         for d in dets:
             x1, y1, x2, y2 = d.bbox
@@ -493,12 +503,13 @@ class Engine:
     def geometry(self, settings: dict | None = None) -> dict:
         settings = settings or self.settings
         params = stft.StftParams.from_settings(settings["spectrogram"])
+        profile = rp.RxProfile.from_settings(settings["rf"])
         with self._lock:
-            n = self._last_num_samples
+            n = self._last_num_samples if self.active and self._last_num_samples else profile.num_samples
         if settings["source"]["type"] == "bladerf_stft":
-            geo = stft_geometry(settings["rf"]["stft_bins"])
+            geo = stft_geometry(settings["rf"]["stft_bins"], frame_count(profile.capture_s))
         else:
-            geo = stft.geometry(params, n, rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)
+            geo = stft.geometry(params, n, profile.sample_rate_hz, profile.bandwidth_hz)
         geo["model_input_hw"] = list(self._input_hw)
         if geo["frames"] and geo["freq_bins"]:
             geo["resize_ratio"] = [self._input_hw[0] / geo["frames"], self._input_hw[1] / geo["freq_bins"]]
@@ -511,7 +522,7 @@ class Engine:
             state = {
                 "state": self._state,
                 "error": self._error,
-                "messages": list(self._messages)[-12:],
+                "messages": list(self._messages)[-40:],
                 "started_at": self._started_at,
                 "source": dict(self._source_info),
                 "model": dict(self._model_info),
@@ -529,6 +540,7 @@ class Engine:
             "geometry": self.geometry(settings),
             "latest": latest,
             "stats": summary,
+            "patrol": self.patrol.snapshot(),
             "throughput": {
                 "capture_fps": self.stats.rate("captured"),
                 "process_fps": self.stats.rate("processed"),
@@ -547,7 +559,7 @@ class Engine:
     def history(self, since: int = 0) -> dict:
         with self._lock:
             frames = [h for h in self._history if h["seq"] > since]
-        return {"frames": frames, "system": self.system.history()[-300:]}
+        return {"frames": frames, "rounds": self.patrol.rounds_since(since), "system": self.system.history()[-300:]}
 
     def options(self) -> dict:
         from .dsp.windows import WINDOW_LABELS
@@ -620,6 +632,7 @@ class Engine:
 
     def reset_stats(self) -> None:
         self.stats.reset()
+        self.patrol.reset()
         with self._lock:
             self._history.clear()
             for slot in self._by_fc.values():

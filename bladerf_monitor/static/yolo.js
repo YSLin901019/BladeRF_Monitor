@@ -1,5 +1,5 @@
 "use strict";
-// 「YOLO 辨識」頁：流程監控與多頻點偵測兩個檢視。共用 app.js 的元件，只在這一頁顯示時才向伺服器要資料。
+// 「YOLO 辨識」頁：設定與最新影像、多頻點偵測兩個檢視，以及「複合效能監控」頁的 YOLO 部分。共用 app.js 的元件，只在這一頁顯示時才向伺服器要資料。
 // 說明文字在 yolo-help.js，鍵是 yolo/<名稱>。
 
 const Yolo = (() => {
@@ -21,6 +21,10 @@ const Yolo = (() => {
   const fpgaStft = () => source() === "bladerf_stft";
   const usesBoard = () => source() === "bladerf" || fpgaStft();
   const receiveMode = () => status.settings.rf.receive_mode;
+  const iwave = () => receiveMode() === "iwave";
+  const iwaveIq = () => source() === "bladerf" && iwave();      // iWaveRx 的 IQ 只有兩種取樣率
+  const ownStream = () => iwave() || fpgaStft();               // 緩衝區由 iWaveRx 或 FPGA 時頻圖的串流自己決定
+  const SECTIONS = { stream: "rf" };                           // 表單區塊對應的設定區塊，沒列的同名
   const isFile = () => ["iq_file", "spectrogram_file"].includes(source());
   const entries = (object) => Object.entries(object);
 
@@ -54,13 +58,27 @@ const Yolo = (() => {
     rf: [
       { key: "receive_mode", label: "接收模式", kind: "select", show: usesBoard, cls: "full",
         options: () => [["iwave", "iWaveRx", !fpgaStft() && state.info && !state.info.iwave?.iq ? "目前不支援" : ""], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]] },
+      { key: "antenna", label: "天線", kind: "select", show: usesBoard, options: () => CHANNELS },
       { key: "frequencies_mhz", label: "中心頻率 (MHz，逗號分隔)", kind: "list", cls: "full" },
       { key: "gain_db", label: "增益 (dB)" },
+      { key: "sample_rate_msps", label: "取樣率 (MS/s)", kind: "select", show: iwaveIq, options: () => iqRateOptions() },
+      { key: "sample_rate_msps", label: "取樣率 (MS/s)", show: () => !iwaveIq(), disabled: fpgaStft },
+      { key: "bandwidth_mhz", label: "類比頻寬 (MHz)" },
+      { key: "capture_ms", label: "擷取長度 (ms)" },
       { key: "hop", label: "每次擷取換下一個頻點", kind: "check" },
       { key: "stft_bins", label: "頻率 bin 數", kind: "select", show: fpgaStft, cls: "full",
         options: [[312, "312（內插到 160 kHz 格點）"], [416, "416（FPGA 原始輸出）"]] },
       { key: "quick_tune", label: "Quick tune 預載", kind: "select", show: () => usesBoard() && receiveMode() === "quick", cls: "full",
         options: [["list", "只預載上面的頻點"], ["grid", "119 格點 + 上面的頻點"]] },
+    ],
+    stream: [
+      { key: "num_buffers", label: "緩衝區個數", disabled: ownStream },
+      { key: "buffer_size", label: "緩衝區大小（樣本）", kind: "select", disabled: ownStream, options: () => options.profile.buffer_sizes.map((n) => [n, n.toLocaleString()]) },
+      { key: "num_transfers", label: "USB 同時傳輸數", disabled: ownStream },
+      { key: "timeout_ms", label: "接收逾時 (ms)", disabled: () => iwaveIq() },
+      { key: "settle_ms", label: "一般換頻穩定時間 (ms)", disabled: iwave },
+      { key: "quick_settle_ms", label: "quick tune 穩定時間 (ms)", disabled: iwave },
+      { key: "gain_settle_ms", label: "改增益穩定時間 (ms)", disabled: iwave },
     ],
     spectrogram: [
       { key: "fft_size", label: "FFT size" },
@@ -102,12 +120,14 @@ const Yolo = (() => {
     if (!force && (key === formKey || typing)) return;
     formKey = key;
     for (const [section, specs] of entries(FORMS)) {
-      const values = structuredClone(status.settings[section]);
+      const target = SECTIONS[section] || section;
+      const values = structuredClone(status.settings[target]);
       renderFields($(`#yolo-form-${section}`), specs, values, (spec) => {
         const name = spec.target || spec.key;
-        sendPatch({ [section]: { [name]: values[spec.key] } });
+        sendPatch({ [target]: { ...paired(target, name, values), [name]: values[spec.key] } });
       }, section === "spectrogram" && fpgaStft());
     }
+    $("#yolo-stream").hidden = !usesBoard();
     $("#yolo-stft-fixed").hidden = !fpgaStft();
     $("#yolo-stft-default").disabled = fpgaStft();
     renderRfFixed();
@@ -125,19 +145,31 @@ const Yolo = (() => {
     await refresh();
   }
 
+  /** 換接收模式時，新模式做不到的取樣率一起改掉，不必先改取樣率才能換。 */
+  function paired(section, name, values) {
+    if (section === "rf" && name === "receive_mode" && source() === "bladerf") {
+      const rate = values.sample_rate_msps;
+      if (values.receive_mode === "iwave" ? ![76.8, 61.44].includes(rate) : rate > 61.44) return { sample_rate_msps: 61.44 };
+    }
+    return {};
+  }
+
+  /** 由設定算出來的接收內容，以及和訓練條件不同時的提醒。 */
   function renderRfFixed() {
-    const p = options.profile;
-    const iwave = usesBoard() && receiveMode() === "iwave";
-    const settle = receiveMode() === "normal" ? p.settle_ms.retune_full : p.settle_ms.retune_quick;
-    kv("#yolo-rf-fixed", [
-      ["取樣率", `${(p.sample_rate_hz / 1e6).toFixed(2)} MS/s`],
-      ["類比頻寬", iwave && state.info?.iwave?.set_bandwidth === false ? "56 MHz（這版 iWaveRx 固定），時頻圖仍取中間 50 MHz"
-        : `${(p.bandwidth_hz / 1e6).toFixed(0)} MHz`],
-      ...(fpgaStft() ? [["FPGA 擷取", `3,514 幀（15.33 ms），RX1，${iwave && state.info?.iwave?.stft_stream === false ? "每次重開串流" : "串流持續開啟"}`]] : [
-        ["擷取時長", `${(p.capture_duration_s * 1e3).toFixed(2)} ms → ${p.num_samples.toLocaleString()} 點（${(p.actual_duration_s * 1e3).toFixed(3)} ms）`],
-        ["串流", iwave ? "由 iWaveRx 設定，持續開啟" : `${p.sync.format}，${p.sync.num_buffers}×${p.sync.buffer_size}，${p.sync.num_transfers} transfers`]]),
-      ["Settle", iwave ? "由 iWaveRx 處理" : `換頻 ${settle} ms／gain ${p.settle_ms.gain} ms／其他 ${p.settle_ms.retune_full} ms`],
+    const rf = status.settings.rf, p = options.profile, trained = [["取樣率", "sample_rate_msps", p.sample_rate_hz / 1e6, "MS/s"],
+      ["類比頻寬", "bandwidth_mhz", p.bandwidth_hz / 1e6, "MHz"], ["擷取長度", "capture_ms", p.capture_duration_s * 1e3, "ms"]];
+    const g = status.geometry;
+    const samples = Math.floor(rf.sample_rate_msps * 1e3 * rf.capture_ms / 8192) * 8192;
+    kv("#yolo-rf-fixed", fpgaStft() ? [
+      ["取樣率", "61.44 MS/s（FPGA 固定）"], ["保留頻寬", "50 MHz（固定），類比頻寬只影響濾波器"],
+      ["FPGA 擷取", `${g.frames.toLocaleString()} 幀（${(g.frames * g.time_res_s * 1e3).toFixed(2)} ms），${iwave() && state.info?.iwave?.stft_stream === false ? "每次重開串流" : "串流持續開啟"}`],
+    ] : [
+      ["擷取時長", `${samples.toLocaleString()} 點（${(samples / rf.sample_rate_msps / 1e3).toFixed(3)} ms，8192 點的整數倍）`],
+      ...(usesBoard() ? [["類比頻寬", iwave() && state.info?.iwave?.set_bandwidth === false ? "56 MHz（這版 iWaveRx 固定），時頻圖仍取中間的設定值" : ""],
+        ["串流", iwave() ? "由 iWaveRx 設定，持續開啟" : `SC16_Q11，${rf.num_buffers}×${rf.buffer_size}，${rf.num_transfers} transfers`]] : []),
     ]);
+    const differs = trained.filter(([, key, value]) => Math.abs(rf[key] - value) > 1e-6 && !(fpgaStft() && key !== "capture_ms"));
+    $("#yolo-rf-warn").textContent = differs.length ? `和模型的訓練條件不同：${differs.map(([name, key, value, unit]) => `${name} ${rf[key]}（訓練時 ${value} ${unit}）`).join("、")}。偵測結果可能不準。` : "";
   }
 
   function kv(selector, rows) {
@@ -145,7 +177,7 @@ const Yolo = (() => {
       .flatMap(([k, v]) => [helped(el("dt", {}, k), k), el("dd", {}, String(v))]));
   }
 
-  // ── 流程監控 ────────────────────────────────────────────
+  // ── 效能監控 ────────────────────────────────────────────
   const SERIES = {
     proc: [["stft", "時頻圖轉換"], ["pre", "前處理"], ["infer", "推論"], ["post", "後處理"]],
     e2e: [["e2e", "端到端"]],
@@ -177,9 +209,33 @@ const Yolo = (() => {
     const busy = ["running", "starting"].includes(status?.state);
     $("#yolo-start").disabled = !status || busy || status.state === "stopping";
     $("#yolo-stop").disabled = !busy;
-    if (view === "monitor") {
-      $("#yolo-summary").textContent = status?.started_at ? `已執行 ${duration(Math.max(0, status.time - status.started_at))}` : "";
-    }
+    if (view === "monitor") $("#yolo-summary").textContent = summary();
+    if (!wall) renderStrip("yolo");
+  }
+  const summary = () => status?.started_at ? `已執行 ${duration(Math.max(0, status.time - status.started_at))}` : "";
+
+  /** 給複合效能監控頁與效能列的摘要。 */
+  function head() {
+    const [text, cls] = STATES[status?.state] || [unavailable ? "無法使用" : "—", unavailable ? "err" : ""];
+    const t = status?.throughput, e2e = status?.stats.stages.e2e, cycle = status?.patrol?.cycle;
+    const issues = (level) => (status?.messages || []).filter((m) => m.level === level).length;
+    const errors = issues("error"), warnings = issues("warn");
+    return { text, cls, summary: summary(), busy: ["running", "starting"].includes(status?.state), problem: unavailable || (status?.state === "error" ? status.error : ""),
+      cells: status?.started_at ? [["處理速度", `${fmt(t.process_fps)} FPS`], ["端到端延遲 p50", `${fmt(e2e?.p50_ms)} ms`],
+        ["每輪週期", cycle ? `${ms(cycle.average.wall_ms)} ms` : "—"], ["丟棄張數", String(t.dropped), t.dropped ? "warnv" : ""],
+        ["錯誤", errors ? `✕ ${errors}` : "0", errors ? "bad" : ""], ["警告", warnings ? `▲ ${warnings}` : "0", warnings ? "warnv" : ""]] : [] };
+  }
+
+  function renderTask() {
+    const rf = status.settings.rf, t = status.throughput, names = { iwave: "iWaveRx", quick: "quick tune", normal: "一般換頻" };
+    const model = status.model?.model_file || status.settings.model.path;
+    fillKv("#yolo-task", [["任務", `YOLO 辨識 · ${options?.sources[source()] || source()}`],
+      ["正在進行", status.state !== "running" ? "—" : status.latest ? `第 ${status.latest.seq} 張 · ${fmt(status.latest.center_freq_mhz)} MHz` : "等待第一張"],
+      ...(usesBoard() ? [["接收模式", names[rf.receive_mode]], ["接收環境", `RX${rf.antenna + 1} · ${rf.gain_db} dB · ${fpgaStft() ? "61.44" : rf.sample_rate_msps} MS/s · BW ${rf.bandwidth_mhz} MHz · ${rf.capture_ms} ms`]] : []),
+      ["頻點", `${rf.frequencies_mhz.join(", ")} MHz${rf.hop ? "（每次換下一個）" : ""}`],
+      ["模型", !model || model === "none" ? "不推論" : String(model).split("/").pop()],
+      ["開始", status.started_at ? stamp(status.started_at) : ""], ["已執行", status.started_at ? duration(Math.max(0, status.time - status.started_at)) : ""],
+      ["已處理", `${t.processed} 張，丟棄 ${t.dropped} 張`], ["結果", status.state === "error" ? status.error : STATES[status.state]?.[0], status.state === "error" ? "bad" : ""]]);
   }
 
   function banner(message) {
@@ -361,12 +417,13 @@ const Yolo = (() => {
   }
 
   async function updateCharts() {
-    if (status.started_at !== chartRun) { chartRun = status.started_at; frames = []; lastSeq = 0; }   // 新的一輪
+    if (status.started_at !== chartRun) { chartRun = status.started_at; frames = []; lastSeq = 0; resetRounds(); }   // 新的一輪
     const history = await api(path(`history?since=${lastSeq}`));
     if (history.frames.length) {
       frames = frames.concat(history.frames).slice(-MAX_POINTS);
       lastSeq = frames.at(-1).seq;
     }
+    addRounds(history.rounds);
     const points = frames.map((f) => ({ ...f, x: f.seq }));
     charts.proc.setData(points);
     charts.e2e.setData(points);
@@ -379,14 +436,26 @@ const Yolo = (() => {
     renderState();
     banner(status.state === "error" ? status.error : "");
     renderForms();
-    renderTiles();
-    renderStages();
     renderGeometry();
     renderModel();
+    await renderLatest();   // 緊接在狀態之後要圖，那一張還在伺服器記憶體裡
+  }
+
+  /** 「複合效能監控」頁的 YOLO 部分。 */
+  async function tickPerf() {
+    if (!options) await loadOptions();
+    status = await api(path("status"));
+    renderState();
+    renderYoloHead();
+    renderTask();
+    renderTiles();
+    renderStages();
     renderSystem();
     renderSource();
     renderMessages();
-    await Promise.all([renderLatest(), updateCharts()]);   // 緊接在狀態之後要圖，那一張還在伺服器記憶體裡
+    await updateCharts();
+    const stages = status.stats.stages;
+    renderPatrol(status.patrol, (key) => stages[key]?.label || (key === "src.wait" ? "來源節流等待" : key));
   }
 
   async function loadOptions() {
@@ -450,7 +519,7 @@ const Yolo = (() => {
     const { list, total } = visibleSlots();
     $("#yolo-summary").textContent = `${d.hop ? "輪巡" : "固定"} ${d.frequencies_mhz.length} 個頻點・顯示 ${list.length}${total > list.length ? ` / ${total}` : ""} 組`;
     banner(d.state === "error" ? status.error
-      : d.state === "idle" && !d.slots.length ? "尚未開始：按「開始辨識」，或到「流程監控」調整來源與頻點。"
+      : d.state === "idle" && !d.slots.length ? "尚未開始：按「開始辨識」，或到「設定與最新影像」調整來源與頻點。"
       : !d.hop && d.frequencies_mhz.length > 1 ? "「每次擷取換下一個頻點」目前關閉，只會更新第一個頻率。要看多組請到「流程監控」開啟。" : "");
     const keep = new Set(list.map((item) => item.fc));
     for (const [fc, card] of cards) if (!keep.has(fc)) { card.node.remove(); cards.delete(fc); }
@@ -519,7 +588,7 @@ const Yolo = (() => {
     if (ticking) return;
     ticking = true;
     try {
-      await (view === "monitor" ? tickMonitor() : tickDetections());
+      await (state.page === "cperf" ? tickPerf() : view === "monitor" ? tickMonitor() : tickDetections());
       unavailable = "";
     } catch (error) {
       if (error.status !== 400) return;   // 斷線由上方列顯示
@@ -527,6 +596,7 @@ const Yolo = (() => {
       status = null;
       renderState();
       banner(unavailable);
+      if (state.page === "cperf") renderYoloHead();
     } finally {
       ticking = false;
     }
@@ -534,9 +604,10 @@ const Yolo = (() => {
 
   async function loop() {
     clearTimeout(timer);
-    if (state.page === "yolo" && !document.hidden && !state.restarting) await refresh();
+    const shown = state.page === "yolo" || (state.page === "cperf" && state.cperfView === "yolo");
+    if (shown && !document.hidden && !state.restarting) await refresh();
     clearTimeout(timer);
-    timer = setTimeout(loop, unavailable ? 10000 : view === "detections" ? Number(prefs.interval) : 1000);
+    timer = setTimeout(loop, unavailable ? 10000 : state.page === "yolo" && view === "detections" ? Number(prefs.interval) : 1000);
   }
 
   function setView(name) {
@@ -573,11 +644,15 @@ const Yolo = (() => {
     $$("#yolo-view button").forEach((b) => { b.onclick = () => setView(b.dataset.view); });
     $("#yolo-start").onclick = guard(() => control("start"));
     $("#yolo-stop").onclick = guard(() => { $("#yolo-stop").disabled = true; return control("stop"); });
-    $("#yolo-reset").onclick = guard(async () => { await api(path("stats/reset"), {}); frames = []; lastSeq = status?.latest?.seq || 0; await refresh(); });
+    $("#yolo-reset").onclick = guard(async () => { await api(path("stats/reset"), {}); frames = []; resetRounds(); lastSeq = status?.latest?.seq || 0; await refresh(); });
     $("#yolo-snapshot").onclick = guard(async () => {
       const saved = await api(path("snapshot"), {});
       toast(`已儲存 ${saved.dir}/${saved.file}`, "ok");
       await loadOptions();
+    });
+    $("#yolo-rf-default").onclick = guard(() => {
+      const { frequencies_mhz, ...rf } = options.defaults.rf;      // 頻點清單不動
+      return sendPatch({ rf: { ...rf, receive_mode: status.settings.rf.receive_mode } });
     });
     $("#yolo-stft-default").onclick = guard(() => sendPatch({ spectrogram: options.defaults.spectrogram }));
     $$("[data-yolo-freqs]").forEach((b) => {
@@ -605,5 +680,5 @@ const Yolo = (() => {
     setView(view);
   }
 
-  return { wall, bind, loop, refresh, stop: () => control("stop") };
+  return { wall, bind, loop, refresh, head, stop: () => control("stop") };
 })();

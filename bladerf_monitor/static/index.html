@@ -14,7 +14,7 @@
       <summary class="pill" id="dev-pill"><span class="dot"></span><span class="t">偵測中…</span> ▾</summary>
       <div><div id="device-list"></div><hr><button id="menu-release" data-help="sys/release">釋放目前裝置</button></div>
     </details>
-    <span class="pill" id="job-pill"><span class="dot"></span><span class="t">閒置</span></span>
+    <button class="pill" id="job-pill"><span class="dot"></span><span class="t">閒置</span></button>
     <button class="btn sm danger" data-stop id="top-stop" hidden>■ 停止任務</button>
     <div class="grow"></div>
     <div class="sysbox"><span data-help="sys/cpu">CPU <b id="sys-cpu">-</b></span><span data-help="sys/temp">溫度 <b id="sys-temp">-</b></span>
@@ -22,18 +22,30 @@
     <span class="pill" id="conn-pill" data-help="sys/conn"><span class="dot"></span><span class="t">連線</span></span>
   </header>
 
-  <nav id="nav">
-    <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
-    <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
-    <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
-    <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
-    <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
-    <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
-    <button data-page="yolo"><span class="ico">◎</span>YOLO 辨識<span class="live" id="yolo-live" hidden title="執行中"></span></button>
-    <button data-page="chain"><span class="ico">⛓</span>任務串</button>
-    <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
-    <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
-    <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
+  <nav id="nav" aria-label="主要功能">
+    <div class="navgroup">
+      <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
+    </div>
+    <div class="navgroup" role="group" aria-labelledby="nav-single"><div class="navhead" id="nav-single" data-help="nav/single">單一功能測試</div>
+      <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
+      <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
+      <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
+      <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
+      <button data-page="perf"><span class="ico">◔</span>功能效能監控<span class="live" id="perf-live" hidden title="執行中"></span></button>
+    </div>
+    <div class="navgroup" role="group" aria-labelledby="nav-composite"><div class="navhead" id="nav-composite" data-help="nav/composite">複合任務測試</div>
+      <button data-page="chain"><span class="ico">⛓</span>任務串</button>
+      <button data-page="yolo"><span class="ico">◎</span>YOLO 辨識<span class="live" id="yolo-live" hidden title="執行中"></span></button>
+      <button data-page="cperf"><span class="ico">◕</span>複合效能監控<span class="live" id="cperf-live" hidden title="執行中"></span></button>
+    </div>
+    <div class="navgroup" role="group" aria-labelledby="nav-analysis"><div class="navhead" id="nav-analysis" data-help="nav/analysis">資料分析</div>
+      <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
+      <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
+    </div>
+    <div class="navgroup" role="group" aria-labelledby="nav-system"><div class="navhead" id="nav-system" data-help="nav/system">系統</div>
+      <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
+      <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
+    </div>
   </nav>
 
   <main>
@@ -42,6 +54,7 @@
       <div class="row mb"><h2 style="margin:0">總覽</h2><div class="sp"></div>
         <button class="btn sm" id="btn-refresh">↻ 重新查詢裝置</button>
         <button class="btn sm danger" id="btn-release" data-help="sys/release" disabled>釋放裝置</button></div>
+      <div class="strip mb" data-strip="dash"></div>
       <div class="grid g3">
         <div class="panel"><h3>裝置資訊</h3><dl class="kv" id="dev-info"></dl><div id="dev-cards"></div></div>
         <div class="panel"><h3>軟體 / 韌體版本</h3><dl class="kv" id="ver-info"></dl>
@@ -66,19 +79,7 @@
           <details><summary>各版影像比較</summary><div class="tblwrap mt"><table id="fpga-versions"></table></div></details>
         </div>
       </div>
-      <div class="panel mt">
-        <h3><span data-help="dash/speed">運作速度</span> <span class="sp"></span><span class="hint" id="speed-src">尚無資料</span></h3>
-        <div class="tiles" id="dash-tiles"></div>
-        <div class="grid g2 mt">
-          <div class="chartbox"><canvas id="ch-sweep" height="190"></canvas></div>
-          <div class="chartbox"><canvas id="ch-iq" height="190"></canvas></div>
-          <div class="chartbox"><canvas id="ch-stft" height="190"></canvas></div>
-          <div class="chartbox"><canvas id="ch-decode" height="190"></canvas></div>
-          <div class="chartbox"><canvas id="ch-decode-extra" height="190"></canvas></div>
-        </div>
-      </div>
-      <div class="grid g2 mt">
-        <div class="panel"><h3>系統負載</h3><div class="chartbox"><canvas id="ch-sys" height="190"></canvas></div></div>
+      <div class="mt">
         <div class="panel"><h3><span data-help="dash/recent">最近任務</span> <span class="sp"></span><button class="btn sm" data-goto="history">全部紀錄 →</button></h3>
           <div class="tblwrap" style="max-height:210px"><table id="recent-runs"></table></div></div>
       </div>
@@ -103,7 +104,7 @@
           </div>
         </div>
         <div>
-          <div class="tiles mb" id="sweep-tiles"></div>
+          <div class="strip mb" data-strip="sweep"></div>
           <div class="panel tight">
             <div class="row mb">
               <select id="sweep-step" style="width:auto" aria-label="顯示哪個 sweep 步驟" data-help="sweep/step"></select>
@@ -122,7 +123,6 @@
             <div class="row mt"><span class="hint" data-help="sweep/peaks">峰值 (MAX)：</span><span class="mono hint" id="peak-list">-</span></div>
             <div class="hint">在頻譜上拖曳可放大；雙擊回全範圍。瀑布圖顯示 AVG，最新的在最上方。</div>
           </div>
-          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（Sweep 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="sweep-stages"></table></div></div>
         </div>
       </div>
     </section>
@@ -145,13 +145,12 @@
           </div>
         </div>
         <div>
-          <div class="tiles mb" id="iq-tiles"></div>
+          <div class="strip mb" data-strip="iq"></div>
           <div class="panel">
             <h3><span data-help="iq/plot">IQ 時頻圖</span> <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
               <span class="scale" data-help="iq/scale"><span></span><canvas width="120" height="8"></canvas><span></span></span></h3>
             <div class="iq-grid" id="iq-grid"><div class="empty">尚無 IQ 資料</div></div>
           </div>
-          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（IQ 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="iq-stages"></table></div></div>
         </div>
       </div>
     </section>
@@ -175,23 +174,19 @@
           </div>
         </div>
         <div>
-          <div class="tiles mb" id="stft-tiles"></div>
+          <div class="strip mb" data-strip="stft"></div>
           <div class="panel">
             <h3><span data-help="stft/plot">STFT 時頻圖</span> <span class="hint">每個中心頻顯示最近一次擷取；橫軸頻率、縱軸時間（向下）</span><span class="sp"></span>
               <span class="scale" data-help="iq/scale"><span></span><canvas width="120" height="8"></canvas><span></span></span></h3>
             <div class="iq-grid" id="stft-grid"><div class="empty">尚無 STFT 資料</div></div>
           </div>
-          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（STFT 步驟，單位 ms）</span></h3><div class="tblwrap"><table id="stft-stages"></table></div></div>
         </div>
       </div>
     </section>
 
     <!-- ======================= WiFi 解碼 ======================= -->
     <section class="page" id="page-wifi">
-      <div class="row mb"><h2>WiFi 解碼（DSSS / OFDM）</h2>
-        <div class="tabs" id="wifi-view" role="group" aria-label="檢視">
-          <button data-view="targets" data-help="wifi/view-targets">目標</button>
-          <button data-view="status" data-help="wifi/view-status">運行狀況</button></div></div>
+      <h2>WiFi 解碼（DSSS / OFDM）</h2>
       <div class="unsupported-note" data-note="decode" hidden></div>
       <div class="grid side">
         <div>
@@ -220,14 +215,9 @@
             <div class="progress mt" id="rec-progress" hidden><i></i></div>
             <div class="hint mt" id="rec-note" role="status"></div>
           </div>
-          <div class="panel mt in-status">
-            <h3><span data-help="bench/run">解碼速度測試</span></h3>
-            <div class="hint">用內附的 53 個實錄 OFDM 視窗與兩段模擬串流量主機的解碼速度，不需要裝置。</div>
-            <div class="row mt"><button class="btn" id="bench-start" disabled>▶ 執行速度測試</button></div>
-            <div class="hint warn mt" id="bench-note" role="status"></div>
-          </div>
         </div>
-        <div class="in-targets" data-needs="decode">
+        <div data-needs="decode">
+          <div class="strip mb" data-strip="wifi"></div>
           <div class="row mb"><span class="hint">從開始任務或重置後累計，不存檔</span><span class="sp"></span>
             <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
           <div class="tiles mb" id="wifi-target-tiles"></div>
@@ -237,34 +227,75 @@
               <label class="chk" data-help="wifi/all-frames"><input type="checkbox" id="wifi-all-frames">含一般 Wi-Fi</label></h3>
             <div class="tblwrap" style="max-height:420px"><table id="wifi-frames"></table></div></div>
         </div>
-        <div class="in-status" data-needs="decode">
-          <div class="row mb"><span class="hint" id="wifi-src"></span><span class="sp"></span>
-            <select id="wifi-step" style="width:auto" aria-label="顯示哪個解碼步驟" data-help="wifi/step" hidden></select>
-            <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
-          <div class="tiles mb" id="wifi-tiles"></div>
-          <div class="panel"><h3><span data-help="wifi/channels">各頻道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
-            <div class="tblwrap"><table id="wifi-channels"></table></div>
-            <div class="hint warn mt" id="wifi-wrap"></div></div>
-          <div class="panel mt" id="wifi-dji-panel" hidden><h3><span data-help="wifi/dji">各 DJI 通道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
-            <div class="tblwrap"><table id="wifi-dji"></table></div></div>
-          <div class="panel mt"><h3><span data-help="wifi/funnel">OFDM 視窗的去向</span></h3>
-            <div class="tblwrap"><table id="wifi-funnel"></table></div>
-            <div class="hint mt">* 每個 µs 取自下方速度測試的平均，每次停留 ms 是推算值；沒做過速度測試時不顯示。</div></div>
-          <div class="panel mt"><h3><span data-help="wifi/trend">解碼速度與負載趨勢</span></h3>
-            <div class="grid g2">
-              <div class="chartbox"><canvas id="ch-wifi-ofdm" height="180"></canvas></div>
-              <div class="chartbox"><canvas id="ch-wifi-dsss" height="180"></canvas></div>
-              <div class="chartbox"><canvas id="ch-wifi-extra" height="180"></canvas></div>
-              <div class="chartbox"><canvas id="ch-wifi-cpu" height="180"></canvas></div>
-            </div></div>
-          <div class="panel mt"><h3><span data-help="bench/run">解碼速度測試結果</span> <span class="sp"></span><span class="hint" id="bench-src"></span></h3>
-            <div class="tiles" id="bench-tiles"></div>
-            <div class="tblwrap mt"><table id="bench-table"></table></div></div>
-          <div class="panel mt"><h3><span data-help="wifi/fpga">Wi-Fi 解碼用到的 FPGA 資源</span> <span class="sp"></span><span class="hint" id="wifi-fpga-src"></span></h3>
-            <div class="tblwrap" style="max-height:320px"><table id="wifi-fpga"></table></div></div>
-          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（解碼步驟，單位 ms）</span></h3><div class="tblwrap"><table id="wifi-stages"></table></div></div>
-        </div>
       </div>
+    </section>
+
+    <!-- ======================= 功能效能監控 ======================= -->
+    <section class="page" id="page-perf">
+      <div class="row mb"><h2>功能效能監控</h2><span class="pill" id="perf-pill"><span class="dot"></span><span class="t">—</span></span><span class="hint" id="perf-src"></span><span class="sp"></span>
+        <button class="btn sm" id="perf-open">回到功能頁</button>
+        <button class="btn sm danger" data-stop>■ 停止</button>
+        <button class="btn sm" id="perf-reset" data-help="wifi/reset">重置統計</button></div>
+      <div class="hint mb" id="perf-other"></div>
+      <div class="grid g2">
+        <div class="panel"><h3><span data-help="perf/task">目前任務</span></h3><dl class="kv" id="perf-task"></dl></div>
+        <div class="panel"><h3><span data-help="perf/issues">錯誤與警告</span> <span class="sp"></span><span class="hint" id="perf-issue-count"></span></h3>
+          <div class="tblwrap" style="max-height:220px"><table id="perf-issues"></table></div>
+          <details class="mt"><summary data-help="sys/log">全部訊息</summary><div class="messages mt" id="perf-log"></div></details></div>
+      </div>
+      <div class="panel mt"><h3><span data-help="perf/health">穩定度與更新率</span></h3>
+        <div class="tiles" id="perf-health"></div>
+        <div class="chartbox mt"><canvas id="ch-rate" height="170"></canvas></div></div>
+      <div class="panel mt"><h3><span data-help="dash/speed">運作速度</span></h3>
+        <div class="tiles" id="perf-tiles"></div>
+        <div class="grid g2 mt" id="perf-charts">
+          <div class="chartbox" data-kind="sweep"><canvas id="ch-sweep" height="190"></canvas></div>
+          <div class="chartbox" data-kind="iq"><canvas id="ch-iq" height="190"></canvas></div>
+          <div class="chartbox" data-kind="stft"><canvas id="ch-stft" height="190"></canvas></div>
+          <div class="chartbox" data-kind="decode"><canvas id="ch-decode" height="190"></canvas></div>
+          <div class="chartbox" data-kind="decode"><canvas id="ch-decode-extra" height="190"></canvas></div>
+        </div></div>
+      <div class="panel mt"><h3><span data-help="perf/share">每次循環的時間分配</span></h3><div id="perf-cycle"></div></div>
+      <div class="panel mt"><h3><span data-help="panel/timeline">最近一個完整循環的時間軸</span> <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
+        <div class="gantt" id="perf-timeline"></div></div>
+      <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（單位 ms）</span></h3><div class="tblwrap"><table id="perf-stages"></table></div>
+        <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
+      <div class="grid g2 mt">
+        <div class="panel"><h3><span data-help="perf/host">主機與裝置資源</span></h3>
+          <div class="tiles mb" id="perf-host"></div><div class="chartbox"><canvas id="ch-sys" height="190"></canvas></div></div>
+        <div class="panel"><h3><span data-help="panel/records">執行明細</span> <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
+          <div class="tblwrap" style="max-height:320px"><table id="perf-records"></table></div></div>
+      </div>
+      <div class="mt" id="perf-decode" hidden>
+        <h2>解碼細節</h2>
+        <div class="row mb"><span class="hint" id="wifi-src"></span><span class="sp"></span>
+          <select id="wifi-step" style="width:auto" aria-label="顯示哪個解碼步驟" data-help="wifi/step" hidden></select>
+          <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
+        <div class="tiles mb" id="wifi-tiles"></div>
+        <div class="panel"><h3><span data-help="wifi/channels">各頻道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
+          <div class="tblwrap"><table id="wifi-channels"></table></div>
+          <div class="hint warn mt" id="wifi-wrap"></div></div>
+        <div class="panel mt" id="wifi-dji-panel" hidden><h3><span data-help="wifi/dji">各 DJI 通道計數</span> <span class="hint">（FPGA 計數的累計；滑鼠停留看每秒）</span></h3>
+          <div class="tblwrap"><table id="wifi-dji"></table></div></div>
+        <div class="panel mt"><h3><span data-help="wifi/funnel">OFDM 視窗的去向</span></h3>
+          <div class="tblwrap"><table id="wifi-funnel"></table></div>
+          <div class="hint mt">* 每個 µs 取自本頁解碼速度測試的平均，每次停留 ms 是推算值；沒做過速度測試時不顯示。</div></div>
+        <div class="panel mt"><h3><span data-help="wifi/trend">解碼速度與負載趨勢</span></h3>
+          <div class="grid g2">
+            <div class="chartbox"><canvas id="ch-wifi-ofdm" height="180"></canvas></div>
+            <div class="chartbox"><canvas id="ch-wifi-dsss" height="180"></canvas></div>
+            <div class="chartbox"><canvas id="ch-wifi-extra" height="180"></canvas></div>
+            <div class="chartbox"><canvas id="ch-wifi-cpu" height="180"></canvas></div>
+          </div></div>
+        <div class="panel mt"><h3><span data-help="wifi/fpga">Wi-Fi 解碼用到的 FPGA 資源</span> <span class="sp"></span><span class="hint" id="wifi-fpga-src"></span></h3>
+          <div class="tblwrap" style="max-height:320px"><table id="wifi-fpga"></table></div></div>
+      </div>
+      <details class="panel mt" id="perf-bench"><summary data-help="bench/run">解碼速度測試（主機，不需要裝置）</summary>
+        <div class="hint mt">用內附的 53 個實錄 OFDM 視窗與兩段模擬串流量主機的解碼速度。</div>
+        <div class="row mt"><button class="btn" id="bench-start" disabled>▶ 執行速度測試</button><span class="hint" id="bench-src"></span></div>
+        <div class="hint warn mt" id="bench-note" role="status"></div>
+        <div class="tiles mt" id="bench-tiles"></div>
+        <div class="tblwrap mt"><table id="bench-table"></table></div></details>
     </section>
 
     <!-- ======================= 訊號實驗室 ======================= -->
@@ -362,12 +393,20 @@
       <h2>任務串</h2>
       <div class="grid side">
         <div>
+          <div class="panel mb">
+            <h3><span data-help="chain/env">接收環境</span> <span class="sp"></span><button class="btn sm" id="env-all" data-help="chain/env-all">全部步驟沿用</button></h3>
+            <div class="form" id="env-form"></div>
+            <div class="hint mt" id="env-note"></div>
+            <details class="mt"><summary data-help="chain/env-stream">串流緩衝與穩定時間</summary><div class="form mt" id="env-stream"></div>
+              <div class="hint mt" id="env-stream-note"></div>
+              <div class="row mt"><button class="btn sm" id="env-stream-default">還原預設</button></div></details>
+          </div>
           <div class="panel">
             <h3>任務串設定</h3>
             <div class="form">
               <label class="field" data-help="chain/loops"><span>循環次數 (0 = 無限)</span><input type="number" id="chain-loops" min="0"></label>
               <label class="chk" data-help="chain/continue" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="chain-continue">錯誤時繼續</label>
-              <div class="field full" data-help="chain/bulk"><span>方式（套用到所有 Sweep / IQ 步驟）</span>
+              <div class="field full" data-help="chain/bulk"><span>接收模式（接收環境與所有步驟一起改）</span>
                 <div class="row"><button class="btn sm" data-bulk="iwave">全部使用 iWaveRx</button>
                   <button class="btn sm" data-bulk="quick">全部使用 quick tune</button>
                   <button class="btn sm" data-bulk="normal">全部使用一般方式</button></div></div>
@@ -396,22 +435,10 @@
             <div class="hint warn mt" id="chain-warning"></div>
             <div class="hint warn mt need-device"></div>
           </div>
-          <div class="panel mt"><h3><span data-help="sys/log">訊息</span></h3><div id="log"><div class="muted">—</div></div></div>
         </div>
         <div>
+          <div class="strip mb" data-strip="chain"></div>
           <div class="panel"><h3>任務列表 <span class="sp"></span><span class="hint" id="chain-summary"></span></h3><div id="steps"></div></div>
-          <div class="panel mt"><h3><span data-help="panel/overall">整體運作速度</span> <span class="sp"></span><span class="hint" id="chain-src"></span>
-            <button class="btn sm" id="btn-reset-stats" data-help="wifi/reset">重置統計</button></h3>
-            <div class="tiles" id="chain-tiles"><div class="empty">尚未執行</div></div>
-            <div class="chartbox mt"><canvas id="ch-cycle" height="170"></canvas></div></div>
-          <div class="panel mt"><h3><span data-help="panel/timeline">最近一個完整循環的時間軸</span> <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
-            <div class="gantt" id="timeline"></div></div>
-          <div class="panel mt"><h3><span data-help="panel/per-task">各任務分析</span></h3><div class="tblwrap"><table id="per-task"></table></div>
-            <div class="hint mt">核心時間 = IQ 與 STFT 擷取、sweep 接收（含首次）、解碼停留；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。iWaveRx 的 IQ 與 STFT 擷取含換頻。</div></div>
-          <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（單位 ms）</span></h3><div class="tblwrap"><table id="stats"></table></div>
-            <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
-          <div class="panel mt"><h3><span data-help="panel/records">執行明細</span> <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
-            <div class="tblwrap" style="max-height:320px"><table id="run-records"></table></div></div>
         </div>
       </div>
     </section>
@@ -420,24 +447,24 @@
     <section class="page" id="page-yolo">
       <div class="row mb"><h2>YOLO 辨識</h2>
         <div class="tabs" id="yolo-view" role="group" aria-label="檢視">
-          <button data-view="monitor">流程監控</button>
+          <button data-view="monitor">設定與最新影像</button>
           <button data-view="detections" data-help="yolo/det.page">多頻點偵測</button></div>
         <span class="pill" id="yolo-pill"><span class="dot"></span><span class="t">—</span></span><span class="hint" id="yolo-summary"></span>
         <span class="sp"></span>
         <button class="btn primary" id="yolo-start">▶ 開始辨識</button>
         <button class="btn danger" id="yolo-stop">■ 停止</button>
-        <button class="btn sm in-monitor" id="yolo-reset" title="清除統計與趨勢圖">重置統計</button>
         <button class="btn sm in-monitor" id="yolo-snapshot" title="把最新一筆 IQ／時頻圖存到 data/yolo/，可用檔案來源重播">儲存這筆</button>
-        <a class="btn sm in-monitor" href="/api/yolo/export" title="下載目前統計 JSON">⇩ 匯出</a>
         <a class="btn sm in-detections" id="yolo-wall" href="/detections" target="_blank" data-help="yolo/det.page">全螢幕版面</a></div>
       <div class="yolo-banner mb" id="yolo-banner" role="alert" hidden></div>
 
       <div class="grid side in-monitor">
         <div id="yolo-settings">
           <div class="panel"><h3><span data-help="yolo/panel.source">資料來源</span></h3><div class="form" id="yolo-form-source"></div></div>
-          <div class="panel mt"><h3><span data-help="yolo/panel.rf">bladeRF 擷取設定</span></h3>
-            <dl class="kv mb" id="yolo-rf-fixed"></dl>
+          <div class="panel mt"><h3><span data-help="yolo/panel.rf">接收環境</span> <span class="sp"></span><button class="btn sm" id="yolo-rf-default" data-help="yolo/rf-default">還原預設</button></h3>
             <div class="form" id="yolo-form-rf"></div>
+            <details class="mt" id="yolo-stream"><summary data-help="yolo/panel.stream">串流緩衝與穩定時間</summary><div class="form mt" id="yolo-form-stream"></div></details>
+            <div class="hint warn mt" id="yolo-rf-warn"></div>
+            <dl class="kv mt" id="yolo-rf-fixed"></dl>
             <div class="row mt"><button class="btn sm" data-yolo-freqs="patrol">YOLO 輪巡 7 點</button>
               <button class="btn sm" data-yolo-freqs="2425">只 2425</button><button class="btn sm" data-yolo-freqs="5800">只 5800</button></div></div>
           <div class="panel mt"><h3><span data-help="yolo/panel.stft">時頻圖（STFT）</span></h3>
@@ -450,23 +477,8 @@
           <div class="panel mt"><h3><span data-help="yolo/panel.runtime">執行</span></h3><div class="form" id="yolo-form-runtime"></div></div>
         </div>
         <div>
-          <div class="tiles mb" id="yolo-tiles"></div>
-          <div class="grid g2">
-            <div class="panel"><h3><span data-help="yolo/chart.proc">每張處理耗時（ms，堆疊）</span><span class="sp"></span><span class="legend" id="yolo-legend-proc"></span></h3>
-              <div class="chartbox"><canvas id="yolo-ch-proc" height="220"></canvas></div></div>
-            <div class="panel"><h3><span data-help="yolo/chart.e2e">端到端延遲（ms）</span><span class="sp"></span><span class="hint">擷取開始 → 偵測完成</span></h3>
-              <div class="chartbox"><canvas id="yolo-ch-e2e" height="220"></canvas></div></div>
-          </div>
-          <div class="panel mt"><h3>各階段耗時 <span class="hint" id="yolo-stats-window"></span><span class="sp"></span>
-              <label class="chk" data-help="yolo/show-all-stages"><input type="checkbox" id="yolo-all-stages" checked>顯示細項</label></h3>
-            <div class="tblwrap"><table id="yolo-stages"></table></div></div>
-          <div class="grid g2 mt">
-            <div class="panel"><h3><span data-help="yolo/chart.cpu">CPU 使用率（%）</span><span class="sp"></span><span class="legend" id="yolo-legend-cpu"></span></h3>
-              <div class="chartbox"><canvas id="yolo-ch-cpu" height="220"></canvas></div></div>
-            <div class="panel"><h3><span data-help="yolo/card.sys">CPU 與系統</span></h3><div class="cores" id="yolo-cores"></div>
-              <table class="mb" id="yolo-threads"></table><dl class="kv" id="yolo-sysinfo"></dl></div>
-          </div>
-          <div class="panel mt"><h3>最新一張 <span class="hint" id="yolo-latest-meta"></span><span class="sp"></span>
+          <div class="strip mb" data-strip="yolo"></div>
+          <div class="panel"><h3>最新一張 <span class="hint" id="yolo-latest-meta"></span><span class="sp"></span>
               <label class="chk" data-help="yolo/img-rotate"><input type="checkbox" id="yolo-img-rotate">時間軸水平</label>
               <label class="chk" data-help="yolo/img-boxes"><input type="checkbox" id="yolo-img-boxes" checked>偵測框</label>
               <select id="yolo-img-cmap" style="width:auto" aria-label="色階" data-help="yolo/img-cmap"></select>
@@ -476,10 +488,6 @@
               <figure><figcaption><span data-help="yolo/cap.model">模型輸入（模型看到的）</span> <span class="hint" id="yolo-cap-model"></span></figcaption><img id="yolo-img-model" alt="模型輸入"></figure>
               <div class="tblwrap"><table><thead><tr><th data-help="yolo/det.class">類別</th><th class="num" data-help="yolo/det.score">信心</th><th class="num" data-help="yolo/det.fc">中心 MHz</th><th class="num" data-help="yolo/det.bw">頻寬 MHz</th><th class="num" data-help="yolo/det.time">時間 ms</th></tr></thead><tbody id="yolo-dets"></tbody></table></div>
             </div></div>
-          <div class="grid g2 mt">
-            <div class="panel"><h3><span data-help="yolo/card.source">資料來源資訊</span></h3><dl class="kv" id="yolo-source-info"></dl></div>
-            <div class="panel"><h3><span data-help="yolo/card.messages">訊息</span></h3><div class="messages" id="yolo-messages"></div></div>
-          </div>
         </div>
       </div>
 
@@ -510,6 +518,84 @@
             <table class="fdets"><thead><tr><th data-help="yolo/det.class">類別</th><th class="num" data-help="yolo/det.score">信心</th><th class="num" data-help="yolo/det.fc">中心 MHz</th><th class="num" data-help="yolo/det.bw">頻寬 MHz</th><th class="num" data-help="yolo/det.time">時間 ms</th></tr></thead><tbody></tbody></table>
           </article>
         </template>
+      </div>
+    </section>
+
+    <!-- ======================= 複合效能監控 ======================= -->
+    <section class="page" id="page-cperf">
+      <div class="row mb"><h2>複合效能監控</h2>
+        <div class="tabs" id="cperf-view" role="group" aria-label="複合任務">
+          <button data-view="chain" data-help="cperf/view-chain">任務串</button>
+          <button data-view="yolo" data-help="cperf/view-yolo">YOLO 辨識</button></div>
+        <span class="pill" id="cperf-pill"><span class="dot"></span><span class="t">—</span></span><span class="hint" id="cperf-src"></span><span class="sp"></span>
+        <button class="btn sm" id="cperf-open">回到功能頁</button>
+        <button class="btn sm danger" id="cperf-stop">■ 停止</button>
+        <button class="btn sm in-chain" id="btn-reset-stats" data-help="wifi/reset">重置統計</button>
+        <button class="btn sm in-yolo" id="yolo-reset" title="清除統計與趨勢圖">重置統計</button>
+        <a class="btn sm in-yolo" href="/api/yolo/export" title="下載目前統計 JSON">⇩ 匯出</a></div>
+      <div class="hint warn mb" id="cperf-other"></div>
+
+      <div class="in-chain">
+      <div class="grid g2">
+        <div class="panel"><h3><span data-help="perf/task">目前任務</span></h3><dl class="kv" id="cperf-task"></dl></div>
+        <div class="panel"><h3><span data-help="perf/issues">錯誤與警告</span> <span class="sp"></span><span class="hint" id="cperf-issue-count"></span></h3>
+          <div class="tblwrap" style="max-height:220px"><table id="cperf-issues"></table></div>
+          <details class="mt"><summary data-help="sys/log">全部訊息</summary><div class="messages mt" id="cperf-log"></div></details></div>
+      </div>
+      <div class="panel mt"><h3><span data-help="panel/overall">整體運作速度與穩定度</span></h3>
+        <div class="tiles" id="chain-tiles"><div class="empty">尚未執行</div></div></div>
+      <div class="panel mt"><h3><span data-help="cperf/cycle">整體週期</span></h3>
+        <div id="cperf-cycle"></div>
+        <div class="tblwrap mt"><table id="cperf-steps"></table></div>
+        <div class="grid g2 mt"><div class="chartbox"><canvas id="ch-loss" height="180"></canvas></div>
+          <div class="chartbox"><canvas id="ch-cycle" height="180"></canvas></div></div></div>
+      <div class="panel mt"><h3><span data-help="cperf/switches">切換損失</span> <span class="hint">從上一次收完訊號，到下一次開始收訊號之間的時間，不含「等待」步驟</span></h3>
+        <div class="tiles" id="cperf-switch-tiles"></div>
+        <div class="tblwrap mt"><table id="cperf-modes"></table></div>
+        <div class="tblwrap mt"><table id="cperf-switches"></table></div></div>
+        <div class="panel mt"><h3><span data-help="panel/timeline">最近一個完整循環的時間軸</span> <span class="hint">(深色 = 步驟總時間，彩色段 = 各階段)</span></h3>
+          <div class="gantt" id="timeline"></div></div>
+        <div class="panel mt"><h3><span data-help="panel/per-task">各任務分析</span></h3><div class="tblwrap"><table id="per-task"></table></div>
+          <div class="hint mt">核心時間 = IQ 與 STFT 擷取、sweep 接收（含首次）、解碼停留；其餘（設定、換頻、建立串流、丟棄舊樣本、規劃、結束）算開銷。iWaveRx 的 IQ 與 STFT 擷取含換頻。</div></div>
+        <div class="panel mt"><h3><span data-help="panel/stages">階段耗時（單位 ms）</span></h3><div class="tblwrap"><table id="stats"></table></div>
+          <div class="hint mt">「背景」階段在另一個執行緒運算，不計入步驟時間。「啟動準備：…」只在按下開始後做一次，不算進任何循環。</div></div>
+      <div class="grid g2 mt">
+        <div class="panel"><h3><span data-help="perf/host">主機與裝置資源</span></h3>
+          <div class="tiles mb" id="cperf-host"></div><div class="chartbox"><canvas id="ch-csys" height="190"></canvas></div></div>
+          <div class="panel"><h3><span data-help="panel/records">執行明細</span> <span class="sp"></span><span class="hint">最近 200 筆</span></h3>
+            <div class="tblwrap" style="max-height:320px"><table id="run-records"></table></div></div>
+      </div>
+      </div>
+
+      <div class="in-yolo">
+        <div class="grid g2">
+          <div class="panel"><h3><span data-help="perf/task">目前任務</span></h3><dl class="kv" id="yolo-task"></dl></div>
+          <div class="panel"><h3><span data-help="yolo/card.messages">訊息、錯誤與警告</span></h3><div class="messages" id="yolo-messages"></div></div>
+        </div>
+        <div class="tiles mt" id="yolo-tiles"></div>
+        <div class="panel mt"><h3><span data-help="cperf/patrol">巡頻週期</span> <span class="hint">每個頻點各收一次算一輪</span></h3>
+          <div id="yolo-cycle"></div>
+          <div class="tblwrap mt"><table id="yolo-cycle-steps"></table></div>
+          <div class="chartbox mt"><canvas id="ch-rounds" height="180"></canvas></div></div>
+        <div class="panel mt"><h3><span data-help="cperf/hops">換頻損失</span> <span class="hint">兩次擷取之間沒在收訊號的時間</span></h3>
+          <div class="tiles" id="yolo-switch-tiles"></div>
+          <div class="tblwrap mt"><table id="yolo-switches"></table></div></div>
+        <div class="grid g2 mt">
+          <div class="panel"><h3><span data-help="yolo/chart.proc">每張處理耗時（ms，堆疊）</span><span class="sp"></span><span class="legend" id="yolo-legend-proc"></span></h3>
+            <div class="chartbox"><canvas id="yolo-ch-proc" height="220"></canvas></div></div>
+          <div class="panel"><h3><span data-help="yolo/chart.e2e">端到端延遲（ms）</span><span class="sp"></span><span class="hint">擷取開始 → 偵測完成</span></h3>
+            <div class="chartbox"><canvas id="yolo-ch-e2e" height="220"></canvas></div></div>
+        </div>
+        <div class="panel mt"><h3>各階段耗時 <span class="hint" id="yolo-stats-window"></span><span class="sp"></span>
+            <label class="chk" data-help="yolo/show-all-stages"><input type="checkbox" id="yolo-all-stages" checked>顯示細項</label></h3>
+          <div class="tblwrap"><table id="yolo-stages"></table></div></div>
+        <div class="grid g2 mt">
+          <div class="panel"><h3><span data-help="yolo/chart.cpu">CPU 使用率（%）</span><span class="sp"></span><span class="legend" id="yolo-legend-cpu"></span></h3>
+            <div class="chartbox"><canvas id="yolo-ch-cpu" height="220"></canvas></div></div>
+          <div class="panel"><h3><span data-help="yolo/card.sys">CPU 與系統</span></h3><div class="cores" id="yolo-cores"></div>
+            <table class="mb" id="yolo-threads"></table><dl class="kv" id="yolo-sysinfo"></dl></div>
+        </div>
+        <div class="panel mt"><h3><span data-help="yolo/card.source">資料來源資訊</span></h3><dl class="kv" id="yolo-source-info"></dl></div>
       </div>
     </section>
 
@@ -564,6 +650,7 @@
 <script src="wifi.js"></script>
 <script src="lab.js"></script>
 <script src="versions.js"></script>
+<script src="perf.js"></script>
 <script src="charts.js"></script>
 <script src="yolo-help.js"></script>
 <script src="yolo.js"></script>

@@ -22,7 +22,7 @@ const state = {
   status: null, live: null, chain: null, defaultChain: null, defaultIwaveChain: null, defaultStftChain: null, presets: {},
   bands: null, fpga: null, fpgaImage: readStorage("fpgaImage").id || "", bench: null,
   wifiStep: null, wifiFrames: [], wifiFrameSeq: 0, wifiAllFrames: false,
-  wifiView: readStorage("wifiView").name === "status" ? "status" : "targets",
+  cperfView: readStorage("cperfView").name === "yolo" ? "yolo" : "chain", environment: null, bufferSizes: [],
   iqSince: 0, sweepSince: 0, sweepStep: null, view: null,
   sweep: null, waterfall: [], waterfallKey: "", iqCards: new Map(),
   libraries: null, restarting: false,
@@ -180,9 +180,9 @@ function tooltip(event, text) {
 // ── 主機與系統負載 ──────────────────────────────────────
 async function refreshSystem() {
   try {
-    const data = await api("/api/system");
+    const data = await api(`/api/system?since=${state.sys.at(-1)?.t || 0}`);   // 伺服器一直在取樣，剛開網頁也看得到之前的負載
     state.system = data;
-    state.sys.push(data.load);
+    state.sys.push(...data.loads);
     const keep = data.load.t - 1800;
     while (state.sys.length && state.sys[0].t < keep) state.sys.shift();
     setConn(true);
@@ -203,7 +203,10 @@ async function refreshSystem() {
   $("#sys-temp").textContent = l.temp == null ? "-" : `${l.temp.toFixed(1)}°C`;
   $("#sys-mem").textContent = l.mem == null ? "-" : `${l.mem.toFixed(0)}%`;
   $("#sys-load").textContent = l.load == null ? "-" : l.load.toFixed(2);
-  if (state.page === "dash") { renderHost(); renderVersions(); drawSysChart(); }
+  if (state.page === "dash") { renderHost(); renderVersions(); }
+  renderLoad();
+  renderStrip();
+  renderLiveDots();
 }
 
 /** 正在用這片 bladeRF 的其他功能（YOLO 辨識）；沒有時是空字串。 */
@@ -451,7 +454,7 @@ async function openDevice(serial) {
   state.status = status;
   state.info = await api(`/api/devices/${serial}/info`);
   const saved = status.source === "chain" && status.chain ? status.chain : readStorage("chain." + serial).chain;
-  state.chain = structuredClone(saved || defaultChain());
+  state.chain = withEnvironment(structuredClone(saved || defaultChain()));
   for (const step of state.chain.steps) if (step.type === "stft") step.tune ||= "iwave";   // 之前存的任務串沒有這個欄位
   state.running = status.running;
   resetPlots();
@@ -515,30 +518,32 @@ function resetPlots() {
 // ── 頁面 ────────────────────────────────────────────────
 function showPage(page) {
   hideHelp();
+  if (state.page !== page) $("main").scrollTop = 0;
   state.page = page;
   $$("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  $("#nav button.active").scrollIntoView({ block: "nearest", inline: "nearest" });   // 窄螢幕的選單要左右捲動
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
   if (page === "history") refreshHistory().catch((e) => toast(e.message));
-  if (page === "wifi") { refreshBench().catch((e) => toast(e.message)); refreshLab().catch((e) => toast(e.message)); }
+  if (page === "wifi") refreshLab().catch((e) => toast(e.message));
+  if (page === "perf") refreshBench().catch((e) => toast(e.message));
   if (page === "lab") openLab().catch((e) => toast(e.message));
-  if (page === "yolo") Yolo.loop();
+  if (page === "cperf") openCperf();
+  if (page === "yolo" || page === "cperf") Yolo.loop();
   if (page === "versions") refreshVersions().catch((e) => toast(e.message));
   renderPage(true);
 }
 
 function renderPage(full = false) {
   const page = state.page;
-  if (page === "dash") { renderHost(); renderVersions(); renderDeviceInfo(); renderDash(); renderFpga(); drawSysChart(); renderRecent(); }
-  if (page === "sweep") {
-    renderSweepPage();
-    if (full) { drawSpectrum(); drawWaterfall(); }
-  }
-  if (page === "iq") renderIqPage();
-  if (page === "stft") renderStftPage();
+  if (page === "dash") { renderHost(); renderVersions(); renderDeviceInfo(); renderFpga(); renderRecent(); }
+  if (page === "sweep" && full) { drawSpectrum(); drawWaterfall(); }
   if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
   if (page === "lab" && full) renderLab();
   if (page === "chain") renderChainPage();
   if (page === "versions") renderVersionPage();
+  if (page === "perf") renderPerfPage();
+  if (page === "cperf") renderCperfPage();
+  renderStrip(page);
 }
 
 // ── 欄位產生器（頁面表單與任務串步驟共用） ─────────────
@@ -823,6 +828,7 @@ function newStep(type) {
   const step = structuredClone(NEW_STEP[type]);
   if (type === "sweep") SWEEP_MODE.set(step, (usableOptions(sweepModes())[0] || sweepModes()[0])[0]);
   if (type === "iq") IQ_MODE.set(step, usableOptions(iqModes())[0][0]);
+  if (INHERITING.has(type)) step.inherit = true;
   return step;
 }
 const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave", record: "iwave" })[s.type] ?? null;
@@ -864,6 +870,78 @@ const STEP_SPECS = {
   decode: [...DECODE_FIELDS.map((f) => ({ ...f, cls: f.cls ? "wide" : "" })), { key: "repeats", label: "重複次數", help: "decode_repeats" }],
   wait: [{ key: "duration_ms", label: "等待 ms", help: "wait_ms" }],
 };
+
+// ── 接收環境：複合任務共用的接收設定（欄位與 receive.py 相同） ──
+const INHERITING = new Set(["iq", "stft", "sweep", "decode"]);
+const INHERITED_FIELDS = new Set(["mode", "tune", "channel", "antenna", "gain_db", "sample_rate_msps", "bandwidth_mhz"]);
+const environmentModes = () => {
+  const iwave = state.info?.iwave;
+  return [["iwave", METHOD_NAMES.iwave, state.info && !iwave?.supported ? iwave?.mismatch || "目前不支援" : ""], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]];
+};
+const ENVIRONMENT_SPECS = [
+  { key: "mode", label: "接收模式", kind: "select", cls: "full", help: "env_mode", options: environmentModes, rerender: true, set: (env, mode) => setEnvironmentMode(env, mode) },
+  { key: "channel", label: "天線", kind: "select", options: CHANNELS, help: "env_channel" },
+  { key: "gain_db", label: "增益 (dB)" },
+  { key: "sample_rate_msps", label: "取樣率 (MS/s)", kind: "select", options: iqRateOptions, show: (env) => env.mode === "iwave", help: "env_rate" },
+  { key: "sample_rate_msps", label: "取樣率 (MS/s)", show: (env) => env.mode !== "iwave", help: "env_rate" },
+  { key: "bandwidth_mhz", label: "類比頻寬 (MHz)", help: "env_bandwidth" },
+];
+const bufferOptions = () => state.bufferSizes.map((size) => [size, size.toLocaleString()]);
+const STREAM_SPECS = [
+  { key: "num_buffers", label: "緩衝區個數" },
+  { key: "buffer_size", label: "緩衝區大小（樣本）", kind: "select", options: bufferOptions },
+  { key: "num_transfers", label: "USB 同時傳輸數" },
+  { key: "timeout_ms", label: "接收逾時 (ms)" },
+  { key: "settle_ms", label: "一般換頻穩定時間 (ms)" },
+  { key: "quick_settle_ms", label: "quick tune 穩定時間 (ms)" },
+  { key: "gain_settle_ms", label: "改增益穩定時間 (ms)" },
+];
+for (const spec of STREAM_SPECS) spec.help = `stream.${spec.key}`;
+
+function setEnvironmentMode(env, mode) {
+  env.mode = mode;
+  if (mode === "iwave" ? ![76.8, 61.44].includes(env.sample_rate_msps) : env.sample_rate_msps > 61.44) env.sample_rate_msps = 61.44;
+}
+/** 把接收環境填進沿用的步驟；伺服器執行前也會照做一次，這裡讓畫面上看到的就是實際的設定。 */
+function applyEnvironment(chain) {
+  const env = chain.rx;
+  for (const step of chain.steps) {
+    if (!step.inherit || !INHERITING.has(step.type)) continue;
+    Object.assign(step, { channel: env.channel, gain_db: env.gain_db });
+    if (step.type === "sweep") { SWEEP_MODE.set(step, env.mode === "normal" ? "plan" : env.mode); continue; }
+    step.bandwidth_mhz = env.bandwidth_mhz;
+    if (step.type === "iq") Object.assign(step, { tune: env.mode, sample_rate_msps: env.sample_rate_msps, antenna: env.channel });
+    if (step.type === "stft") step.tune = env.mode;
+  }
+}
+function renderEnvironment() {
+  const chain = state.chain, busy = state.running || !chain;
+  const env = chain?.rx || state.environment;
+  if (!env) return;
+  const update = (spec) => chainChanged(spec.rerender || !STREAM_SPECS.includes(spec));
+  renderFields($("#env-form"), ENVIRONMENT_SPECS, env, update, busy);
+  renderFields($("#env-stream"), STREAM_SPECS, env, update, busy);
+  $("#env-all").disabled = busy || !chain.steps.some((s) => INHERITING.has(s.type) && !s.inherit);
+  $("#env-stream-default").disabled = busy;
+  const able = chain?.steps.filter((s) => INHERITING.has(s.type)) || [], following = able.filter((s) => s.inherit).length;
+  $("#env-note").textContent = able.length ? `${following} / ${able.length} 個步驟沿用` + (following ? "" : "：改這裡不會影響任何步驟，請按「全部步驟沿用」或在步驟內勾選") : "";
+  $("#env-note").classList.toggle("warn", able.length > 0 && !following);
+  const steps = chain?.steps.filter((s) => s.enabled && INHERITING.has(s.type)) || [];
+  $("#env-stream-note").textContent = steps.length && steps.every(isIwave)
+    ? "目前的步驟都用 iWaveRx，它自己管理緩衝區與穩定時間，所以這裡只有接收逾時會影響 FPGA 時頻圖，其餘不影響。"
+    : "用於 quick tune 與一般換頻的步驟；iWaveRx 的步驟自己管理，不看這些。";
+}
+function bindEnvironment() {
+  $("#env-all").onclick = () => {
+    for (const step of state.chain.steps) if (INHERITING.has(step.type)) step.inherit = true;
+    chainChanged(true);
+  };
+  $("#env-stream-default").onclick = () => {
+    for (const { key } of STREAM_SPECS) state.chain.rx[key] = state.environment[key];
+    chainChanged(true);
+  };
+}
+
 const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", decode: "解碼", record: "錄製", wait: "等待" };
 
 function stepSummary(s) {
@@ -896,6 +974,7 @@ function stepLabel(index, chain = liveChain()) {
 }
 
 function chainChanged(rerender) {
+  applyEnvironment(state.chain);
   if (state.serial) writeStorage("chain." + state.serial, { chain: state.chain });
   if (rerender) renderChain();
   else renderChainWarning();
@@ -964,6 +1043,7 @@ function renderChain() {
   const chain = state.chain;
   const busy = state.running;
   renderChainButtons();
+  renderEnvironment();
   $$("#chain-loops, #chain-continue, #preset-load, [data-act=load-default], [data-act=import]")
     .forEach((n) => { n.disabled = busy || !chain; });
   if (!chain) {
@@ -976,7 +1056,10 @@ function renderChain() {
   const activeChain = state.running && state.source === "chain";
   $("#steps").replaceChildren(...(chain.steps.length ? chain.steps.map((step, index) => {
     const body = el("div", { className: "tb" });
-    renderFields(body, STEP_SPECS[step.type], step, (spec) => chainChanged(spec.rerender), busy);
+    const inherits = step.inherit && INHERITING.has(step.type);
+    const specs = STEP_SPECS[step.type].filter((spec) => !inherits || !INHERITED_FIELDS.has(spec.key));
+    if (INHERITING.has(step.type)) specs.unshift({ key: "inherit", label: "沿用接收環境", kind: "check", help: "step_inherit", rerender: true, get: (s) => Boolean(s.inherit) });
+    renderFields(body, specs, step, (spec) => chainChanged(spec.rerender), busy);
     const enabled = el("input", { type: "checkbox", checked: step.enabled, disabled: busy, ariaLabel: "啟用",
       onchange: () => { step.enabled = enabled.checked; chainChanged(true); } });
     withHelp(enabled, "chain/enabled");
@@ -994,6 +1077,7 @@ function renderChain() {
       el("div", { className: "th" }, enabled,
         el("span", { className: `badge ${step.type}` }, STEP_NAMES[step.type]),
         methodOf(step) ? el("span", { className: "badge qt" }, METHOD_NAMES[methodOf(step)]) : null,
+        INHERITING.has(step.type) && !inherits ? withHelp(el("span", { className: "badge own" }, "自訂接收"), "field/step_inherit") : null,
         why ? el("span", { className: "badge no", title: why }, "目前不支援") : null,
         el("b", {}, `#${index + 1}`),
         el("span", { className: "sum", title: stepSummary(step) }, stepSummary(step)),
@@ -1006,13 +1090,16 @@ function renderChain() {
   renderChainWarning();
 }
 
+/** 之前存的任務串沒有接收環境：補上預設值，各步驟維持自己的設定。 */
+const withEnvironment = (chain) => ({ ...chain, rx: { ...structuredClone(state.environment || {}), ...chain.rx } });
+
 function useChain(chain) {
   if (!state.serial) throw new Error("請先連接裝置");
   if (state.running) throw new Error("任務執行中，請先停止");
   if (!chain || !Array.isArray(chain.steps) || !chain.steps.every((s) => NEW_STEP[s?.type])) {
     throw new Error("不是有效的任務串");
   }
-  state.chain = {
+  state.chain = withEnvironment({
     loops: Number(chain.loops) || 0,
     continue_on_error: Boolean(chain.continue_on_error),
     steps: chain.steps.map((s) => {
@@ -1021,14 +1108,16 @@ function useChain(chain) {
       if (s.type === "decode" && !Array.isArray(merged.wifi_channels)) merged.wifi_channels = [];
       return merged;
     }),
-  };
+    ...(chain.rx ? { rx: chain.rx } : {}),
+  });
   chainChanged(true);
 }
 
 async function refreshPresets(data) {
   data = data || await api("/api/presets");
   if (data.default) Object.assign(state, { defaultChain: data.default, defaultIwaveChain: data.default_iwave,
-    defaultStftChain: data.default_stft, bands: data.bands });
+    defaultStftChain: data.default_stft, bands: data.bands,
+    environment: data.environment, bufferSizes: data.buffer_sizes });
   state.presets = data.presets;
   const names = Object.keys(data.presets);
   const select = $("#preset-select");
@@ -1377,27 +1466,7 @@ function seriesBy(runs, kind, field, from) {
     name: kind === "cycle" ? "整個循環" : `#${step + 1} ${STEP_NAMES[kind]}`, color: PALETTE[i % PALETTE.length], points }));
 }
 
-function drawSysChart() {
-  if (state.page !== "dash") return;
-  const pick = (key) => state.sys.filter((s) => s[key] != null).map((s) => [s.t, s[key]]);
-  lineChart($("#ch-sys"), [
-    { name: "CPU %", color: PALETTE[0], points: pick("cpu") },
-    { name: "記憶體 %", color: PALETTE[3], points: pick("mem") },
-    { name: "CPU 溫度 °C", color: PALETTE[1], points: pick("temp") },
-  ], { title: "CPU / 記憶體 (%)、溫度 (°C)", ymax: 100 });
-}
-
 // ── 統計解析 ────────────────────────────────────────────
-const CORE_STAGES = new Set(["IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收", "解碼停留"]);
-function stageCategory(stage) {
-  if (CORE_STAGES.has(stage)) return "core";
-  if (stage.startsWith("換頻")) return "tune";
-  if (stage.includes("規劃") || stage.includes("預載")) return "plan";
-  if (stage === "等待") return "wait";
-  return "setup";
-}
-const CATEGORY_NAMES = { core: "接收 / 擷取 / 解碼停留（核心）", tune: "換頻", setup: "設定 / 串流 / 收尾", plan: "規劃 / 預載", wait: "等待" };
-
 function cycleRow(stats) {
   return stats.stages.find((r) => r.step === -1 && r.stage === "整個循環");
 }
@@ -1460,42 +1529,6 @@ function runTiles(status, stats) {
   ];
 }
 
-function sourceText(status) {
-  if (!status?.started_at) return "尚無資料";
-  const state_ = status.running ? (status.stopping ? "停止中" : "執行中") : status.error ? "錯誤停止" : "已結束";
-  return `來源：${SOURCE_NAMES[status.source]}${status.label ? " · " + status.label : ""} · ${state_}`;
-}
-
-function renderDash() {
-  const live = state.live;
-  const stats = live?.stats;
-  $("#speed-src").textContent = sourceText(live);
-  if (!stats) {
-    fillTiles($("#dash-tiles"), [], state.serial ? "尚未執行任何任務" : "尚未連接裝置");
-  } else {
-    const t = live.telemetry;
-    const hasSweep = !!stats.kinds.sweep;
-    fillTiles($("#dash-tiles"), [...sweepTiles(stats.kinds.sweep), ...iqTiles(stats.kinds.iq, !hasSweep),
-      ...stftTiles(stats.kinds.stft, !hasSweep && !stats.kinds.iq),
-      ...decodeTiles(stats.kinds.decode, !hasSweep && !stats.kinds.iq && !stats.kinds.stft), ...runTiles(live, stats),
-      ["RFIC 溫度", t?.rfic_temp_c == null ? null : fx(t.rfic_temp_c, 1), "°C"],
-      ["功耗", t?.power_w == null ? null : fx(t.power_w), "W", { sub: `供電：${t?.power_source || "未知"}` }]],
-    "尚未執行任何任務");
-  }
-  // 圖一律都在；這片裝置做不到、也沒跑過的變暗
-  const ran = new Set(state.runs.map((r) => r.kind));
-  for (const [id, kind] of [["#ch-sweep", "sweep"], ["#ch-iq", "iq"], ["#ch-stft", "stft"], ["#ch-decode", "decode"], ["#ch-decode-extra", "decode"]]) {
-    const why = ran.has(kind) ? "" : whyNot(kind);
-    $(id).parentElement.classList.toggle("unsupported", Boolean(why));
-    $(id).parentElement.title = why ? `目前不支援：${why}` : "";
-  }
-  lineChart($("#ch-sweep"), seriesBy(state.runs, "sweep", "sweeps_per_s"), { title: "Sweep 速度 (sweeps/s，每步驟每次)", unit: "sweeps/s" });
-  lineChart($("#ch-iq"), seriesBy(state.runs, "iq", "effective_msps"), { title: "IQ 有效速率 (MS/s，每步驟每次)", unit: "MS/s" });
-  lineChart($("#ch-stft"), seriesBy(state.runs, "stft", "captures_per_s"), { title: "STFT 擷取速度 (次/s，每步驟每次)", unit: "次/s" });
-  lineChart($("#ch-decode"), seriesBy(state.runs, "decode", "windows_per_s"), { title: "解碼：收到的 OFDM 視窗 (個/s，每步驟每次)", unit: "個/s" });
-  lineChart($("#ch-decode-extra"), seriesBy(state.runs, "decode", "extra_ms"), { title: "解碼：每次停留的額外時間 (ms)", unit: "ms" });
-}
-
 function stageRows(stages, keep, chain) {
   return stages.filter(keep).map((r) => [stepLabel(r.step, chain),
     { v: r.stage, help: `stage/${r.stage.replace("啟動準備：", "")}` }, r.count, ms(r.last_ms), ms(r.avg_ms),
@@ -1503,48 +1536,6 @@ function stageRows(stages, keep, chain) {
 }
 const STAGE_HEADERS = ["步驟", "階段", ["次數", "num"], ["最近", "num"], ["平均", "num"], ["最小", "num"],
   ["p95", "num"], ["最大", "num"], ["合計 s", "num"]];
-
-function renderSweepPage() {
-  const live = state.live;
-  const stats = live?.stats;
-  const chain = live?.chain;
-  fillTiles($("#sweep-tiles"), stats ? [...sweepTiles(stats.kinds.sweep), ...runTiles(live, stats)] : [],
-    "尚無 sweep 資料");
-  const isType = (type) => (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === type
-    : chain?.steps[r.step]?.type === type;
-  fillTable($("#sweep-stages"), STAGE_HEADERS, stats ? stageRows(stats.stages, isType("sweep"), chain) : []);
-}
-
-function renderIqPage() {
-  const live = state.live;
-  const stats = live?.stats;
-  const chain = live?.chain;
-  const avgStage = (pred) => {
-    const rows = stats?.stages.filter((r) => r.step >= 0 && chain?.steps[r.step]?.type === "iq" && pred(r.stage)) || [];
-    const count = rows.reduce((a, r) => a + r.count, 0);
-    return count ? ms(rows.reduce((a, r) => a + r.total_s, 0) * 1e3 / count) : null;
-  };
-  fillTiles($("#iq-tiles"), stats ? [...iqTiles(stats.kinds.iq),
-    ["換頻平均", avgStage((s) => s.startsWith("換頻")), "ms"],
-    ["丟棄舊樣本平均", avgStage((s) => s === "丟棄舊樣本"), "ms"],
-    ["IQ 擷取平均", avgStage((s) => s.startsWith("IQ 擷取")), "ms"],
-    ...runTiles(live, stats)] : [], "尚無 IQ 資料");
-  const isIq = (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === "iq" : chain?.steps[r.step]?.type === "iq";
-  fillTable($("#iq-stages"), STAGE_HEADERS, stats ? stageRows(stats.stages, isIq, chain) : []);
-}
-
-function renderStftPage() {
-  const live = state.live;
-  const stats = live?.stats;
-  const chain = live?.chain;
-  const isStft = (r) => r.step < 0 ? r.stage !== "整個循環" || live.source === "stft" : chain?.steps[r.step]?.type === "stft";
-  const capture = stats?.stages.filter((r) => r.step >= 0 && r.stage.startsWith("STFT 擷取")) || [];
-  const count = capture.reduce((a, r) => a + r.count, 0);
-  fillTiles($("#stft-tiles"), stats ? [...stftTiles(stats.kinds.stft),
-    ["STFT 擷取平均", count ? ms(capture.reduce((a, r) => a + r.total_s, 0) * 1e3 / count) : null, "ms"],
-    ...runTiles(live, stats)] : [], "尚無 STFT 資料");
-  fillTable($("#stft-stages"), STAGE_HEADERS, stats ? stageRows(stats.stages, isStft, chain) : []);
-}
 
 /** 一個步驟（或一類步驟）的錯誤數；這種步驟沒有錯誤計數時是 null。 */
 function stepErrors(s) {
@@ -1661,39 +1652,20 @@ function chainTiles(status, stats) {
 }
 
 function renderChainPage() {
-  const live = state.live;
-  const stats = live?.stats;
-  const chain = live?.chain;
   const status = state.status;
   let progress = "";
   if (status?.running && status.source !== "chain") {
-    progress = `目前正在執行「${SOURCE_NAMES[status.source]}」；下方統計是它的結果。要執行任務串請先停止。`;
+    progress = `目前正在執行「${SOURCE_NAMES[status.source]}」，要執行任務串請先停止。`;
   } else if (status?.running) {
     const p = status.progress;
     progress = p.step < 0 ? "啟動準備中…" : `循環 ${p.cycle}${p.loops ? " / " + p.loops : ""} · 步驟 ${p.step + 1}`;
   }
   $("#chain-progress").textContent = progress;
-  $("#chain-src").textContent = sourceText(live);
-  if (!stats) {
-    fillTiles($("#chain-tiles"), [], "尚未執行");
-    fillTable($("#per-task"), PER_TASK_HEADERS, []);
-    fillTable($("#stats"), STAGE_HEADERS, []);
-    fillTable($("#run-records"), RECORD_HEADERS, []);
-    renderGantt($("#timeline"), [], chain);
-    lineChart($("#ch-cycle"), [], { title: "循環與步驟耗時 (ms)" });
-    return;
-  }
-  fillTiles($("#chain-tiles"), chainTiles(live, stats), "尚未執行");
-  fillTable($("#per-task"), PER_TASK_HEADERS, perTaskRows(chain, stats));
-  fillTable($("#stats"), STAGE_HEADERS, stageRows(stats.stages, () => true, chain));
-  renderGantt($("#timeline"), stats.timeline, chain);
-  const from = live.started_at ? live.started_at - 1 : null;
-  lineChart($("#ch-cycle"), [...seriesBy(state.runs, "cycle", "wall_ms", from),
-    ...seriesBy(state.runs, "iq", "wall_ms", from), ...seriesBy(state.runs, "stft", "wall_ms", from), ...seriesBy(state.runs, "sweep", "wall_ms", from),
-    ...seriesBy(state.runs, "decode", "wall_ms", from), ...seriesBy(state.runs, "wait", "wall_ms", from)].map((s, i) => ({ ...s, color: PALETTE[i % PALETTE.length] })),
-  { title: "循環與步驟耗時 (ms)", unit: "ms", from });
-  const records = state.runs.filter((r) => !from || r.t >= from).slice(-200).reverse();
-  fillTable($("#run-records"), RECORD_HEADERS, records.map((r) => [
+}
+
+/** 執行明細：最近 200 筆，新的在前。 */
+function recordRows(runs) {
+  return runs.slice(-200).reverse().map((r) => [
     clock(r.t), r.cycle, (r.kind === "cycle" ? "整個循環" : `#${r.step + 1} ${STEP_NAMES[r.kind]}`)
       + (r.partial ? "（被停止，未完成）" : ""), ms(r.wall_ms),
     r.effective_msps != null ? `${fx(r.effective_msps)} MS/s` : r.sweeps_per_s != null ? `${fx(r.sweeps_per_s)} sweeps/s`
@@ -1701,7 +1673,7 @@ function renderChainPage() {
     r.dwells != null ? `停留 ${r.dwells} 次 · DSSS FCS 正確 ${r.dsss_fcs_ok} · OFDM FCS 正確 ${r.ofdm_ok} · 丟棄 ${r.ofdm_dropped}` : r.samples != null ? `${r.samples.toLocaleString()} 樣本 · ${fx(r.usb_mb_s, 1)} MB/s`
       : r.captures != null ? `擷取 ${r.captures} 次 · ${r.stft_frames.toLocaleString()} 個 frame · ${fx(r.stft_mb_s, 1)} MB/s${r.lost ? ` · 遺失 ${r.lost}` : ""}`
       : r.sweeps != null ? `${r.sweeps} 次 · ${fx(r.ghz_per_s)} GHz/s${r.bad_sweeps ? ` · 異常 ${r.bad_sweeps}` : ""}` : "",
-  ]));
+  ]);
 }
 const RECORD_HEADERS = ["時間", ["循環", "num"], "步驟", ["耗時 ms", "num"], ["速度", "num"], "內容"];
 
@@ -1728,8 +1700,9 @@ function renderHeader() {
     pill.className = "pill";
     text.textContent = "閒置";
   }
-  pill.title = text.textContent;
+  pill.title = `${text.textContent}（點選查看效能）`;
   renderStops();
+  renderLiveDots();
   const t = lentTo() ? null : s?.telemetry;   // 借出期間讀不到，不顯示舊值
   $("#sys-rfic").textContent = t?.rfic_temp_c == null ? "-" : `${t.rfic_temp_c.toFixed(1)}°C`;
 }
@@ -1742,7 +1715,7 @@ function applyStatus(status) {
   state.running = status.running;
   state.source = status.source;
   state.activeStep = status.progress.step;
-  if (status.running && status.source === "chain" && status.chain) state.chain = status.chain;
+  if (status.running && status.source === "chain" && status.chain) state.chain = withEnvironment(status.chain);
   if (wasRunning !== state.running || prevStep !== state.activeStep) {
     renderChain();
     renderForms();
@@ -1799,6 +1772,9 @@ function renderHistoryView() {
   const perTask = el("table");
   const stages = el("table");
   const gantt = el("div", { className: "gantt" });
+  const cycle = el("div"), switches = el("table"), issues = el("table");
+  const titled = (text, help, ...nodes) => [el("h3", { className: "mt" }, withHelp(el("span", {}, text), help)), ...nodes];
+  const scrolled = (table) => el("div", { className: "tblwrap" }, table);
   const exportBtn = el("button", { className: "btn sm", onclick: () => download(`bladerf_run_${run.id}.json`, run) }, "⇩ 匯出 JSON");
   const loadBtn = el("button", { className: "btn sm", disabled: !run.chain, onclick: guard(async () => {
     useChain(run.chain); showPage("chain"); toast("已載入到任務串", "ok");
@@ -1806,6 +1782,9 @@ function renderHistoryView() {
   view.replaceChildren(
     el("h3", {}, `${SOURCE_NAMES[run.source] || run.source}${run.label ? " · " + run.label : ""}`, el("span", { className: "sp" }), loadBtn, exportBtn),
     kv, tiles,
+    ...(run.issues?.length ? titled("錯誤與警告", "perf/issues", scrolled(issues)) : []),
+    ...(run.cycle ? titled("每次循環的時間分配", "perf/share", cycle) : []),
+    ...(run.switches?.length ? titled("切換損失", "cperf/switches", scrolled(switches)) : []),
     el("h3", { className: "mt" }, withHelp(el("span", {}, "時間軸（最後一個完整循環）"), "panel/timeline")), gantt,
     el("h3", { className: "mt" }, withHelp(el("span", {}, "各任務分析"), "panel/per-task")), el("div", { className: "tblwrap" }, perTask),
     el("h3", { className: "mt" }, withHelp(el("span", {}, "階段耗時 (ms)"), "panel/stages")), el("div", { className: "tblwrap" }, stages));
@@ -1815,13 +1794,22 @@ function renderHistoryView() {
     ["結果", run.error ? run.error : "正常結束 / 手動停止", run.error ? "bad" : "good"],
     ["裝置序號", run.serial], ["FPGA / 韌體", `${run.device?.fpga || "—"} / ${run.device?.firmware || "—"}`],
     ["libbladeRF", `${run.device?.libbladerf || "—"}  ${run.device?.libbladerf_path || ""}`],
+    ...(run.chain?.rx ? [["接收環境", environmentText(run.chain.rx)]] : []),
+    ...(run.host?.cpu ? [["主機資源", hostUsageText(run.host)]] : []),
   ]));
+  if (run.cycle) renderCycle(cycle, run.cycle);
+  if (run.issues) fillTable(issues, ISSUE_HEADERS, issueRows(run.issues));
+  if (run.switches) fillTable(switches, SWITCH_HEADERS, switchRows(run.chain, run.switches, run.cycle?.count));
   const status = { started_at: run.started_at, ended_at: run.ended_at, cycles_done: run.cycles, chain: run.chain };
   fillTiles(tiles, chainTiles(status, run));
   fillTable(perTask, PER_TASK_HEADERS, perTaskRows(run.chain, run));
   fillTable(stages, STAGE_HEADERS, stageRows(run.stages, () => true, run.chain));
   renderGantt(gantt, run.timeline, run.chain);
 }
+
+/** 執行期間的主機資源：平均／最高。 */
+const hostUsageText = (host) => [["cpu", "CPU", "%", 0], ["mem", "記憶體", "%", 0], ["temp", "CPU 溫度", "°C", 1], ["rfic", "RFIC", "°C", 1]]
+  .filter(([key]) => host[key]).map(([key, name, unit, digits]) => `${name} ${fx(host[key].avg, digits)}／${fx(host[key].max, digits)}${unit}`).join("，") + "（平均／最高）";
 
 /** 不同配置的比較：每欄一筆紀錄，數值列標出最佳者。 */
 function renderCompare(view, runs) {
@@ -1839,6 +1827,9 @@ function renderCompare(view, runs) {
     metric("循環速率 (循環/分)", (r) => cycleRow(r) ? 60000 / cycleRow(r).avg_ms : null, "high", (v) => fx(v, 1)),
     metric("啟動準備 ms", prepareMs, "low", ms),
     metric("核心時間比例 %", coreShare, "high", (v) => fx(v, 1)),
+    metric("每循環切換損失 ms", (r) => r.cycle?.average.loss_ms, "low", ms),
+    metric("收訊時間比例 %", (r) => r.cycle ? r.cycle.average.receive_ms / r.cycle.average.wall_ms * 100 : null, "high", (v) => fx(v, 1)),
+    metric("CPU 平均 %", (r) => r.host?.cpu?.avg, "low", (v) => fx(v, 0)),
     metric("Sweep 平均 sweeps/s", (r) => kinds(r, "sweep", "sweeps_per_s"), "high"),
     metric("Sweep 穩態 sweeps/s", (r) => kinds(r, "sweep", "run_sweeps_per_s"), "high"),
     metric("掃描速度 GHz/s", (r) => kinds(r, "sweep", "ghz_per_s"), "high"),
@@ -1895,7 +1886,6 @@ function downloadBlob(name, text, type) {
 
 // ── 輪詢 ────────────────────────────────────────────────
 const SPECTRUM_POINTS = 1600;
-let lastLog = "";
 let lastRender = 0;
 async function poll() {
   const serial = state.serial;
@@ -1935,13 +1925,6 @@ async function poll() {
   if (started || now - lastRender >= 450) {   // 表格多的頁面不必每 100 ms 重建
     lastRender = now;
     renderPage();
-  }
-
-  const log = JSON.stringify(data.log);
-  if (log !== lastLog) {
-    lastLog = log;
-    $("#log").replaceChildren(...data.log.slice().reverse().map((entry) =>
-      el("div", { className: entry.level }, `${clock(entry.t)}  ${entry.message}`)));
   }
 }
 
@@ -2041,6 +2024,7 @@ function bind() {
   $$("[data-bulk]").forEach((button) => {
     button.onclick = () => {
       state.chain.steps.forEach((s) => setMethod(s, button.dataset.bulk));
+      setEnvironmentMode(state.chain.rx, button.dataset.bulk);
       chainChanged(true);
     };
   });
@@ -2051,9 +2035,8 @@ function bind() {
   $("#iq-start").onclick = guard(async () => { const { chain, label } = iqChain(); await start(chain, "iq", label); });
   $("#stft-start").onclick = guard(async () => { const { chain, label } = stftChain(); await start(chain, "stft", label); });
   $("#wifi-start").onclick = guard(async () => { const { chain, label } = wifiChain(); await start(chain, "wifi", label); });
-  $("#wifi-step").onchange = (e) => { state.wifiStep = e.target.value === "" ? null : Number(e.target.value); renderWifiPage(); };
-  $$("[data-wifi-reset]").forEach((b) => { b.onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; }); });
-  $$("#wifi-view button").forEach((b) => { b.onclick = () => setWifiView(b.dataset.view); });
+  $("#wifi-step").onchange = (e) => { state.wifiStep = e.target.value === "" ? null : Number(e.target.value); renderWifiStatus(); };
+  $$("[data-wifi-reset]").forEach((b) => { b.onclick = guard(resetStats); });
   $("#wifi-all-frames").onchange = (e) => { state.wifiAllFrames = e.target.checked; renderWifiPage(); };
   $("#bench-start").onclick = guard(async () => { state.bench = await api("/api/bench/start", {}); await refreshBench(); });
   $("#fpga-image").onchange = (e) => { state.fpgaImage = e.target.value; writeStorage("fpgaImage", { id: e.target.value }); renderFpga(); };
@@ -2064,9 +2047,10 @@ function bind() {
   $$("[data-stop]").forEach((b) => { b.onclick = guard(async () => applyStatus(await device("stop"))); });
   $("#top-stop").onclick = guard(async () => { if (state.running) applyStatus(await device("stop")); else await Yolo.stop(); });
   Yolo.bind();
+  bindPerf();
+  bindEnvironment();
   bindLab();
   bindVersions();
-  $("#btn-reset-stats").onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; });
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
   $("#sweep-step").onchange = (e) => {
@@ -2090,7 +2074,8 @@ function bind() {
     await refreshHistory();
   });
 
-  for (const id of ["#ch-sweep", "#ch-iq", "#ch-stft", "#ch-decode", "#ch-decode-extra", "#ch-sys", "#ch-cycle",
+  for (const id of ["#ch-sweep", "#ch-iq", "#ch-stft", "#ch-decode", "#ch-decode-extra", "#ch-sys", "#ch-csys", "#ch-cycle",
+    "#ch-rate", "#ch-loss", "#ch-rounds",
     "#ch-wifi-ofdm", "#ch-wifi-dsss", "#ch-wifi-extra", "#ch-wifi-cpu"]) {
     $(id).onpointermove = chartHover;
     $(id).onpointerleave = () => tooltip(null);

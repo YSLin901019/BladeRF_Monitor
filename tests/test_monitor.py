@@ -1244,12 +1244,13 @@ class DjiPageTest(unittest.TestCase):
             (state.running = running, targetState({ lost })))""")
         self.assertEqual(states, ["live", "lost", "idle", "lost"])
         missing = self.run_js("""[...TARGET_HEADERS.map((x) => [].concat(x)[0]).map((t) => HELP[`col#wifi-targets/${t}`] ? "" : `col/${t}`),
-            "tile/目標數", "tile/最近收到", "tile/OpenDroneID", "wifi/targets", "wifi/view-targets", "wifi/view-status", "wifi/all-frames"]
+            "tile/目標數", "tile/最近收到", "tile/OpenDroneID", "wifi/targets", "wifi/all-frames"]
             .filter((key) => key && !HELP[key])""")
         self.assertEqual(missing, [])
 
     def test_stft_labels_have_help(self):
-        source = (Path(device_module.__file__).with_name("static") / "app.js").read_text(encoding="utf-8")
+        static = Path(device_module.__file__).with_name("static")
+        source = "".join((static / name).read_text(encoding="utf-8") for name in ("app.js", "perf.js"))
         labels = set(re.findall(r'\["(STFT [^"]+)",', source))
         self.assertGreaterEqual(len(labels), 7)
         keys = [f"tile/{label}" for label in labels] + [f"cmp/{label}" for label in re.findall(r'metric\("(STFT [^"]+)"', source)]

@@ -1,10 +1,10 @@
 """bladeRF 2.0 IQ 來源：以 sync_rx 擷取，可選換頻方式。
 
-- 手動增益、SC16_Q11、sync_config(16 buffers × 8192, 8 transfers, 5000 ms)
-- 取樣率 61.44 MS/s、類比頻寬 50 MHz、每次 15.36 ms（對齊後 942,080 點）
+- 手動增益、SC16_Q11；取樣率、頻寬、擷取長度、天線、串流緩衝與穩定時間都來自 ``rf`` 設定（``rf_profile.RxProfile``）
+- 預設 61.44 MS/s、類比頻寬 50 MHz、每次 15.36 ms（對齊後 942,080 點），16 buffers × 8192、8 transfers
 - 接收模式 quick：換頻優先走 quick tune（bladerf_schedule_retune NOW），未命中走完整調諧；
   normal：每次都完整調諧；iwave 由 ``bladerf_iwave_source`` 處理
-- 參數變更後先 drain：整個 host ring backlog + settle（quick 3 ms／gain 3 ms／其他 10 ms）
+- 參數變更後先 drain：整個 host ring backlog + settle（預設 quick 3 ms／gain 3 ms／其他 10 ms）
 - int16 × (1/2048) 單一 pass 寫成 complex64；抽樣估計削波比例
 """
 
@@ -68,11 +68,13 @@ class BladeRFSource(FrameSource):
         self._serial = settings["source"]["serial"] or None
 
         self._quick_tunes: dict[int, object] = {}
+        self._profile = rp.RxProfile.from_settings(rf)
+        self._stream = self._profile.stream
         self._cur = {"sr": None, "bw": None, "fc": None, "gain": None}
         self._enabled = False
         self._needs_drain = False
-        self._drain_settle_ms = rp.RETUNE_SETTLE_MS
-        self._num_samples = rp.calc_num_samples(rp.SAMPLE_RATE_HZ, rp.CAPTURE_DURATION_S)
+        self._drain_settle_ms = self._stream["settle_ms"]
+        self._num_samples = self._profile.num_samples
         self._rx_buffer = bytearray(self._num_samples * 4)
         self._raw_i16 = np.frombuffer(self._rx_buffer, dtype=np.int16)
         self._drain_buffer = bytearray(0)
@@ -104,7 +106,7 @@ class BladeRFSource(FrameSource):
 
     def _setup(self) -> None:
         bl = self._bl
-        self._rx = self._dev.Channel(bl.CHANNEL_RX(0))
+        self._rx = self._dev.Channel(bl.CHANNEL_RX(self._profile.antenna))
         self._rx.gain_mode = bl.GainMode.Manual
         self._configure_stream()
         self._info = self._read_device_info()
@@ -117,10 +119,10 @@ class BladeRFSource(FrameSource):
         self._dev.sync_config(
             layout=bl.ChannelLayout.RX_X1,
             fmt=bl.Format.SC16_Q11,
-            num_buffers=rp.SYNC_NUM_BUFFERS,
-            buffer_size=rp.SYNC_BUFFER_SIZE,
-            num_transfers=rp.SYNC_NUM_TRANSFERS,
-            stream_timeout=rp.SYNC_STREAM_TIMEOUT_MS,
+            num_buffers=self._stream["num_buffers"],
+            buffer_size=self._stream["buffer_size"],
+            num_transfers=self._stream["num_transfers"],
+            stream_timeout=self._stream["timeout_ms"],
         )
 
     def close(self) -> None:
@@ -207,7 +209,7 @@ class BladeRFSource(FrameSource):
 
     def _apply(self, fc_mhz: float, gain: int, timings: dict) -> str | None:
         perf = time.perf_counter
-        sr, bw = int(rp.SAMPLE_RATE_HZ), int(rp.BANDWIDTH_HZ)
+        sr, bw = int(self._profile.sample_rate_hz), int(self._profile.bandwidth_hz)
         fc = rp.mhz_to_hz(fc_mhz)
         retune_kind = None
         if self._cur["sr"] != sr:
@@ -216,14 +218,14 @@ class BladeRFSource(FrameSource):
             timings["rf.setup"] = timings.get("rf.setup", 0.0) + perf() - t0
             self._cur["sr"] = sr
             if self._enabled:
-                self._mark_drain(rp.RETUNE_SETTLE_MS)
+                self._mark_drain(self._stream["settle_ms"])
         if self._cur["bw"] != bw:
             t0 = perf()
             self._rx.bandwidth = bw
             timings["rf.setup"] = timings.get("rf.setup", 0.0) + perf() - t0
             self._cur["bw"] = bw
             if self._enabled:
-                self._mark_drain(rp.RETUNE_SETTLE_MS)
+                self._mark_drain(self._stream["settle_ms"])
         if self._cur["fc"] != fc:
             t0 = perf()
             qt = self._quick_tunes.get(fc)
@@ -233,13 +235,13 @@ class BladeRFSource(FrameSource):
                 self._bl._check_error(err)
                 timings["rf.retune"] = perf() - t0
                 retune_kind = "quick"
-                settle = rp.QUICK_RETUNE_SETTLE_MS
+                settle = self._stream["quick_settle_ms"]
                 self._counts["retune_quick"] += 1
             else:
                 self._rx.frequency = fc
                 timings["rf.retune"] = perf() - t0
                 retune_kind = "full"
-                settle = rp.RETUNE_SETTLE_MS
+                settle = self._stream["settle_ms"]
                 self._counts["retune_full"] += 1
             self._cur["fc"] = fc
             if self._enabled:
@@ -250,13 +252,13 @@ class BladeRFSource(FrameSource):
             timings["rf.gain"] = perf() - t0
             self._cur["gain"] = gain
             if self._enabled:
-                self._mark_drain(rp.GAIN_SETTLE_MS)
+                self._mark_drain(self._stream["gain_settle_ms"])
         if not self._enabled:
             t0 = perf()
             self._rx.enable = True
             self._enabled = True
             timings["rf.setup"] = timings.get("rf.setup", 0.0) + perf() - t0
-            self._mark_drain(rp.RETUNE_SETTLE_MS)
+            self._mark_drain(self._stream["settle_ms"])
         return retune_kind
 
     def _apply_rf(self, rf: dict) -> None:
@@ -292,7 +294,7 @@ class BladeRFSource(FrameSource):
             drain_n = 0
             if self._needs_drain:
                 t0 = perf()
-                drain_n = rp.calc_drain_num_samples(self._cur["sr"], self._drain_settle_ms)
+                drain_n = self._profile.drain_samples(self._drain_settle_ms)
                 if len(self._drain_buffer) < drain_n * 4:
                     self._drain_buffer = bytearray(drain_n * 4)
                 self._dev.sync_rx(self._drain_buffer, drain_n)
@@ -313,8 +315,8 @@ class BladeRFSource(FrameSource):
         now = self._poll_temperature()
         return Frame(
             seq=self._next_seq(), source=self.name,
-            center_freq_hz=fc_mhz * 1e6, sample_rate_hz=rp.SAMPLE_RATE_HZ,
-            bandwidth_hz=rp.BANDWIDTH_HZ, captured_at=now, capture_started=t_start,
+            center_freq_hz=fc_mhz * 1e6, sample_rate_hz=self._profile.sample_rate_hz,
+            bandwidth_hz=self._profile.bandwidth_hz, captured_at=now, capture_started=t_start,
             iq=iq, gain_db=self._gain, timings=timings,
             info={"clip_ratio": clip, "retune": retune_kind, "drain_samples": drain_n},
         )
@@ -342,6 +344,7 @@ class BladeRFSource(FrameSource):
         info["counts"] = dict(self._counts)
         info["frequencies_mhz"] = list(self._freqs_mhz)
         info["gain_db"] = self._gain
+        info["antenna"] = self._profile.antenna
         info["receive_mode"] = self._mode
         if self._mode == "quick":
             info["quick_tune_mode"] = self._qt_mode

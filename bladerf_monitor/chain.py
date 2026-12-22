@@ -6,6 +6,7 @@ import math
 
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, MAX_WIFI_CHANNELS
 from .device import grid_los_for
+from .receive import inherit, validate_environment
 from .recording import MAX_DURATION_S, distance
 
 MAX_STEPS = 32
@@ -213,6 +214,9 @@ _BUILDERS = {"iq": _iq_step, "stft": _stft_step, "sweep": _sweep_step, "decode":
              "record": _record_step, "wait": _wait_step}
 
 
+INHERITING = ("iq", "stft", "sweep", "decode")   # 可以沿用接收環境的步驟
+
+
 def validate_chain(chain: object) -> dict:
     """驗證並正規化任務鏈。
 
@@ -224,15 +228,22 @@ def validate_chain(chain: object) -> dict:
     steps = chain.get("steps")
     if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
         raise ValueError(f"任務鏈需有 1 到 {MAX_STEPS} 個步驟")
+    environment = validate_environment(chain["rx"]) if chain.get("rx") is not None else None
     out = []
     for index, step in enumerate(steps):
         if not isinstance(step, dict) or step.get("type") not in _BUILDERS:
             raise ValueError(f"步驟 {index + 1}：類型錯誤")
+        inherits = bool(step.get("inherit")) and step["type"] in INHERITING
         try:
+            if inherits:
+                if environment is None:
+                    raise ValueError("沿用接收環境，但任務串沒有設定接收環境")
+                step = inherit(step, environment)
             body = _BUILDERS[step["type"]](step)
         except ValueError as exc:
             raise ValueError(f"步驟 {index + 1}：{exc}") from exc
-        out.append({"type": step["type"], "enabled": bool(step.get("enabled", True)), **body})
+        out.append({"type": step["type"], "enabled": bool(step.get("enabled", True)), **body,
+                    **({"inherit": True} if inherits else {})})
     if not any(s["enabled"] for s in out):
         raise ValueError("至少要啟用一個步驟")
     loops = _integer(chain, "loops", 0, 1_000_000, 0, "循環次數")
@@ -242,4 +253,6 @@ def validate_chain(chain: object) -> dict:
         "loops": loops,
         "continue_on_error": bool(chain.get("continue_on_error", False)),
         "steps": out,
+        # 沒有接收環境的任務串（單一功能測試，或先前存的）維持原樣，串流與穩定時間用預設值
+        **({"rx": environment} if environment else {}),
     }

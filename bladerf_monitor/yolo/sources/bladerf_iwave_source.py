@@ -1,6 +1,6 @@
 """接收模式 iWaveRx 的 bladeRF 來源：換頻、增益與丟棄舊資料都交給 ``bladerf.iwave_rx.Receiver``。
 
-取樣率、樣本數、頻寬與 ``BladeRFSource``、``BladeRFStftSource`` 相同，後面的管線不必分辨是哪一種。
+接收設定與 ``BladeRFSource``、``BladeRFStftSource`` 相同（串流緩衝與穩定時間由 iWaveRx 自己管理），後面的管線不必分辨是哪一種。
 """
 
 from __future__ import annotations
@@ -35,13 +35,14 @@ def _iq_module():
 
 
 class BladeRFIwaveSource(BladeRFSource):
-    """IQ：只收 RX1，串流持續開啟。"""
+    """IQ：只收一支天線，串流持續開啟。"""
 
     def __init__(self, settings: dict, open_guard=None):
         super().__init__(settings, open_guard)
         self._iwave = None
         self._receiver = None
         self._bandwidth_hz = FULL_BANDWIDTH_HZ
+        self._signal = (self._profile.sample_rate_hz, self._profile.bandwidth_hz)     # 送給管線的資料的取樣率與頻寬
         self._counts = {"captures": 0, "lost": 0}
 
     def _module(self):
@@ -59,7 +60,7 @@ class BladeRFIwaveSource(BladeRFSource):
         self._receiver = self._iwave.Receiver(device=self._dev)
         # 沒有 set_bandwidth() 的版本固定 56 MHz：保留的範圍一樣是中心 ±25 MHz，只是濾波器的邊緣較遠
         adjustable = hasattr(self._iwave.Receiver, "set_bandwidth")
-        self._bandwidth_hz = int(rp.BANDWIDTH_HZ) if adjustable else FULL_BANDWIDTH_HZ
+        self._bandwidth_hz = int(self._profile.bandwidth_hz) if adjustable else FULL_BANDWIDTH_HZ
         self._info["rf_bandwidth_mhz"] = self._bandwidth_hz / 1e6
         self._start()
 
@@ -80,8 +81,10 @@ class BladeRFIwaveSource(BladeRFSource):
         super().close()
 
     def _capture_iq(self, frequency_hz: int, num_samples: int):
-        return self._receiver.capture_iq(frequency_hz, self._gain, num_samples, antenna=self._iwave.Antenna.RX1,
-                                         sample_rate_hz=int(rp.SAMPLE_RATE_HZ))
+        antennas = self._iwave.Antenna
+        return self._receiver.capture_iq(frequency_hz, self._gain, num_samples,
+                                         antenna=antennas.RX2 if self._profile.antenna else antennas.RX1,
+                                         sample_rate_hz=int(self._profile.sample_rate_hz))
 
     def _acquire(self, frequency_hz: int, timings: dict) -> tuple[dict, float] | None:
         """擷取一張，回傳 (``Frame`` 的資料欄位, 削波比例)；途中掉資料時是 None。"""
@@ -117,8 +120,8 @@ class BladeRFIwaveSource(BladeRFSource):
         self._counts["captures"] += 1
         return Frame(
             seq=self._next_seq(), source=self.name,
-            center_freq_hz=fc_mhz * 1e6, sample_rate_hz=rp.SAMPLE_RATE_HZ,
-            bandwidth_hz=rp.BANDWIDTH_HZ, captured_at=self._poll_temperature(), capture_started=t_start,
+            center_freq_hz=fc_mhz * 1e6, sample_rate_hz=self._signal[0],
+            bandwidth_hz=self._signal[1], captured_at=self._poll_temperature(), capture_started=t_start,
             gain_db=self._gain, timings=timings, info={"clip_ratio": clip, "retune": "iwave"}, **data,
         )
 
@@ -136,6 +139,8 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
     def __init__(self, settings: dict, open_guard=None):
         super().__init__(settings, open_guard)
         self._bins = int(settings["rf"]["stft_bins"])
+        self._frames = fpga.frame_count(self._profile.capture_s)
+        self._signal = (rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)     # FPGA 固定的規格
 
     def _module(self):
         return fpga._iwave_module()
@@ -149,7 +154,7 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
         self._bins = int(rf["stft_bins"])
 
     def _acquire(self, frequency_hz: int, timings: dict) -> tuple[dict, float] | None:
-        db = np.empty((fpga.FRAMES, self._bins), dtype=np.float32)
+        db = np.empty((self._frames, self._bins), dtype=np.float32)
         got = clipped = 0
         convert = 0.0
 
@@ -163,7 +168,7 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
             convert += time.perf_counter() - t0
 
         # 56 MHz 是預設值；沒有 set_bandwidth() 的版本改用其他頻寬時，每張要多花約 80 ms
-        options = {"frames": fpga.FRAMES, "gain_db": self._gain, "channel": 0,
+        options = {"frames": self._frames, "gain_db": self._gain, "channel": self._profile.antenna,
                    "rf_bandwidth_hz": None if self._bandwidth_hz == FULL_BANDWIDTH_HZ else self._bandwidth_hz}
         t_start = time.perf_counter()
         try:
@@ -173,7 +178,7 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
                 self._receiver.capture_stft_chunks(frequency_hz, add, fpga.CHUNK_FRAMES, **options)
             else:
                 capture = self._receiver.capture_stft(frequency_hz, **options)
-                for i in range(0, fpga.FRAMES, fpga.CHUNK_FRAMES):
+                for i in range(0, self._frames, fpga.CHUNK_FRAMES):
                     part = slice(i, i + fpga.CHUNK_FRAMES)
                     add(SimpleNamespace(bins=capture.bins[part], clip_count=capture.clip_count[part],
                                         db_offset=capture.db_offset))
@@ -184,8 +189,8 @@ class BladeRFIwaveStftSource(BladeRFIwaveSource):
         finally:
             timings["rf.iwave"] = time.perf_counter() - t_start - convert
             timings["rf.stft_db"] = convert
-        clip = clipped / fpga.CLIP_COMPONENTS
-        return {"spectrogram_db": db, "spectrogram_params": fpga.spectrogram_params(self._bins)}, clip
+        clip = clipped / fpga.clip_components(self._frames)
+        return {"spectrogram_db": db, "spectrogram_params": fpga.spectrogram_params(self._bins, self._frames)}, clip
 
     def describe(self) -> dict:
         info = super().describe()

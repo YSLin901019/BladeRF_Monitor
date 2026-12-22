@@ -27,9 +27,7 @@ WINDOW_SIZE = 384
 HOP = 268
 KAISER_BETA = 5.0
 NATIVE_BINS = 416
-FRAMES = 3514                                        # 與 IQ 來源一次擷取的幀數相同
-SPAN_SAMPLES = (FRAMES - 1) * HOP + WINDOW_SIZE      # 這些幀涵蓋的樣本數
-CLIP_COMPONENTS = FRAMES * HOP * 2                   # 每張檢查削波的 I、Q 個數
+FRAMES = 3514                                        # 預設的擷取長度有這麼多幀，與 IQ 來源相同
 DB_PER_CODE = 10 * math.log10(2) / 1024
 
 RECEIVE_TIMEOUT_S = 1.0
@@ -38,6 +36,21 @@ LIBRARY_HINT = ("目前載入的 libbladeRF／Python binding 不是時頻圖版�
                 "「改用其他 libbladeRF」切換到標示「時頻圖版」的那一份，"
                 "或以 ./run.sh --lib <安裝前綴> 啟動")
 IMAGE_HINT = "請載入 iwave_rx_stft-v1.0.3-xA4.rbf（bladeRF-cli -l <檔案>）"
+
+
+def frame_count(capture_s: float) -> int:
+    """這個擷取長度的幀數，與 IQ 來源以相同的長度算出來的一樣多。"""
+    return max(1, (rp.calc_num_samples(rp.SAMPLE_RATE_HZ, capture_s) - WINDOW_SIZE) // HOP + 1)
+
+
+def span_samples(frames: int) -> int:
+    """這些幀涵蓋的樣本數。"""
+    return (frames - 1) * HOP + WINDOW_SIZE
+
+
+def clip_components(frames: int) -> int:
+    """每張檢查削波的 I、Q 個數。"""
+    return frames * HOP * 2
 
 
 def _iwave_module():
@@ -79,17 +92,17 @@ def spectrogram_db(values: np.ndarray, db_offset: float, bins: int) -> np.ndarra
     return db if bins == NATIVE_BINS else to_main_system_bins(db)
 
 
-def spectrogram_params(bins: int) -> dict:
+def spectrogram_params(bins: int, frames: int = FRAMES) -> dict:
     return {"fft_size": FFT_SIZE if bins == NATIVE_BINS else WINDOW_SIZE, "window_size": WINDOW_SIZE, "hop": HOP,
-            "window": "kaiser", "kaiser_beta": KAISER_BETA, "num_samples": SPAN_SAMPLES}
+            "window": "kaiser", "kaiser_beta": KAISER_BETA, "num_samples": span_samples(frames)}
 
 
-def stft_geometry(bins: int) -> dict:
+def stft_geometry(bins: int, frames: int = FRAMES) -> dict:
     """FPGA 時頻圖的尺寸與解析度，欄位與 ``dsp.stft.geometry`` 相同。"""
-    geo = geometry(StftParams(), SPAN_SAMPLES, rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)   # 預設參數與 FPGA 相同
+    geo = geometry(StftParams(), span_samples(frames), rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)   # 預設參數與 FPGA 相同
     if bins == NATIVE_BINS:
         start = (FFT_SIZE - NATIVE_BINS) // 2
-        geo.update(fft_size=FFT_SIZE, freq_bins=bins, shape=[FRAMES, bins], crop_start=start, crop_stop=FFT_SIZE - start,
+        geo.update(fft_size=FFT_SIZE, freq_bins=bins, shape=[frames, bins], crop_start=start, crop_stop=FFT_SIZE - start,
                    freq_res_hz=rp.SAMPLE_RATE_HZ / FFT_SIZE)
     return geo
 
@@ -114,6 +127,7 @@ class BladeRFStftSource(BladeRFSource):
     def __init__(self, settings: dict, open_guard=None):
         super().__init__(settings, open_guard)
         self._bins = int(settings["rf"]["stft_bins"])
+        self._frames = frame_count(self._profile.capture_s)
         self._iwave = None
         self._reader = None
         self._meta = None
@@ -129,10 +143,11 @@ class BladeRFStftSource(BladeRFSource):
         if not image.supported:
             version = ".".join(map(str, image.version))
             raise SourceError(f"板子上的 FPGA（{version}）不是時頻圖影像。{IMAGE_HINT}")
-        # 這一次擷取提供影像的 dB 換算常數，並把 STFT 輸入選在 RX1
+        # 這一次擷取提供影像的 dB 換算常數，並選好 STFT 用哪支天線
         receiver = self._iwave.Receiver(device=self._dev)
         try:
-            self._db_offset = receiver.capture_stft(rp.mhz_to_hz(self._freqs_mhz[0]), frames=1).db_offset
+            self._db_offset = receiver.capture_stft(rp.mhz_to_hz(self._freqs_mhz[0]), frames=1,
+                                                    **({"channel": 1} if self._profile.antenna else {})).db_offset
         finally:
             receiver.close()
         self._meta = self._bl.ffi.new("struct bladerf_metadata *")
@@ -142,8 +157,10 @@ class BladeRFStftSource(BladeRFSource):
     def _configure_stream(self) -> None:
         bl = self._bl
         self._dev.set_rx_mux(RX_MUX_STFT)
-        self._dev.sync_config(layout=bl.ChannelLayout.RX_X1, fmt=bl.Format.SC16_Q11_META,
-                              stream_timeout=rp.SYNC_STREAM_TIMEOUT_MS, **STREAM_CONFIG)
+        # RX2 要兩個接收通道都啟用；雙通道的串流啟用 RX1 就會兩個一起啟動（與 device.py 相同）
+        layouts = bl.ChannelLayout
+        self._dev.sync_config(layout=layouts.RX_X2 if self._profile.antenna else layouts.RX_X1,
+                              fmt=bl.Format.SC16_Q11_META, stream_timeout=self._stream["timeout_ms"], **STREAM_CONFIG)
 
     def close(self) -> None:
         reader, self._reader = self._reader, None
@@ -156,7 +173,7 @@ class BladeRFStftSource(BladeRFSource):
 
     def _read_words(self, buffer: np.ndarray) -> int:
         self._meta.flags = META_FLAG_RX_NOW
-        self._dev.sync_rx(buffer, buffer.size, rp.SYNC_STREAM_TIMEOUT_MS, self._meta)
+        self._dev.sync_rx(buffer, buffer.size, self._stream["timeout_ms"], self._meta)
         return self._meta.actual_count
 
     def _timestamp(self) -> int:
@@ -165,16 +182,16 @@ class BladeRFStftSource(BladeRFSource):
         return int(value[0])
 
     def _receive(self, first_timestamp: int, timings: dict) -> tuple[np.ndarray, float]:
-        """從 ``first_timestamp`` 起收連續的 FRAMES 張 frame，回傳 (dB, 削波比例)；途中遺失就從後面重新收。"""
+        """從 ``first_timestamp`` 起收連續的 ``_frames`` 張 frame，回傳 (dB, 削波比例)；途中遺失就從後面重新收。"""
         perf = time.perf_counter
-        db = np.empty((FRAMES, self._bins), dtype=np.float32)
+        db = np.empty((self._frames, self._bins), dtype=np.float32)
         got = clipped = following = 0
         convert = 0.0
         t_start = t_first = perf()
-        while got < FRAMES:
+        while got < self._frames:
             if perf() - t_start > RECEIVE_TIMEOUT_S:
                 raise SourceError(f"FPGA 時頻圖持續遺失 frame，{RECEIVE_TIMEOUT_S:g} 秒內收不到連續的一張")
-            frames = self._reader.read(min(CHUNK_FRAMES, FRAMES - got))
+            frames = self._reader.read(min(CHUNK_FRAMES, self._frames - got))
             if got == 0:
                 frames = frames[timestamps(frames) >= first_timestamp]
             if not len(frames):
@@ -194,7 +211,7 @@ class BladeRFStftSource(BladeRFSource):
         timings["rf.drain"] = t_first - t_start
         timings["rf.stft"] = perf() - t_first - convert
         timings["rf.stft_db"] = convert
-        return db, clipped / CLIP_COMPONENTS
+        return db, clipped / clip_components(self._frames)
 
     def _apply_rf(self, rf: dict) -> None:
         super()._apply_rf(rf)
@@ -226,7 +243,7 @@ class BladeRFStftSource(BladeRFSource):
             center_freq_hz=fc_mhz * 1e6, sample_rate_hz=rp.SAMPLE_RATE_HZ,
             bandwidth_hz=rp.BANDWIDTH_HZ, captured_at=now, capture_started=t_start,
             spectrogram_db=db, gain_db=self._gain,
-            spectrogram_params=spectrogram_params(self._bins),
+            spectrogram_params=spectrogram_params(self._bins, self._frames),
             timings=timings, info={"clip_ratio": clip_ratio, "retune": retune_kind},
         )
 

@@ -20,6 +20,7 @@ from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, valid
 from .decode import DECODE_BANDS
 from .lab import Lab, validate_recipe
 from .library import Libraries
+from .receive import BUFFER_SIZES, DEFAULT_ENVIRONMENT
 from .recording import RecordingStore
 from .session import Session
 from .versions import Versions
@@ -36,6 +37,7 @@ STATIC_FILES = {
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
     "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
+    "/perf.js": ("perf.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/yolo.js": ("yolo.js", "text/javascript; charset=utf-8"),
     "/yolo-help.js": ("yolo-help.js", "text/javascript; charset=utf-8"),
@@ -76,7 +78,7 @@ class Monitor:
         self._yolo = None  # 第一次用到才建立
         self._yolo_lock = threading.Lock()
         self._history_lock = threading.Lock()
-        self._sampler = system.SysSampler()
+        self._load = system.LoadRecorder(self._probe_board)
         self._host = system.host_info()
         self.fpga_table = fpga.load_table()
         self.bench = Bench(presets_path.with_name("bench.json"))
@@ -114,6 +116,7 @@ class Monitor:
                 session = self._session_factory(serial)
                 session.on_finish = self.add_history
                 session.recordings = self.recordings
+                session.host_usage = self._load.usage
                 self._sessions[serial] = session
             return self._sessions[serial]
 
@@ -230,7 +233,16 @@ class Monitor:
             self.next_library = prefix
         return {"instance": self.libraries.instance}
 
+    def _probe_board(self) -> dict:
+        """只看已經讀到的裝置狀態，不碰硬體。"""
+        for session in list(self._sessions.values()):
+            temperature = (session.telemetry or {}).get("rfic_temp_c")
+            if temperature is not None and not session.lent_to:
+                return {"rfic": round(temperature, 1)}
+        return {}
+
     def close(self) -> None:
+        self._load.close()
         self.versions.close()
         self.lab.stop(wait=15)
         if self._yolo is not None:
@@ -241,10 +253,11 @@ class Monitor:
             except Exception:
                 logger.exception("failed to close %s", serial)
 
-    def system(self) -> dict:
+    def system(self, since: float = 0.0) -> dict:
         return {
             "host": self._host,
-            "load": self._sampler.sample(),
+            "load": self._load.latest(),
+            "loads": self._load.since(since),
             "yolo": self.yolo_state(),
             "versions_running": self.versions.running,
             "software": {**system.software_versions(), "monitor": __version__,
@@ -382,9 +395,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/presets":
             return {"presets": monitor.presets(), "default": DEFAULT_CHAIN,
                     "default_iwave": DEFAULT_IWAVE_CHAIN, "default_stft": DEFAULT_STFT_CHAIN,
-                    "bands": DECODE_BANDS}
+                    "bands": DECODE_BANDS, "environment": DEFAULT_ENVIRONMENT, "buffer_sizes": BUFFER_SIZES}
         if path == "/api/system":
-            return monitor.system()
+            return monitor.system(_first(query, "since", float, 0.0))
         if path == "/api/history":
             return {"runs": monitor.history()}
         if path == "/api/fpga":

@@ -12,14 +12,17 @@ import logging
 import re
 from pathlib import Path
 
+from .. import receive
 from . import rf_profile
+from .dsp.stft import crop_range
 from .dsp.windows import WINDOW_NAMES
 
 logger = logging.getLogger("bladerf_monitor.yolo.config")
 
 SOURCE_TYPES = ("bladerf", "bladerf_stft", "synthetic", "iq_file", "spectrogram_file")
 HARDWARE_SOURCES = ("bladerf", "bladerf_stft")   # 會自己開啟 bladeRF 的來源
-RECEIVE_MODES = ("iwave", "quick", "normal")     # iWaveRx、quick tune、一般換頻
+RECEIVE_MODES = receive.RECEIVE_MODES
+IWAVE_RATES_MSPS = (76.8, 61.44)
 QUICK_TUNE_MODES = ("list", "grid")
 IWAVE_GAIN_MIN_DB = 0
 STFT_BINS = (312, 416)
@@ -42,6 +45,12 @@ DEFAULT_SETTINGS: dict = {
         "receive_mode": "quick",  # 見 RECEIVE_MODES
         "quick_tune": "list",   # 接收模式是 quick 時預載哪些頻點
         "stft_bins": 312,       # FPGA 時頻圖的頻率 bin：312 = 內插到 160 kHz 格點，416 = FPGA 原始輸出
+        # 以下是接收環境；取樣率、頻寬、擷取長度改了時頻圖的形狀會跟著變，模型要用相同的設定訓練才準
+        "antenna": 0,           # 0 = RX1、1 = RX2
+        "sample_rate_msps": rf_profile.SAMPLE_RATE_HZ / 1e6,
+        "bandwidth_mhz": rf_profile.BANDWIDTH_HZ / 1e6,
+        "capture_ms": round(rf_profile.CAPTURE_DURATION_S * 1e3, 6),
+        **rf_profile.STREAM,    # 緩衝區、USB 傳輸與穩定時間；iWaveRx 自己管理，不看這些
     },
     "spectrogram": {
         "fft_size": 384,
@@ -76,7 +85,8 @@ DEFAULT_SETTINGS: dict = {
 RESTART_KEYS = {
     ("source", "type"), ("source", "file"), ("source", "serial"),
     ("source", "pipelined"), ("source", "queue_depth"), ("source", "realtime"),
-    ("rf", "receive_mode"), ("rf", "quick_tune"), ("model", "path"), ("model", "class_names"),
+    ("rf", "receive_mode"), ("rf", "quick_tune"), ("rf", "antenna"), ("rf", "sample_rate_msps"), ("rf", "bandwidth_mhz"),
+    ("rf", "capture_ms"), *(("rf", key) for key in receive.STREAM_FIELDS), ("model", "path"), ("model", "class_names"),
     ("runtime", "acq_cpus"), ("runtime", "proc_cpus"),
 }
 
@@ -173,6 +183,19 @@ def _validate_field(section: str, key: str, value, allowed_models: set[str] | No
             return _choice(value, QUICK_TUNE_MODES, "quick tune 模式")
         if key == "stft_bins":
             return _choice(_number(value, 1, 4096, "頻率 bin 數", integer=True), STFT_BINS, "頻率 bin 數")
+        if key == "antenna":
+            return _choice(_number(value, 0, 1, "天線", integer=True), (0, 1), "天線")
+        if key == "sample_rate_msps":
+            return _number(value, 0.521, 76.8, "取樣率 (MS/s)")
+        if key == "bandwidth_mhz":
+            return _number(value, 0.2, 56, "頻寬 (MHz)")
+        if key == "capture_ms":
+            return _number(value, 0.5, 100, "擷取長度 (ms)")
+        if key in receive.STREAM_FIELDS:
+            try:
+                return receive.stream_field(key, value)
+            except ValueError as exc:
+                raise SettingsError(str(exc)) from None
     elif section == "spectrogram":
         if key == "fft_size":
             return _number(value, 16, 16384, "FFT size", integer=True)
@@ -244,16 +267,39 @@ def merge_settings(current: dict, patch: dict, *, allowed_models: set[str] | Non
 
 
 def _cross_check(settings: dict) -> None:
+    _check_rf(settings)
     sp = settings["spectrogram"]
     hop = int(sp["fft_size"] * (1 - sp["overlap"]))
     if hop < 1:
         raise SettingsError("overlap 太大：hop 會小於 1 個樣本")
-    bins = sp["fft_size"] - 2 * _crop_start(sp["fft_size"])
+    profile = rf_profile.RxProfile.from_settings(settings["rf"])
+    if settings["source"]["type"] == "bladerf_stft":      # FPGA 固定的規格，不看下面的 STFT 設定
+        return
+    start, stop = crop_range(sp["fft_size"], profile.sample_rate_hz, profile.bandwidth_hz)
+    bins = stop - start
     if bins < 4:
         raise SettingsError("FFT size 太小：裁切後頻率 bin 少於 4")
-    n = rf_profile.calc_num_samples(rf_profile.SAMPLE_RATE_HZ, rf_profile.CAPTURE_DURATION_S)
-    if sp["fft_size"] > n:
+    if sp["fft_size"] > profile.num_samples:
         raise SettingsError("FFT size 大於單次擷取樣本數")
+
+
+def _check_rf(settings: dict) -> None:
+    rf = settings["rf"]
+    try:
+        receive.check_stream(rf)
+        rf_profile.RxProfile.from_settings(rf).num_samples
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
+    if settings["source"]["type"] == "bladerf_stft":      # FPGA 固定 61.44 MS/s，不看取樣率
+        return
+    if rf["bandwidth_mhz"] > rf["sample_rate_msps"]:
+        raise SettingsError(f"頻寬 {rf['bandwidth_mhz']:g} MHz 不能大於取樣率 {rf['sample_rate_msps']:g} MS/s")
+    if settings["source"]["type"] == "bladerf":
+        if rf["receive_mode"] == "iwave":
+            if rf["sample_rate_msps"] not in IWAVE_RATES_MSPS:
+                raise SettingsError("接收模式 iWaveRx 的取樣率只能是 76.8 或 61.44 MS/s")
+        elif rf["sample_rate_msps"] > 61.44:
+            raise SettingsError("quick tune 與一般換頻的取樣率最高 61.44 MS/s")
 
 
 def _check_receive_mode(settings: dict) -> None:
@@ -262,11 +308,6 @@ def _check_receive_mode(settings: dict) -> None:
             and rf["gain_db"] < IWAVE_GAIN_MIN_DB):
         raise SettingsError(f"接收模式 iWaveRx 的增益須介於 {IWAVE_GAIN_MIN_DB} 與 {rf_profile.GAIN_MAX_DB} dB，"
                             f"目前是 {rf['gain_db']} dB")
-
-
-def _crop_start(fft_size: int) -> int:
-    import math
-    return math.ceil(0.5 * (1 - rf_profile.BANDWIDTH_HZ / rf_profile.SAMPLE_RATE_HZ) * fft_size)
 
 
 def needs_restart(changed: set[tuple[str, str]]) -> bool:
@@ -302,6 +343,12 @@ def load_settings(path: Path) -> dict:
                 settings[section][key] = _validate_field(section, key, value, None, None)
             except SettingsError as exc:
                 logger.warning("設定 %s.%s 無效（%s），改用預設值", section, key, exc)
+    try:
+        _check_rf(settings)
+    except SettingsError as exc:
+        logger.warning("已儲存的接收設定無效（%s），改用預設值", exc)
+        settings["rf"].update({k: v for k, v in defaults()["rf"].items()
+                               if k in receive.STREAM_FIELDS or k in ("sample_rate_msps", "bandwidth_mhz", "capture_ms")})
     try:
         _cross_check(settings)
     except SettingsError as exc:

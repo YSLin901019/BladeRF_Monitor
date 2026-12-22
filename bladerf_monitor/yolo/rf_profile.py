@@ -1,12 +1,17 @@
 """YOLO 的 bladeRF 擷取設定：取樣率、頻寬、擷取長度、串流參數、穩定時間與預設頻點。
 
+這裡的常數是預設值；實際使用的是 ``RxProfile``，由 ``settings["rf"]`` 產生。
+
 改取樣率、頻寬或長度會改變時頻圖的形狀，模型要用相同的設定訓練才有意義。
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Iterable
+
+from ..receive import BUFFER_SIZES, DEFAULT_STREAM, STREAM_FIELDS
 
 # ── RF 參數────────────────────────────────
 SAMPLE_RATE_HZ = 61.44e6
@@ -17,14 +22,10 @@ GAIN_MIN_DB = -15
 GAIN_MAX_DB = 60
 
 # ── bladeRF sync stream ────────────────────────────────────
-SYNC_NUM_BUFFERS = 16
-SYNC_BUFFER_SIZE = 8192
-SYNC_NUM_TRANSFERS = 8
-SYNC_STREAM_TIMEOUT_MS = 5000
-
-RETUNE_SETTLE_MS = 10.0        # 改取樣率／頻寬、一般換頻、新建串流
-QUICK_RETUNE_SETTLE_MS = 3.0   # quick tune 換頻
-GAIN_SETTLE_MS = 3.0           # 只改增益
+STREAM = {**DEFAULT_STREAM, "timeout_ms": 5000}    # 緩衝區、USB 傳輸與穩定時間，各欄位見 receive.STREAM_FIELDS
+SYNC_NUM_BUFFERS = STREAM["num_buffers"]
+SYNC_BUFFER_SIZE = STREAM["buffer_size"]           # 擷取長度也對齊到這個大小
+RETUNE_SETTLE_MS = STREAM["settle_ms"]             # 改取樣率／頻寬、一般換頻、新建串流
 
 IQ_SCALE = 1.0 / 2048.0        # SC16_Q11 (±2048) → ±1.0
 CLIP_THRESHOLD_I16 = 1900
@@ -59,13 +60,37 @@ def calc_num_samples(sample_rate: float, duration_s: float) -> int:
     return aligned
 
 
-def calc_drain_num_samples(sample_rate: float, settle_ms: float = RETUNE_SETTLE_MS) -> int:
+def calc_drain_num_samples(sample_rate: float, settle_ms: float = RETUNE_SETTLE_MS,
+                           num_buffers: int = SYNC_NUM_BUFFERS, buffer_size: int = SYNC_BUFFER_SIZE) -> int:
     """參數變更後需丟棄的樣本數：整個 host ring backlog + settle 區間，向上對齊。"""
     sr = int(sample_rate)
     if sr <= 0:
         raise ValueError(f"sample_rate 必須為正數，收到 {sample_rate}")
-    required = SYNC_NUM_BUFFERS * SYNC_BUFFER_SIZE + math.ceil(sr * float(settle_ms) / 1000.0)
-    return ((required + SYNC_BUFFER_SIZE - 1) // SYNC_BUFFER_SIZE) * SYNC_BUFFER_SIZE
+    required = num_buffers * buffer_size + math.ceil(sr * float(settle_ms) / 1000.0)
+    return ((required + buffer_size - 1) // buffer_size) * buffer_size
+
+
+@dataclass(frozen=True)
+class RxProfile:
+    """一組接收設定。FPGA 時頻圖的取樣率與保留的頻寬是固定的，那個來源不看這兩項。"""
+
+    sample_rate_hz: float
+    bandwidth_hz: float
+    capture_s: float
+    antenna: int
+    stream: dict
+
+    @classmethod
+    def from_settings(cls, rf: dict) -> RxProfile:
+        return cls(rf["sample_rate_msps"] * 1e6, rf["bandwidth_mhz"] * 1e6, rf["capture_ms"] / 1e3, rf["antenna"],
+                   {key: rf[key] for key in STREAM_FIELDS})
+
+    @property
+    def num_samples(self) -> int:
+        return calc_num_samples(self.sample_rate_hz, self.capture_s)
+
+    def drain_samples(self, settle_ms: float) -> int:
+        return calc_drain_num_samples(self.sample_rate_hz, settle_ms, self.stream["num_buffers"], self.stream["buffer_size"])
 
 
 def build_preload_frequencies_hz(mode: str, frequencies_mhz: Iterable[float]) -> list[int]:
@@ -98,7 +123,7 @@ def build_preload_frequencies_hz(mode: str, frequencies_mhz: Iterable[float]) ->
 
 
 def profile_summary() -> dict:
-    """給前端顯示的固定 RF 參數。"""
+    """給前端顯示的預設接收參數，也就是模型訓練時的設定。"""
     n = calc_num_samples(SAMPLE_RATE_HZ, CAPTURE_DURATION_S)
     return {
         "sample_rate_hz": SAMPLE_RATE_HZ,
@@ -108,18 +133,8 @@ def profile_summary() -> dict:
         "actual_duration_s": n / SAMPLE_RATE_HZ,
         "default_gain_db": DEFAULT_GAIN_DB,
         "gain_range_db": [GAIN_MIN_DB, GAIN_MAX_DB],
-        "sync": {
-            "num_buffers": SYNC_NUM_BUFFERS,
-            "buffer_size": SYNC_BUFFER_SIZE,
-            "num_transfers": SYNC_NUM_TRANSFERS,
-            "timeout_ms": SYNC_STREAM_TIMEOUT_MS,
-            "format": "SC16_Q11",
-        },
-        "settle_ms": {
-            "retune_full": RETUNE_SETTLE_MS,
-            "retune_quick": QUICK_RETUNE_SETTLE_MS,
-            "gain": GAIN_SETTLE_MS,
-        },
+        "stream": dict(STREAM),
+        "buffer_sizes": list(BUFFER_SIZES),
         "patrol_frequencies_mhz": list(YOLO_PATROL_FREQUENCIES_MHZ),
         "zc_frequencies_mhz": list(ZC_FREQUENCIES_MHZ),
         "quick_tune_grid_count": len(QUICK_TUNE_GRID_HZ),

@@ -11,6 +11,12 @@ RECENT_WINDOW = 200   # p95 取最近這麼多筆
 TIMELINE_LIMIT = 400  # 單一循環最多保留的時間軸事件
 RUN_LOG_LIMIT = 2000  # 逐次執行紀錄（速度趨勢圖與執行明細）
 
+# 正在收訊號的階段；兩個收訊階段之間的時間就是切換損失
+RECEIVING = frozenset({"IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收",
+                       "解碼停留", "錄製"})
+WAITING = "等待"                   # 任務串自己安排的停頓，不算損失
+EMBEDDED = "擷取內的換頻與對時"      # 收訊階段比訊號長度多花的時間
+
 
 class _Stage:
     __slots__ = ("count", "total", "last", "min", "max", "recent")
@@ -45,6 +51,68 @@ class _Stage:
         }
 
 
+class Switch:
+    """一種切換（從哪個步驟到哪個步驟）的損失。"""
+
+    __slots__ = ("loss", "first", "wait", "parts")
+
+    def __init__(self) -> None:
+        self.loss = _Stage()
+        self.first = 0.0
+        self.wait = 0.0
+        self.parts: dict[str, float] = {}
+
+    def add(self, seconds: float, wait: float, parts: list[tuple[str, float]]) -> None:
+        if not self.loss.count:
+            self.first = seconds
+        self.loss.add(seconds)
+        self.wait += wait
+        for stage, value in parts:
+            self.parts[stage] = self.parts.get(stage, 0.0) + value
+
+    def row(self) -> dict:
+        count = self.loss.count
+        rest = self.loss.total - self.first
+        return {**self.loss.row(), "first_ms": self.first * 1e3,
+                "repeat_ms": rest / (count - 1) * 1e3 if count > 1 else None,
+                "wait_ms": self.wait / count * 1e3,
+                "parts": {stage: value / count * 1e3 for stage, value in self.parts.items()}}
+
+
+class Cycle:
+    """循環內的時間分配（一個循環，或多個循環的合計）。"""
+
+    __slots__ = ("count", "wall", "receive", "wait", "parts")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.wall = self.receive = self.wait = 0.0
+        self.parts: dict[tuple[int, str], float] = {}
+
+    def spend(self, step: float, stage: str, seconds: float) -> None:
+        self.parts[(step, stage)] = self.parts.get((step, stage), 0.0) + seconds
+
+    def add(self, other: Cycle) -> None:
+        self.count += other.count
+        for name in ("wall", "receive", "wait"):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+        for (step, stage), value in other.parts.items():
+            self.spend(step, stage, value)
+
+    def row(self) -> dict:
+        n = max(self.count, 1)
+        return {
+            "wall_ms": self.wall / n * 1e3,
+            "receive_ms": self.receive / n * 1e3,
+            "wait_ms": self.wait / n * 1e3,
+            "loss_ms": (self.wall - self.receive - self.wait) / n * 1e3,
+            # 不在任何階段內的時間
+            "other_ms": max(0.0, self.wall - sum(self.parts.values())) / n * 1e3,
+            "parts": [{"step": step, "stage": stage, "ms": value / n * 1e3}
+                      for (step, stage), value in sorted(self.parts.items(), key=lambda item: item[0][0])],
+        }
+
+
 class Stats:
     """以 ``(step, stage)`` 為鍵的耗時統計，加上每個任務步驟的速度累計。
 
@@ -68,12 +136,65 @@ class Stats:
             self._timeline: list[dict] = []
             self._last_timeline: list[dict] = []
             self._cycle_started = time.perf_counter()
+            self._switches: dict[tuple[int, int, bool], Switch] = {}
+            self._cycle = Cycle()
+            self._last_cycle: Cycle | None = None
+            self._cycles = Cycle()
+            self._air: float | None = None
+            self._forget_receive()
+
+    def _forget_receive(self) -> None:
+        self._received: tuple[int, float] | None = None    # 最近一次收訊的 (步驟, 結束時間)
+        self._between: list[tuple[str, float]] = []        # 之後到現在的階段
+        self._same_run = False
+
+    def begin_step(self, step: int, air_s: float | None = None) -> None:
+        """開始執行一個步驟。air_s 是每次收訊涵蓋的訊號長度；階段比它長的部分是換頻與對時，不知道就省略。"""
+        with self._lock:
+            self._air = air_s
+            self._same_run = False
+
+    def interrupt(self) -> None:
+        """步驟失敗：下一次收訊前的時間是在處理錯誤，不算切換損失。"""
+        with self._lock:
+            self._forget_receive()
+
+    def _track(self, step: int, stage: str, seconds: float, started: float) -> None:
+        if stage not in RECEIVING:
+            self._cycle.spend(step, stage, seconds)
+            if stage == WAITING:
+                self._cycle.wait += seconds
+            self._between.append((stage, seconds))
+            return
+        embedded = max(0.0, seconds - self._air) if self._air else 0.0
+        self._cycle.receive += seconds - embedded
+        self._cycle.spend(step, stage, seconds - embedded)
+        if embedded:
+            self._cycle.spend(step, EMBEDDED, embedded)
+        if self._received is not None:
+            source, ended = self._received
+            gap = max(0.0, started - ended)
+            wait = sum(value for name, value in self._between if name == WAITING)
+            parts = [item for item in self._between if item[0] != WAITING]
+            rest = gap - wait - sum(value for _, value in parts)
+            if embedded:
+                parts.append((EMBEDDED, embedded))
+            if rest > 0:
+                parts.append(("其他", rest))
+            self._switches.setdefault((source, step, self._same_run), Switch()).add(
+                max(0.0, gap - wait) + embedded, wait, parts)
+        self._received = (step, started + seconds)
+        self._between = []
+        self._same_run = True
 
     def record(self, step: int, stage: str, seconds: float, started: float | None = None) -> None:
         """記錄一筆耗時；``started`` (perf_counter) 有給才放進循環時間軸。"""
         with self._lock:
             self._stages.setdefault((step, stage), _Stage()).add(seconds)
-            if started is not None and len(self._timeline) < TIMELINE_LIMIT:
+            if started is None:
+                return
+            self._track(step, stage, seconds, started)
+            if len(self._timeline) < TIMELINE_LIMIT:
                 self._timeline.append({
                     "step": step,
                     "stage": stage,
@@ -123,10 +244,16 @@ class Stats:
             self._log_run(step=step, kind=kind or "", cycle=cycle, **single)
 
     def add_cycle(self, cycle: int, wall_s: float) -> None:
-        """記錄一個完整循環（統計列「整個循環」加上逐次紀錄）。"""
+        """記錄一個完整循環（統計列「整個循環」、逐次紀錄與時間分配）。"""
         self.record(-1, "整個循環", wall_s)
         with self._lock:
-            self._log_run(step=-1, kind="cycle", cycle=cycle, wall_ms=wall_s * 1e3)
+            done, self._cycle = self._cycle, Cycle()
+            done.count, done.wall = 1, wall_s
+            self._last_cycle = done
+            self._cycles.add(done)
+            row = done.row()
+            self._log_run(step=-1, kind="cycle", cycle=cycle, wall_ms=wall_s * 1e3,
+                          **{key: row[key] for key in ("receive_ms", "wait_ms", "loss_ms")})
 
     def _log_run(self, **fields) -> None:
         self._run_seq += 1
@@ -139,6 +266,7 @@ class Stats:
     def start_cycle(self) -> None:
         with self._lock:
             self._timeline = []
+            self._cycle = Cycle()
             self._cycle_started = time.perf_counter()
 
     def end_cycle(self) -> None:
@@ -157,6 +285,11 @@ class Stats:
                 "steps": {str(k): _speeds(v) for k, v in self._steps.items()},
                 "kinds": {k: _speeds(v) for k, v in self._kinds.items()},
                 "timeline": list(self._last_timeline),
+                # same_run：同一次步驟執行之內的換頻或重複，不是換任務
+                "switches": [{"from": source, "to": target, "same_run": same, **data.row()}
+                             for (source, target, same), data in self._switches.items()],
+                "cycle": {"count": self._cycles.count, "average": self._cycles.row(), "last": self._last_cycle.row()}
+                if self._last_cycle else None,
             }
 
 
