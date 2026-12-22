@@ -1,8 +1,8 @@
 """bladeRF FPGA 時頻圖來源：直接收 v1.0.3 影像在 FPGA 內算好的 STFT。
 
 需要成對的時頻圖版：FPGA 影像 ``iwave_rx_stft-v1.0.3-xA4.rbf`` 與同版的 libbladeRF／Python binding。
-FPGA 固定為 61.44 MS/s、384 點 Kaiser β5、hop 268，與主系統預設相同；差別是補零到 512 點，
-每張 416 個 120 kHz 的 bin。主系統的模糊與縮放以 bin 為單位，頻點變密會改變 YOLO 的偵測結果
+FPGA 固定為 61.44 MS/s、384 點 Kaiser β5、hop 268，與 IQ 來源的預設相同；差別是補零到 512 點，
+每張 416 個 120 kHz 的 bin。前處理的模糊與縮放以 bin 為單位，頻點變密會改變 YOLO 的偵測結果
 （iWave_bladeRF2_rx_FPGA doc/memo/memo_stft_offload.md 第 11 節），所以預設內插回 312 個 160 kHz 的 bin。
 """
 
@@ -27,7 +27,7 @@ WINDOW_SIZE = 384
 HOP = 268
 KAISER_BETA = 5.0
 NATIVE_BINS = 416
-FRAMES = 3514                                        # 與主系統一次擷取的幀數相同
+FRAMES = 3514                                        # 與 IQ 來源一次擷取的幀數相同
 SPAN_SAMPLES = (FRAMES - 1) * HOP + WINDOW_SIZE      # 這些幀涵蓋的樣本數
 CLIP_COMPONENTS = FRAMES * HOP * 2                   # 每張檢查削波的 I、Q 個數
 DB_PER_CODE = 10 * math.log10(2) / 1024
@@ -59,7 +59,7 @@ def codes_to_db(codes: np.ndarray, db_offset: float) -> np.ndarray:
 
 
 def to_main_system_bins(db: np.ndarray) -> np.ndarray:
-    """416 個 120 kHz 的 bin → 主系統的 312 個 160 kHz 的 bin（dB 上做 Catmull-Rom 內插）。
+    """416 個 120 kHz 的 bin → IQ 來源的 312 個 160 kHz 的 bin（dB 上做 Catmull-Rom 內插）。
 
     每 3 個輸出對應 4 個輸入，位置固定在 0、1/3、2/3，權重因此是常數。
     """
@@ -102,7 +102,7 @@ def window_info(bins: int) -> dict:
 
 
 class BladeRFStftSource(BladeRFSource):
-    """串流一直開著，換頻與增益沿用 ``BladeRFSource``（主系統的 quick tune 與 settle）。
+    """串流一直開著，換頻與增益沿用 ``BladeRFSource``（quick tune 與 settle）。
 
     ``iwave_rx.capture_stft()`` 只在啟動時用一次；接收模式選 iWaveRx 時改用 ``bladerf_iwave_source``，每張都走它。
     """

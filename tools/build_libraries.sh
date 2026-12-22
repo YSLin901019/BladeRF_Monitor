@@ -2,6 +2,7 @@
 # 從 iWave_bladeRF2_rx_FPGA 的 git 建置各發行版本的 libbladeRF 與 Python binding，放在 libbladeRF/v<版本>，
 # 網頁「總覽」的「改用其他 libbladeRF」會列出來。不會更動系統安裝的檔案，也不會更動那個 repo 的工作目錄。
 #   tools/build_libraries.sh [版本...]     沒給版本就建置全部；已建置而且來源沒變的會跳過
+#   tools/build_libraries.sh --list        只列出可以建置的「版本 commit」
 # IWAVE_REPO 指定 repo 位置（預設是旁邊的 iWave_bladeRF2_rx_FPGA）。需要 docker。
 set -uo pipefail
 HERE=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -45,6 +46,7 @@ build() {
 
 RELEASES=$(releases)
 [ -n "$RELEASES" ] || die "$REPO 沒有任何發行版本"
+[ "${1:-}" != --list ] || { echo "$RELEASES"; exit 0; }
 command -v docker >/dev/null || die "找不到 docker"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" "$REPO/docker" || die "無法建置開發映像 $IMAGE"
 

@@ -2,7 +2,7 @@
 
 GET  status                 目前狀態、設定、各段統計、系統資源
 GET  history?since=N        每張圖的耗時紀錄（畫趨勢圖）
-GET  options                可選的模型、檔案、窗函數、主系統 RF 參數
+GET  options                可選的模型、檔案、窗函數、RF 參數
 GET  detections             多頻點偵測：每個中心頻率最新／最近一次有偵測的結果
 GET  image/<spectrogram|model_input>.jpg?seq=N&rotate=0|1&boxes=0|1&cmap=viridis&size=900&narrow=220
                             seq 省略＝最新；指定的 seq 已不在記憶體時沒有這張。回應標頭 X-Frame-Seq

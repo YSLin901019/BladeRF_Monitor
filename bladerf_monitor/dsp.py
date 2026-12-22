@@ -11,7 +11,7 @@ import numpy as np
 DB_FLOOR = -140.0
 DB_STEP = 0.625          # 涵蓋 -140 … +19 dB
 FULL_SCALE = 2048.0      # SC16_Q11
-CLIP_LEVEL = 1900        # 與主系統相同的削波門檻
+CLIP_LEVEL = 1900        # 接近滿刻度 2047 就算削波
 
 
 def quantize_db(db: np.ndarray) -> str:

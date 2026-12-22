@@ -1,8 +1,6 @@
-"""STFT 與窗函數：預設值必須與 ismartwave 的 SpectrogramConverter 輸出一致。"""
+"""STFT 與窗函數：預設的時頻圖形狀，以及 torch 與 numpy 兩種引擎的一致性。"""
 
-import sys
 import unittest
-from pathlib import Path
 
 import numpy as np
 
@@ -10,7 +8,6 @@ from bladerf_monitor.yolo import rf_profile as rp
 from bladerf_monitor.yolo.dsp import stft
 from bladerf_monitor.yolo.dsp.windows import WINDOW_NAMES, make_window, window_metrics
 
-ISMARTWAVE = Path(__file__).resolve().parents[2] / "ismartwave"
 N = rp.calc_num_samples(rp.SAMPLE_RATE_HZ, rp.CAPTURE_DURATION_S)
 
 
@@ -23,7 +20,7 @@ def tone_iq(freq_hz=10e6, seed=0):
 
 
 class GeometryTest(unittest.TestCase):
-    def test_default_geometry_matches_ismartwave_doc(self):
+    def test_default_geometry(self):
         g = stft.geometry(stft.StftParams(), N, rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)
         self.assertEqual(N, 942080)
         self.assertEqual(g["hop"], 268)
@@ -60,21 +57,6 @@ class ConverterTest(unittest.TestCase):
         conv = stft.SpectrogramConverter(stft.StftParams(engine="numpy"))
         spec, _ = conv.convert(np.zeros(100, np.complex64), rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)
         self.assertEqual(spec.shape, (0, 312))
-
-    @unittest.skipIf(stft.torch is None or not ISMARTWAVE.is_dir(), "需要 torch 與 ismartwave repo")
-    def test_matches_ismartwave_converter(self):
-        sys.path.insert(0, str(ISMARTWAVE))
-        try:
-            from packages.data_handler.recognize.spectrogram_converter import SpectrogramConverter as Ref
-        except Exception as exc:  # 依環境
-            self.skipTest(f"無法載入 ismartwave converter：{exc}")
-        finally:
-            sys.path.remove(str(ISMARTWAVE))
-        iq = tone_iq(seed=3)
-        ref = Ref().convert(rp.BANDWIDTH_HZ, rp.SAMPLE_RATE_HZ, rp.CAPTURE_DURATION_S, iq.copy()).numpy().copy()
-        ours, _ = stft.SpectrogramConverter(stft.StftParams()).convert(iq, rp.SAMPLE_RATE_HZ, rp.BANDWIDTH_HZ)
-        self.assertEqual(ours.shape, ref.shape)
-        self.assertLess(float(np.max(np.abs(ours - ref))), 1e-3)
 
 
 class WindowTest(unittest.TestCase):

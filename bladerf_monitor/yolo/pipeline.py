@@ -1,7 +1,7 @@
 """監控引擎：來源 → STFT → 前處理 → 推論 → 後處理，逐段計時。
 
 執行緒：
-- 擷取執行緒：source.read() 放進佇列（滿了丟最舊的，比照主系統 put_latest）
+- 擷取執行緒：source.read() 放進佇列（滿了丟最舊的）
 - 處理執行緒：取出 → 轉時頻圖（來源已給時頻圖則跳過）→ uint8 → 模型輸入 → 推論 → 後處理
 ``source.pipelined=false`` 時只有處理執行緒，依序擷取再處理（各段耗時不互相干擾）。
 設定變更：STFT、前處理、門檻、頻點／增益在下一張即時生效；來源、模型等改了會自動重啟。
@@ -48,11 +48,10 @@ IMAGE_CACHE_SIZE = 64
 
 class Engine:
     def __init__(self, settings: dict, *, data_dir: Path, model_dirs: list[Path],
-                 ismartwave_dir: Path | None, settings_path: Path | None, broker=None):
+                 settings_path: Path | None, broker=None):
         """broker：向 Monitor 借用 bladeRF（``service.DeviceBroker``）；None 表示直接開啟裝置（bench、測試）。"""
         self.data_dir = data_dir
         self.model_dirs = model_dirs
-        self.ismartwave_dir = ismartwave_dir
         self.settings_path = settings_path
         self._broker = broker
         self._borrowed: str | None = None     # 向 Monitor 借來的 bladeRF 序號
@@ -203,7 +202,7 @@ class Engine:
         settings = self.settings
         try:
             self._note("載入模型…")
-            detector = create_detector(settings["model"]["path"], settings, self.ismartwave_dir)
+            detector = create_detector(settings["model"]["path"], settings)
             detector.load()
             self._detector = detector
             hw = self._resolve_input_hw(settings, detector)
@@ -469,7 +468,7 @@ class Engine:
                 "class_name": d.class_name,
                 "score": round(d.score, 4),
                 "box_n": [nx1, ny1, nx2, ny2],
-                # 與 ismartwave recog_worker 相同：signal_fc = fc − bw/2 + xn·bw
+                # signal_fc = fc − bw/2 + xn·bw
                 "signal_fc_mhz": round((frame.center_freq_hz - bw / 2 + cx * bw) / 1e6, 3),
                 "bandwidth_mhz": round((nx2 - nx1) * bw / 1e6, 3),
                 "t_start_ms": round(ny1 * duration * 1e3, 3),

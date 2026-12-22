@@ -197,6 +197,7 @@ async function refreshSystem() {
     refreshDevices().catch(() => {});
     renderLibrary();
   }
+  if (state.system.versions_running && !ver.polling) refreshVersions().catch(() => {});   // 其他分頁開始的載入或建置
   const l = state.system.load;
   $("#sys-cpu").textContent = l.cpu == null ? "-" : `${l.cpu.toFixed(0)}%`;
   $("#sys-temp").textContent = l.temp == null ? "-" : `${l.temp.toFixed(1)}°C`;
@@ -253,7 +254,7 @@ async function refreshDevices() {
   state.devices = data.devices;
   state.lib = { libbladerf: data.libbladerf, libbladerf_path: data.libbladerf_path, version: data.version };
   renderDevices();
-  // 其他分頁或瀏覽器已連接的裝置直接接上（不會主動搶走主系統的裝置）
+  // 其他分頁或瀏覽器已連接的裝置直接接上（不會主動搶走其他程式使用中的裝置）
   if (!state.serial) {
     const connected = data.devices.find((d) => d.connected && d.present);
     if (connected) await openDevice(connected.serial);
@@ -298,9 +299,17 @@ function renderLibrary() {
 
 async function switchLibrary() {
   const { instance } = await api("/api/libraries/select", { id: $("#lib-select").value });
+  await waitForRestart(instance);
+}
+
+/** 等 Monitor 以另一份 libbladeRF 重新啟動，再重新載入網頁；重新載入後接回 serial。 */
+async function waitForRestart(instance, serial = state.serial) {
   state.restarting = true;
   renderLibrary();
-  try { sessionStorage.setItem("blademon.reconnect", state.serial || ""); } catch { /* 私密視窗 */ }
+  try {
+    sessionStorage.setItem("blademon.reconnect", serial || "");
+    sessionStorage.setItem("blademon.page", state.page);
+  } catch { /* 私密視窗 */ }
   for (const end = Date.now() + 30000; Date.now() < end;) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     const now = await api("/api/libraries").catch(() => null);
@@ -319,6 +328,19 @@ async function reconnect() {
     sessionStorage.removeItem("blademon.reconnect");
   } catch { /* 私密視窗 */ }
   if (serial && !state.serial && state.devices.some((d) => d.serial === serial && d.present)) await openDevice(serial);
+}
+
+/** 重新查詢已連接的裝置：影像或能力可能變了，表單、任務串與可用的功能跟著更新。 */
+async function reloadDevice() {
+  await refreshDevices();
+  if (!state.serial) return;
+  state.info = await api(`/api/devices/${state.serial}/info`);
+  fitForms();
+  renderDevices();
+  renderVersions();
+  renderForms();
+  renderChain();
+  renderAvailable();
 }
 
 function devStatus(dev) {
@@ -360,7 +382,7 @@ function renderDevices() {
   }
   renderDeviceInfo();
   $$(".need-device").forEach((n) => {
-    n.textContent = lentTo() ? `bladeRF 正由 ${lentTo()}使用，停止後會自動接回。` : state.serial ? "" : "尚未連接裝置：請到「總覽」連接一片 bladeRF。連接後主系統要使用前請先釋放。";
+    n.textContent = lentTo() ? `bladeRF 正由 ${lentTo()}使用，停止後會自動接回。` : state.serial ? "" : "尚未連接裝置：請到「總覽」連接一片 bladeRF。其他程式要使用前請先釋放。";
   });
 }
 
@@ -418,21 +440,8 @@ function renderDeviceInfo() {
 const iwaveFeatures = (iwave) => [["iq", "IQ"], ["stft", "STFT"], ["sweep", "Sweep"], ["decode", "解碼"]]
   .filter(([key]) => iwave[key]).map(([, name]) => name).join("、");
 
-/** 連接的裝置能不能跑這種步驟（也是頁面）；沒連接時都當作可以。 */
-function canRun(type) {
-  const iwave = state.info?.iwave;
-  if (!state.info) return true;
-  if (type === "stft") return Boolean(iwave?.stft);
-  if (type === "sweep") return sweepModes().length > 0;
-  if (type === "decode" || type === "wifi") return !iwave?.image_stft && !iwave?.library_stft;
-  return true;
-}
-
-/** 收起這片裝置用不到的頁面與新增按鈕。 */
-function renderAvailable() {
-  for (const node of $$("#nav button, [data-add]")) node.hidden = !canRun(node.dataset.page || node.dataset.add);
-  if ($(`#nav button[data-page=${state.page}]`).hidden) showPage("dash");
-}
+/** 連接的裝置能不能跑這種步驟（也是頁面）；沒連接時都當作可以。原因見 versions.js 的 whyNot()。 */
+const canRun = (type) => !whyNot(type);
 
 async function openDevice(serial) {
   $$(".menu").forEach((m) => { m.open = false; });
@@ -460,7 +469,10 @@ const defaultChain = () => state.info?.iwave?.stft ? state.defaultStftChain : st
 
 /** 把表單調成這片裝置做得到的設定。 */
 function fitForms() {
-  const usable = (options, value) => options.some(([v]) => v === value) || !options.length ? value : options[0][0];
+  const usable = (options, value) => {
+    const able = usableOptions(options);
+    return able.some(([v]) => v === value) || !able.length ? value : able[0][0];
+  };
   const { sweepForm: sweep, iqForm: iq, wifiForm: wifi } = state;
   SWEEP_MODE.set(sweep, usable(sweepModes(), sweep.mode));
   IQ_MODE.set(iq, usable(iqModes(), iq.tune));
@@ -510,6 +522,7 @@ function showPage(page) {
   if (page === "wifi") { refreshBench().catch((e) => toast(e.message)); refreshLab().catch((e) => toast(e.message)); }
   if (page === "lab") openLab().catch((e) => toast(e.message));
   if (page === "yolo") Yolo.loop();
+  if (page === "versions") refreshVersions().catch((e) => toast(e.message));
   renderPage(true);
 }
 
@@ -525,13 +538,14 @@ function renderPage(full = false) {
   if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
   if (page === "lab" && full) renderLab();
   if (page === "chain") renderChainPage();
+  if (page === "versions") renderVersionPage();
 }
 
 // ── 欄位產生器（頁面表單與任務串步驟共用） ─────────────
 const CHANNELS = [[0, "RX1"], [1, "RX2"]];
 
 /** spec：{key, label, kind: number|text|list|select|chips|check, options, max, get, set, show, cls, hint, rerender, help}；
- *  help 是 help.js 的欄位名稱，沒給就用 key。options、hint、disabled 可以是收物件的函式，rerender 表示改了要重畫整張表單。 */
+ *  help 是 help.js 的欄位名稱，沒給就用 key。options 的每一項是 [值, 文字, 不能選的原因]。options、hint、disabled 可以是收物件的函式，rerender 表示改了要重畫整張表單。 */
 function buildField(spec, obj, changed, busy) {
   return withHelp(fieldNode(spec, obj, changed, busy), `field/${spec.help || spec.key}`);
 }
@@ -558,7 +572,8 @@ function fieldNode(spec, obj, changed, busy) {
   let input;
   if (spec.kind === "select") {
     if (!options.some(([value]) => value === get())) options = [...options, [get(), `${METHOD_NAMES[get()] || get()}（目前不支援）`]];
-    input = el("select", { disabled }, ...options.map(([value, text]) => el("option", { value }, text)));
+    input = el("select", { disabled }, ...options.map(([value, text, why]) =>
+      el("option", { value, disabled: Boolean(why), title: why || "" }, why ? `${text}（${why}）` : text)));
     input.value = get();
     input.onchange = () => set(typeof options[0][0] === "number" ? Number(input.value) : input.value);
   } else if (spec.kind === "text") {
@@ -584,29 +599,29 @@ function renderFields(container, specs, obj, changed, disabled) {
 const METHOD_NAMES = { iwave: "iWaveRx", quick: "quick tune", plan: "sweep_plan", normal: "一般" };
 const METHOD_HINTS = {
   sweep: {
-    iwave: "與主系統相同的呼叫；第一次規劃全頻段約 2.6 s，之後重用",
+    iwave: "iWaveRx 介面；第一次規劃全頻段約 2.6 s，之後重用",
     plan: "直接用 libbladeRF 的 sweep_plan；可調每步可用頻寬",
     quick: "75、125…5975 MHz 格點 + sweep_plan_profiles；第一次預載約 2.5 s",
   },
   iq: {
-    iwave: "與主系統相同的呼叫；76.8 或 61.44 MS/s，可只收一支天線或兩支同時收；只收一支時 16 位元，兩支 8 位元",
+    iwave: "iWaveRx 介面；76.8 或 61.44 MS/s，可只收一支天線或兩支同時收；只收一支時 16 位元，兩支 8 位元",
     normal: "SC16 單天線、一般調頻（每次約 110 ms，穩定時間 10 ms）",
     quick: "SC16 單天線、換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
   },
   stft: {
-    iwave: "與主系統相同的呼叫；換頻也用 quick tune，串流持續開啟（舊版 libbladeRF 每次重開）",
+    iwave: "iWaveRx 介面；換頻也用 quick tune，串流持續開啟（舊版 libbladeRF 每次重開）",
     quick: "串流持續開啟，換頻用預載的 quick tune（每次約 0.3 ms，穩定時間 3 ms）",
     normal: "串流持續開啟，每次換頻都完整調頻（約 110 ms，穩定時間 10 ms）",
   },
 };
-// 沒有連接裝置時列出全部；連接後只列這片裝置與這版 libbladeRF 做得到的
-const sweepModes = () => ["iwave", "plan", "quick"].filter((name) => {
+// 選項一律全部列出，這片裝置與這版 libbladeRF 做不到的加上原因、不能選；沒有連接裝置時都可以選
+const usableOptions = (options) => options.filter(([, , why]) => !why);
+const sweepModes = () => ["iwave", "plan", "quick"].map((name) => {
   const info = state.info;
-  if (!info) return true;
-  if (name === "iwave") return info.iwave?.sweep;
-  return !info.iwave?.image_stft && (name === "plan" ? info.plan_sweep : info.quick_sweep);
-}).map((name) => [name, METHOD_NAMES[name]]);
-const iqModes = () => [...(!state.info || state.info.iwave?.iq ? [["iwave", METHOD_NAMES.iwave]] : []), ["normal", "一般換頻"], ["quick", "quick tune 換頻"]];
+  const ok = !info || (name === "iwave" ? info.iwave?.sweep : !info.iwave?.image_stft && (name === "plan" ? info.plan_sweep : info.quick_sweep));
+  return [name, METHOD_NAMES[name], ok ? "" : name === "quick" && info.plan_sweep && !info.iwave?.image_stft ? "這版 libbladeRF 沒有" : "目前不支援"];
+});
+const iqModes = () => [["iwave", METHOD_NAMES.iwave, !state.info || state.info.iwave?.iq ? "" : "目前不支援"], ["normal", "一般換頻"], ["quick", "quick tune 換頻"]];
 const SWEEP_MODE = {
   key: "mode", label: "Sweep 方式", kind: "select", cls: "full wide", options: sweepModes, rerender: true,
   hint: (f) => METHOD_HINTS.sweep[f.mode],
@@ -631,13 +646,13 @@ const STFT_MODE = {
   hint: (f) => METHOD_HINTS.stft[f.tune],
 };
 const notIwaveIq = (f) => f.tune !== "iwave";
-/** iWaveRx IQ 的天線；這版 libbladeRF 不能只收一支時只剩兩支。 */
-const iqAntennaOptions = () => state.info?.iwave?.iq_antenna === false
-  ? [[2, "RX1 + RX2"]] : [[2, "RX1 + RX2"], ...CHANNELS];
+/** iWaveRx IQ 的天線；舊版 libbladeRF 不能只收一支。 */
+const iqAntennaOptions = () => [[2, "RX1 + RX2"],
+  ...CHANNELS.map(([v, text]) => [v, text, state.info?.iwave?.iq_antenna === false ? "這版 libbladeRF 不支援" : ""])];
 const IQ_ANTENNA = { key: "antenna", label: "天線", kind: "select", options: iqAntennaOptions, show: (f) => !notIwaveIq(f),
   help: "iq_antenna" };
-/** iWaveRx IQ 的取樣率；這版 libbladeRF 不能選時只剩 76.8。 */
-const iqRateOptions = () => state.info?.iwave?.iq_rate === false ? [[76.8, "76.8"]] : [[76.8, "76.8"], [61.44, "61.44"]];
+/** iWaveRx IQ 的取樣率；舊版 libbladeRF 只有 76.8。 */
+const iqRateOptions = () => [[76.8, "76.8"], [61.44, "61.44", state.info?.iwave?.iq_rate === false ? "這版 libbladeRF 不支援" : ""]];
 const IQ_RATE = { key: "sample_rate_msps", label: "取樣率 (MS/s)", kind: "select", options: iqRateOptions, show: (f) => !notIwaveIq(f),
   help: "iq_rate" };
 
@@ -733,7 +748,8 @@ function renderForms() {
   renderRecordForm();
   if (state.page === "lab") renderLabCalc();
   updateCalc();
-  for (const id of ["#sweep-start", "#iq-start", "#stft-start", "#wifi-start", "#chain-start"]) $(id).disabled = busy || !state.serial || Boolean(lentTo());
+  for (const [id, type] of [["#sweep-start", "sweep"], ["#iq-start", "iq"], ["#stft-start", "stft"], ["#wifi-start", "decode"], ["#chain-start", "chain"]])
+    $(id).disabled = busy || !state.serial || Boolean(lentTo()) || !canRun(type);
   renderStops();
 }
 
@@ -805,8 +821,8 @@ const NEW_STEP = {
 /** 新步驟用這片裝置能用的第一種方式。 */
 function newStep(type) {
   const step = structuredClone(NEW_STEP[type]);
-  if (type === "sweep") SWEEP_MODE.set(step, sweepModes()[0][0]);
-  if (type === "iq") IQ_MODE.set(step, iqModes()[0][0]);
+  if (type === "sweep") SWEEP_MODE.set(step, (usableOptions(sweepModes())[0] || sweepModes()[0])[0]);
+  if (type === "iq") IQ_MODE.set(step, usableOptions(iqModes())[0][0]);
   return step;
 }
 const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave", record: "iwave" })[s.type] ?? null;
@@ -905,7 +921,7 @@ function chainWarning(steps) {
   }
   if (iwave.length && legacy.length) {
     return `步驟 ${names(iwave)} 走 iWaveRx，步驟 ${names(legacy)} 走一般 libbladeRF：每次輪替都要重新接手 RX、重設參數並重新規劃，` +
-      "量到的是含切換的時間。要比照主系統請按「全部使用 iWaveRx」。";
+      "量到的是含切換的時間。要避免請按「全部使用 iWaveRx」。";
   }
   if (general.length && quick.length) {
     return `步驟 ${names(general)} 是一般 sweep_plan，與 quick tune 步驟 ${names(quick)} ` +
@@ -927,14 +943,28 @@ function renderChainWarning() {
   const on = steps.filter((s) => s.enabled);
   $("#chain-summary").textContent = steps.length
     ? `${on.length} / ${steps.length} 個步驟啟用 · iWaveRx ${on.filter(isIwave).length} 個` : "";
-  $("[data-bulk=quick]").hidden = state.info?.quick_sweep === false && !state.info.iwave?.stft;   // 時頻圖版沒有 sweep，不受影響
-  $("[data-bulk=iwave]").hidden = Boolean(state.info) && !state.info.iwave?.supported;
+}
+
+/** 新增步驟與「全部使用…」按鈕：做不到的留著但不能按，滑鼠停留看原因。 */
+function renderChainButtons() {
+  const off = state.running || !state.chain, info = state.info;
+  const bulk = {
+    quick: info?.quick_sweep === false && !info.iwave?.stft ? "這版 libbladeRF 沒有 quick tune sweep" : "",   // 時頻圖版沒有 sweep，不受影響
+    iwave: info && !info.iwave?.supported ? info.iwave?.mismatch || "目前的影像或 libbladeRF 不支援 iWaveRx" : "",
+  };
+  for (const button of $$("[data-add], [data-bulk]")) {
+    const why = button.dataset.add ? whyNot(button.dataset.add) : bulk[button.dataset.bulk] || "";
+    button.disabled = off || Boolean(why);
+    button.classList.toggle("unsupported", Boolean(why));
+    button.title = why ? `目前不支援：${why}` : "";
+  }
 }
 
 function renderChain() {
   const chain = state.chain;
   const busy = state.running;
-  $$("[data-add], [data-bulk], #chain-loops, #chain-continue, #preset-load, [data-act=load-default], [data-act=import]")
+  renderChainButtons();
+  $$("#chain-loops, #chain-continue, #preset-load, [data-act=load-default], [data-act=import]")
     .forEach((n) => { n.disabled = busy || !chain; });
   if (!chain) {
     $("#steps").replaceChildren(el("div", { className: "empty" }, "連接裝置後可編輯任務串"));
@@ -958,10 +988,13 @@ function renderChain() {
     const button = (text, title, onclick, disabled = false) =>
       el("button", { className: "btn sm", title, onclick, disabled: disabled || busy }, text);
     const running = activeChain && index === state.activeStep;
-    return el("div", { className: `task${step.enabled ? "" : " off"}${running ? " running" : ""}` },
+    const why = whyNot(step.type);
+    if (why) { body.inert = true; body.title = why; }
+    return el("div", { className: `task${step.enabled ? "" : " off"}${running ? " running" : ""}${why ? " cannot" : ""}` },
       el("div", { className: "th" }, enabled,
         el("span", { className: `badge ${step.type}` }, STEP_NAMES[step.type]),
         methodOf(step) ? el("span", { className: "badge qt" }, METHOD_NAMES[methodOf(step)]) : null,
+        why ? el("span", { className: "badge no", title: why }, "目前不支援") : null,
         el("b", {}, `#${index + 1}`),
         el("span", { className: "sum", title: stepSummary(step) }, stepSummary(step)),
         button("↑", "上移", move(-1), index === 0),
@@ -1449,10 +1482,12 @@ function renderDash() {
       ["功耗", t?.power_w == null ? null : fx(t.power_w), "W", { sub: `供電：${t?.power_source || "未知"}` }]],
     "尚未執行任何任務");
   }
-  // 沒跑過的類型不留空圖；什麼都還沒跑時保留 sweep、IQ 與 STFT 中這片裝置能跑的空圖
+  // 圖一律都在；這片裝置做不到、也沒跑過的變暗
   const ran = new Set(state.runs.map((r) => r.kind));
   for (const [id, kind] of [["#ch-sweep", "sweep"], ["#ch-iq", "iq"], ["#ch-stft", "stft"], ["#ch-decode", "decode"], ["#ch-decode-extra", "decode"]]) {
-    $(id).parentElement.hidden = ran.size ? !ran.has(kind) : kind === "decode" || !canRun(kind) || (kind === "stft" && !state.info);
+    const why = ran.has(kind) ? "" : whyNot(kind);
+    $(id).parentElement.classList.toggle("unsupported", Boolean(why));
+    $(id).parentElement.title = why ? `目前不支援：${why}` : "";
   }
   lineChart($("#ch-sweep"), seriesBy(state.runs, "sweep", "sweeps_per_s"), { title: "Sweep 速度 (sweeps/s，每步驟每次)", unit: "sweeps/s" });
   lineChart($("#ch-iq"), seriesBy(state.runs, "iq", "effective_msps"), { title: "IQ 有效速率 (MS/s，每步驟每次)", unit: "MS/s" });
@@ -1914,7 +1949,7 @@ async function pollLoop() {
   try {
     if (!state.restarting) await poll();
   } catch (error) {
-    if (state.restarting) { /* 切換 libbladeRF 時本來就會斷線 */ }
+    if (state.restarting || ver.job?.switch) { /* 切換 libbladeRF 時本來就會斷線 */ }
     else if (error.status === 404) closeDevice("裝置已釋放");
     else { setConn(false); toast(`連線中斷：${error.message}`); }
   }
@@ -1957,23 +1992,14 @@ function bind() {
     if (state.running && !confirm("任務執行中，停止並釋放裝置？")) return;
     await device("disconnect");
     closeDevice();
-    toast("已釋放裝置，主系統可以接手", "ok");
+    toast("已釋放裝置，其他程式可以使用了", "ok");
   });
   $("#btn-release").onclick = release;
   $("#menu-release").onclick = release;
   $("#lib-select").onchange = renderLibrary;
   $("#lib-apply").onclick = guard(switchLibrary);
   $("#btn-refresh").onclick = guard(async () => {
-    await refreshDevices();
-    if (state.serial) {
-      state.info = await api(`/api/devices/${state.serial}/info`);
-      fitForms();
-      renderDevices();
-      renderVersions();
-      renderForms();
-      renderChain();
-      renderAvailable();
-    }
+    await reloadDevice();
     await refreshSystem();
   });
 
@@ -2039,6 +2065,7 @@ function bind() {
   $("#top-stop").onclick = guard(async () => { if (state.running) applyStatus(await device("stop")); else await Yolo.stop(); });
   Yolo.bind();
   bindLab();
+  bindVersions();
   $("#btn-reset-stats").onclick = guard(async () => { await device("reset_stats"); state.wifiFrames = []; });
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
@@ -2090,6 +2117,10 @@ function bind() {
   guard(refreshLibraries)();   // 第一次要逐一試載，不擋其他內容
   renderPage(true);
   if (Yolo.wall || location.hash === "#yolo") showPage("yolo");
+  else {   // 切換 libbladeRF 重新載入後，回到原本的頁面
+    const page = (() => { try { const p = sessionStorage.getItem("blademon.page"); sessionStorage.removeItem("blademon.page"); return p; } catch { return null; } })();
+    if (page && $(`#page-${page}`)) showPage(page);
+  }
   pollLoop();
   Yolo.loop();
   setInterval(refreshSystem, 2000);

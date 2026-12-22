@@ -1,8 +1,7 @@
-# bladeRF IQ / Sweep 交替執行的速度調校（給主系統參考）
+# bladeRF IQ / Sweep 交替執行的速度調校
 
-本文整理 BladeRF_Monitor 實測得到的設定與原因，目的是讓主系統
-`/home/iwave/git_repo/ismartwave` 的 bladeRF 接收端達到類似速度。
-讀者假設是要修改主系統的 AI agent：先讀「結論」，動手前讀「libbladeRF 的規則」。
+本文整理 BladeRF_Monitor 以一般 libbladeRF（不經 iWaveRx）實測得到的設定與原因，給要在自己的程式達到類似速度的人參考。
+先讀「結論」，動手前讀「libbladeRF 的規則」。
 
 環境：Raspberry Pi 5、bladeRF 2.0 micro (USB 3)、firmware 2.6.0、FPGA 0.16.0-S.2、
 libbladeRF 2.6.1-S.2（客製 sweep 版，原始碼在
@@ -20,14 +19,6 @@ libbladeRF 2.6.1-S.2（客製 sweep 版，原始碼在
 | sweep plan | 同一組（通道、LO 列表、取樣率、頻寬、dwell、quick tune 版本）**沿用同一個 plan 物件** | 新 plan 第一次 `sweep_run` 要逐筆寫 Nios profile 對應，119 個 LO 約 **18 ms** |
 | 每次 sweep 任務的掃描次數 | 依需求盡量多 | 每個 sweep 任務有約 130 ms 固定開銷（見下），次數越多分攤越少 |
 | RF 參數 | 只寫入有變動的值 | 寫一次取樣率或頻寬（即使同值）就會讓 sweep plan 失效 |
-
-主系統現況（2026-11-27 讀碼）：
-- 已經是 quick tune + `sweep_plan_profiles`，YOLO 與 sweep 都用 61.44 MS/s / 50 MHz
-  （`packages/scheduler/mission_builder.py` 的 `YOLO_SAMPLE_RATE_HZ`、`YOLO_BANDWIDTH_HZ`），這兩點已符合。
-- **待改**：`packages/receiver/sa/bladeRF_sweep.py` 的 `run_band_sweep()` 每次拜訪頻段都重新呼叫
-  `sweep_plan_profiles`，每次多約 18 ms（119 個 LO 時；LO 少則按比例減少）。見「改法 1」。
-- **注意**：`zc_capture_mode="native"`（15.36 MS/s / 15.36 MHz）會破壞「設定相同」這一條，
-  每次切換都要重寫取樣率與頻寬；預設的 `yolo_stream` 沒有這個問題。
 
 ---
 
@@ -54,12 +45,12 @@ libbladeRF 2.6.1-S.2（客製 sweep 版，原始碼在
 | IQ 設定 RF 參數 | 約 6（每循環一次） | sweep 後重寫增益 |
 | IQ 換頻 (quick tune) | 0.45 | |
 | IQ 建立串流 | 2.7 | `sync_config` + enable |
-| IQ 丟棄舊樣本 | 11.6 | 16×8192 樣本 + 10 ms settle，與主系統相同 |
+| IQ 丟棄舊樣本 | 11.6 | 16×8192 樣本 + 10 ms settle |
 | IQ 擷取 × 8 | 8 × 15.2 | |
 | 步驟間未計時 | 約 19 | 停用 RX、資料交接 |
 
 約 80% 的時間在真正收資料。
-dwell 100 µs（主系統預設 `sweeper_blade_dwell_us`）每個 LO 多約 50 µs，全頻段一次估計約 98 ms，**未在本輪實測**。
+dwell 100 µs每個 LO 多約 50 µs，全頻段一次估計約 98 ms，**未在本輪實測**。
 
 ---
 
@@ -78,7 +69,7 @@ dwell 100 µs（主系統預設 `sweeper_blade_dwell_us`）每個 LO 多約 50 �
 2. **一般 `sweep_plan`**（`sweep.c` `_sweep_plan_locked`）：逐一 `set_frequency` + `get_quick_tune`
    每個 LO，全頻段約 3 秒。並會把頻寬設成「可用頻寬 × 1.25」（`sweep_plan.c`
    `bladerf2_sweep_rf_bandwidth_policy`，夾在 200 kHz–56 MHz）。它和 quick tune 共用 fastlock profile，
-   兩者混用時每次都要重做預載或規劃。**主系統不要用一般 `sweep_plan`。**
+   兩者混用時每次都要重做預載或規劃。**和 quick tune 交替時不要用一般 `sweep_plan`。**
 
 3. **`sweep_plan_profiles`**：只複製呼叫端給的 quick tune，不調頻，約 0.5 ms；
    要求當下取樣率等於 `sample_rate_hz`，否則 INVAL。quick tune 必須在 Nios slot 上連續編號（共 256 個）。
@@ -91,7 +82,7 @@ dwell 100 µs（主系統預設 `sweeper_blade_dwell_us`）每個 LO 多約 50 �
    用 `SC16_Q11_META` 格式、`SWEEP_STREAM_BUFFER_SAMPLES = 2048`。引擎閒置時每個 FFT frame 只送一個 keepalive 字，
    填滿一個 USB 緩衝約 34 ms（由 2048 × 1024 點 FFT 時間估算，未逐項量測）。啟動時有一次「暖機」`sync_rx` 要等第一個緩衝，停用通道時也要等傳輸中的緩衝完成，
    所以 `sweep_stop` 在 9–35 ms 之間跳動。IQ 串流 61.44 MS/s 填一個緩衝只要 0.13 ms，感覺不到。
-   這部分要改 libbladeRF，主系統也會受影響。2026-12-01 已在 libbladeRF 端修改並實測，見下節。
+   這部分要改 libbladeRF。2026-12-01 已在 libbladeRF 端修改並實測，見下節。
 
 6. 串流在連續的 `sweep_run` 之間保持開啟（`state->stream_active`），直到 `sweep_stop`。
    所以同一任務內多次掃描只付一次啟動成本。
@@ -128,7 +119,6 @@ IQ 各階段兩版相同；sweep 後的 IQ 開頭沒有 FLUSH 殘留的零值。
 驗證方式（BladeRF_Monitor）：`./run.sh --lib <build-host/output>`，跑與上面相同的任務鏈，比對
 「sweep 首次接收」「sweep 接收」「sweep 結束」；「串流錯誤」必須維持 0，「訊息」區不能出現
 IQ 開頭全零樣本的警告（FLUSH 留在 FIFO 的零值若漏到 IQ 會被抓到）。
-主系統的 IQ 在 sweep 後也會先丟棄舊樣本（`_needs_drain`），與 BladeRF_Monitor 相同。
 
 ## LO 中心每 50 MHz 一根 spike（2026-12-01 修正於 libbladeRF，尚未安裝）
 
@@ -153,10 +143,7 @@ LO 濾波器關閉時，原始 LO 線與其 Hann 主瓣（±2 bin）仍保持不
 編好的函式庫在 `build-host/output/`，修改前的 `sweep.c`、`bladeRF2.h`、`libbladeRF.so.2` 備份在
 `BladeRF2_sweep_FPGA/backup-pre-lo-flatten-20261201/`。
 
-## 改法 1：主系統沿用 sweep plan
-
-目標檔案：`packages/receiver/sa/bladeRF_sweep.py`（`run_band_sweep`），必要時配合
-`packages/receiver/sa/bladeRF.py`（`BladeRF` 類別）。
+## 改法 1：沿用 sweep plan
 
 做法（參考 `bladerf_monitor/device.py` 的 `_plan_quick` 與 `sweep`）：
 
@@ -177,8 +164,7 @@ except _bladerf.InvalError:
 - **不同頻段要各自的 plan，但 libbladeRF 一次只保留一個**（`board_data->sweep`，新規劃會取代舊的），
   所以只有「連續拜訪同一頻段」或「只有一個頻段」時沿用才有效。多頻段輪流時，快取只能存最後一個，
   效益取決於排程。
-- `quick_tune_epoch`：在 `preload_quick_tunes()`、`refresh_quick_tunes()`（會重開 handle）、
-  `_reopen_and_configure()` 時遞增，或直接清掉快取的 plan。舊 handle 的 plan 不可用。
+- `quick_tune_epoch`：重新預載 quick tune 或重開 handle 時遞增，或直接清掉快取的 plan。舊 handle 的 plan 不可用。
 - `sweep_alloc_result(plan)` 也可以跟著 plan 一起快取。
 - 驗收：每次 `sweep_run` 檢查 `result.status_flags`（去掉 `SWEEP_STATUS_SPUR_CAL_APPLIED`）與
   `result.completed_steps == plan.step_count`，沿用 plan 後異常次數應維持 0。
@@ -187,7 +173,7 @@ except _bladerf.InvalError:
 ## 改法 2：減少 sweep 任務的切換次數
 
 每個 sweep 任務固定約 130 ms（串流啟動多出的約 72 ms + `sweep_stop` 約 33 ms + 進出 IQ 的重建串流與 drain）。
-- 同一頻段一次掃多次（`band["sweeps"]`）比分多次拜訪划算。
+- 同一頻段一次掃多次比分多次拜訪划算。
 - 多個相鄰的窄頻段，合成一次較寬的 sweep 再切開，比逐一拜訪省（每次拜訪都付固定開銷）。
 
 估算每次平均：(首次約 165 + (N−1) × 92 + 結束約 33) / N ms（119 個 LO、dwell 50 µs）。
@@ -195,8 +181,7 @@ N=5 約 120 ms，N=20 約 101 ms，N=50 約 97 ms。
 
 ## 改法 3：quick tune 換頻與改增益後的穩定時間從 10 ms 縮到 3 ms（2026-12-01／02 實測）
 
-主系統 `packages/receiver/sa/bladeRF.py` 的 `calc_drain_num_samples()` 一律丟棄
-「16×8192 + 10 ms」，BladeRF_Monitor 原本也照做。10 ms 是一般換頻（要重新校正 VCO）的標準；
+BladeRF_Monitor 原本一律丟棄「16×8192 + 10 ms」。10 ms 是一般換頻（要重新校正 VCO）的標準；
 quick tune 直接套用預存的 fastlock profile。
 
 量測方式：讀裝置時間戳後立刻 `schedule_retune(NOW)`，再用 `SC16_Q11_META` 從該時間戳開始讀，
@@ -220,16 +205,15 @@ BladeRF_Monitor 使用者任務鏈（sweep + 9 個 IQ 步驟，quick tune）：
 | IQ 步驟有效接收比例 | 約 51% | 68–71% |
 | 整個循環 | 約 841 ms | **約 788 ms** |
 
-主系統照做：在 `set_parameters()` 記下這次觸發 drain 的原因，只有 quick tune 命中、其他參數未變時
-把 `calc_drain_num_samples()` 的 settle 改用 3 ms。
+做法：記下這次需要丟棄舊樣本的原因，只有 quick tune 換頻、其他參數未變時用 3 ms。
 
 ### 改增益（AGC）也適用（2026-12-02 實測）
 
-主系統有 AGC，IQ 增益會持續變動。BladeRF_Monitor 原本每次改增益要 7.3 ms 設定 + 10 ms 丟棄：
+使用 AGC 時 IQ 增益會持續變動。BladeRF_Monitor 原本每次改增益要 7.3 ms 設定 + 10 ms 丟棄：
 
 | 項目 | 結果 |
 |---|---|
-| `set_gain_mode(Manual)` | 4.05 ms，BladeRF_Monitor 原本每次改增益都呼叫（主系統只在初始化時設一次，沒有這個問題） |
+| `set_gain_mode(Manual)` | 4.05 ms，BladeRF_Monitor 原本每次改增益都呼叫；初始化時設一次即可 |
 | `set_gain` | 約 2.0–2.3 ms（內含讀 LO 頻率 0.36 ms 選增益表） |
 | 新增益生效 | 呼叫返回時（呼叫開始後 2.25–2.5 ms） |
 | 直流暫態 | 最壞 2455 MHz 40→55 dB：生效時約 71 LSB，呼叫開始後 4.5 ms 回到量測底限，即**返回後約 2 ms**；一般 1.5 ms 內 |
@@ -247,7 +231,7 @@ BladeRF_Monitor 使用者任務鏈（sweep + 9 個 IQ 步驟，quick tune）：
 | 步驟合計 | 約 36 ms | 約 24 ms |
 | 整個循環 | — | 799 ms（不換增益約 788 ms） |
 
-主系統照做：`set_parameters()` 只有增益或 quick tune 變更時，`calc_drain_num_samples()` 的 settle 用 3 ms。
+做法：只有增益或 quick tune 變更時，丟棄的穩定時間用 3 ms。
 
 ## 不建議為了速度去動的
 
@@ -255,11 +239,9 @@ BladeRF_Monitor 使用者任務鏈（sweep + 9 個 IQ 步驟，quick tune）：
   穩定時間則見「改法 3」，quick tune 換頻可從 10 ms 縮到 3 ms。
 - sweep 的 settle（預設 400 µs）與 dwell：縮短會犧牲靈敏度或穩定度。
 - sweep 後重寫增益（約 6 ms）：bladeRF2 的增益 dB 換算和頻率有關，BladeRF_Monitor 保守地重寫。
-  主系統的 `enter_sweep` 之後沒有作廢增益快取，若 IQ 增益與 sweep 相同就不會重寫；是否需要重寫未驗證。
+  增益與 sweep 相同時是否真的需要重寫，未驗證。
 
 ## 怎麼驗證
 
 1. 用 BladeRF_Monitor（`./run.sh`，瀏覽器 `http://<pi>:8090/`）照上面的任務鏈跑，對照「階段耗時」表。
-   主系統要先停：`sudo systemctl stop ismartwave.target`，用完按「釋放裝置」再啟動。
-2. 主系統改完後，看 sweep 輸出的 `capture_sweeps_per_sec` 與 log 的 “band … sweep discarded”。
-3. 若 libbladeRF log 出現 “sweep plan is stale”，表示有東西寫了取樣率／頻寬或重抓 quick tune。
+2. 若 libbladeRF log 出現 “sweep plan is stale”，表示有東西寫了取樣率／頻寬或重抓 quick tune。

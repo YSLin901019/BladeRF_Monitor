@@ -56,5 +56,4 @@ def busy_hint(holders: list[dict]) -> str:
     if not holders:
         return ""
     who = "、".join(f"{h['name']}(PID {h['pid']})" for h in holders[:3])
-    return (f"裝置被 {who} 佔用。若是 iSmartWave 主系統，請先執行 "
-            "sudo systemctl stop ismartwave.target，測完再 start。")
+    return f"裝置被 {who} 佔用，請先停止該程式。"

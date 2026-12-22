@@ -53,12 +53,12 @@ def list_models(dirs: list[Path]) -> list[dict]:
     return out
 
 
-def create_detector(path: str, settings: dict, ismartwave_dir: Path | None) -> Detector:
+def create_detector(path: str, settings: dict) -> Detector:
     if not path or path == NO_MODEL:
         return NullDetector(NO_MODEL, settings)
     backend = backend_for(path)
     if backend == "hailo":
-        return HailoDetector(path, settings, ismartwave_dir)
+        return HailoDetector(path, settings)
     if backend == "ultralytics":
         return UltralyticsDetector(path, settings)
     raise ModelError(f"不支援的模型格式：{Path(path).name}")

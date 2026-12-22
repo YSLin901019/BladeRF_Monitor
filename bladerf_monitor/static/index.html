@@ -31,6 +31,7 @@
     <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
     <button data-page="yolo"><span class="ico">◎</span>YOLO 辨識<span class="live" id="yolo-live" hidden title="執行中"></span></button>
     <button data-page="chain"><span class="ico">⛓</span>任務串</button>
+    <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
     <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     <button data-page="settings"><span class="ico">⚙</span>顯示設定</button>
   </nav>
@@ -86,7 +87,8 @@
     <!-- ======================= 即時 Sweep ======================= -->
     <section class="page" id="page-sweep">
       <h2>即時 Sweep</h2>
-      <div class="grid side">
+      <div class="unsupported-note" data-note="sweep" hidden></div>
+      <div class="grid side" data-needs="sweep">
         <div>
           <div class="panel">
             <h3>Sweep 設定</h3>
@@ -157,7 +159,8 @@
     <!-- ======================= STFT ======================= -->
     <section class="page" id="page-stft">
       <h2>STFT 時頻圖（FPGA 運算）</h2>
-      <div class="grid side">
+      <div class="unsupported-note" data-note="stft" hidden></div>
+      <div class="grid side" data-needs="stft">
         <div>
           <div class="panel">
             <h3>擷取設定</h3>
@@ -189,13 +192,14 @@
         <div class="tabs" id="wifi-view" role="group" aria-label="檢視">
           <button data-view="targets" data-help="wifi/view-targets">目標</button>
           <button data-view="status" data-help="wifi/view-status">運行狀況</button></div></div>
+      <div class="unsupported-note" data-note="decode" hidden></div>
       <div class="grid side">
         <div>
-          <div class="panel">
+          <div class="panel" data-needs="decode">
             <h3>解碼設定</h3>
             <div class="form" id="wifi-form"></div>
             <div class="calc mt" id="wifi-calc"></div>
-            <div class="hint warn" id="wifi-limit" hidden><span></span> <button class="link" data-goto="dash">到總覽切換</button></div>
+            <div class="hint warn" id="wifi-limit" hidden><span></span> <button class="link" data-goto="versions">到版本管理切換</button></div>
             <div class="row mt">
               <button class="btn primary" id="wifi-start">▶ 開始解碼</button>
               <button class="btn danger" data-stop>■ 停止</button>
@@ -203,8 +207,9 @@
             <div class="hint mt">DSSS 在 FPGA 內解到 FCS；OFDM 由 FPGA 切出視窗、主機用一個執行緒解碼。FPGA 只把帶 OpenDroneID 的 DSSS frame 送給主機，其餘只計數。</div>
             <div class="hint warn mt need-device"></div>
           </div>
-          <div class="panel mt">
+          <div class="panel mt" data-needs="record">
             <h3><span data-help="lab/record">錄製原始訊號</span></h3>
+            <div class="unsupported-note" data-note="record" hidden></div>
             <div class="form" id="rec-form"></div>
             <div class="calc mt" id="rec-calc"></div>
             <div class="row mt">
@@ -222,7 +227,7 @@
             <div class="hint warn mt" id="bench-note" role="status"></div>
           </div>
         </div>
-        <div class="in-targets">
+        <div class="in-targets" data-needs="decode">
           <div class="row mb"><span class="hint">從開始任務或重置後累計，不存檔</span><span class="sp"></span>
             <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
           <div class="tiles mb" id="wifi-target-tiles"></div>
@@ -232,7 +237,7 @@
               <label class="chk" data-help="wifi/all-frames"><input type="checkbox" id="wifi-all-frames">含一般 Wi-Fi</label></h3>
             <div class="tblwrap" style="max-height:420px"><table id="wifi-frames"></table></div></div>
         </div>
-        <div class="in-status">
+        <div class="in-status" data-needs="decode">
           <div class="row mb"><span class="hint" id="wifi-src"></span><span class="sp"></span>
             <select id="wifi-step" style="width:auto" aria-label="顯示哪個解碼步驟" data-help="wifi/step" hidden></select>
             <button class="btn sm" data-wifi-reset data-help="wifi/reset">重置統計</button></div>
@@ -328,6 +333,30 @@
       </div>
     </section>
 
+    <!-- ======================= 版本管理 ======================= -->
+    <section class="page" id="page-versions">
+      <div class="row mb"><h2>版本管理</h2><div class="sp"></div>
+        <button class="btn sm" id="ver-rescan" data-help="versions/rescan">↻ 重新掃描</button></div>
+      <div class="panel mb" id="ver-job" hidden><div class="row"><span class="mono" id="ver-job-text" role="status"></span></div>
+        <div class="progress mt" id="ver-progress"><i></i></div>
+        <div class="hint warn mt" id="ver-job-error"></div>
+        <details class="mt"><summary>訊息</summary><pre class="mono hint" id="ver-log"></pre></details></div>
+      <div class="grid g2">
+        <div class="panel"><h3><span data-help="versions/board">板子</span> <span class="sp"></span>
+            <select id="ver-board" style="width:auto;max-width:100%" aria-label="要載入的 bladeRF" data-help="versions/board"></select></h3>
+          <dl class="kv" id="ver-board-info"></dl></div>
+        <div class="panel"><h3>載入選項</h3>
+          <div class="chkfield"><label class="chk" data-help="versions/switch"><input type="checkbox" id="ver-switch" checked>載入後改用配對的 libbladeRF（Monitor 會重新啟動）</label></div>
+          <div class="chkfield"><label class="chk" data-help="versions/also-ram"><input type="checkbox" id="ver-also-ram" checked>寫入 flash 後也載入 RAM，不必重新上電就能用</label></div>
+          <div class="hint mt">RAM：立即生效，斷電後恢復成 flash 內的影像。flash：每次上電自動載入，寫入前要輸入 FLASH 確認。</div>
+          <div class="hint warn mt" id="ver-busy"></div></div>
+      </div>
+      <div class="panel mt"><h3><span data-help="versions/list">支援的版本</span> <span class="sp"></span><span class="hint" id="ver-note"></span></h3>
+        <div class="tblwrap"><table id="ver-table"></table></div></div>
+      <div class="panel mt"><h3><span data-help="versions/projects">掃描到的專案</span> <span class="sp"></span><span class="hint mono" id="ver-root"></span></h3>
+        <div class="tblwrap"><table id="ver-projects"></table></div></div>
+    </section>
+
     <!-- ======================= 任務串 ======================= -->
     <section class="page" id="page-chain">
       <h2>任務串</h2>
@@ -406,7 +435,7 @@
       <div class="grid side in-monitor">
         <div id="yolo-settings">
           <div class="panel"><h3><span data-help="yolo/panel.source">資料來源</span></h3><div class="form" id="yolo-form-source"></div></div>
-          <div class="panel mt"><h3><span data-help="yolo/panel.rf">bladeRF（比照主系統）</span></h3>
+          <div class="panel mt"><h3><span data-help="yolo/panel.rf">bladeRF 擷取設定</span></h3>
             <dl class="kv mb" id="yolo-rf-fixed"></dl>
             <div class="form" id="yolo-form-rf"></div>
             <div class="row mt"><button class="btn sm" data-yolo-freqs="patrol">YOLO 輪巡 7 點</button>
@@ -414,7 +443,7 @@
           <div class="panel mt"><h3><span data-help="yolo/panel.stft">時頻圖（STFT）</span></h3>
             <div class="hint mb" id="yolo-stft-fixed" hidden>時頻圖由 FPGA 計算，參數固定：384 點 Kaiser β5、hop 268、補零到 512 點。以下設定不適用。</div>
             <div class="form" id="yolo-form-spectrogram"></div>
-            <div class="row mt"><button class="btn sm" id="yolo-stft-default">還原主系統預設</button></div>
+            <div class="row mt"><button class="btn sm" id="yolo-stft-default">還原預設</button></div>
             <dl class="kv mt" id="yolo-geometry"></dl></div>
           <div class="panel mt"><h3><span data-help="yolo/panel.model">模型</span></h3><div class="form" id="yolo-form-model"></div>
             <dl class="kv mt" id="yolo-model-info"></dl></div>
@@ -534,6 +563,7 @@
 <script src="fpga.js"></script>
 <script src="wifi.js"></script>
 <script src="lab.js"></script>
+<script src="versions.js"></script>
 <script src="charts.js"></script>
 <script src="yolo-help.js"></script>
 <script src="yolo.js"></script>

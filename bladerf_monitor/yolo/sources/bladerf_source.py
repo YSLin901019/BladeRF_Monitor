@@ -1,4 +1,4 @@
-"""bladeRF 2.0 IQ 來源：比照 ismartwave packages/receiver/sa/bladeRF.py 的擷取方式。
+"""bladeRF 2.0 IQ 來源：以 sync_rx 擷取，可選換頻方式。
 
 - 手動增益、SC16_Q11、sync_config(16 buffers × 8192, 8 transfers, 5000 ms)
 - 取樣率 61.44 MS/s、類比頻寬 50 MHz、每次 15.36 ms（對齊後 942,080 點）
@@ -47,7 +47,7 @@ def to_complex(raw: np.ndarray) -> tuple[np.ndarray, float]:
 
 class BladeRFSource(FrameSource):
     name = "bladerf"
-    label = "bladeRF（比照 iSmartWave YOLO 擷取）"
+    label = "bladeRF（IQ）"
     provides = KIND_IQ
 
     def __init__(self, settings: dict, open_guard=None):
@@ -108,7 +108,7 @@ class BladeRFSource(FrameSource):
         self._rx.gain_mode = bl.GainMode.Manual
         self._configure_stream()
         self._info = self._read_device_info()
-        # 先設好取樣率／頻寬／增益與第一個頻點，再預載 quick tune（主系統順序）
+        # 先設好取樣率／頻寬／增益與第一個頻點，再預載 quick tune
         self._apply(self._freqs_mhz[0], self._gain, {})
         self._preload(self._freqs_mhz)
 

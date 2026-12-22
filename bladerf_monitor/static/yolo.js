@@ -31,6 +31,10 @@ const Yolo = (() => {
       ...files.map((f) => [f.name, `${f.name}（${(f.size / 1048576).toFixed(1)} MB）`])];
   }
 
+  /** 來源全部列出；目前連接的裝置做不到的不能選。 */
+  const sourceOptions = () => entries(options.sources).map(([key, label]) =>
+    [key, label, key === "bladerf_stft" && whyNot("stft") ? "目前的影像或 libbladeRF 不支援" : ""]);
+
   function modelOptions() {
     const names = { hailo: "HailoRT", ultralytics: "Ultralytics" };
     return [["none", "不推論（只量測前段）"], ...options.models.map((m) =>
@@ -39,7 +43,7 @@ const Yolo = (() => {
 
   const FORMS = {
     source: [
-      { key: "type", label: "來源", kind: "select", options: () => entries(options.sources), cls: "full" },
+      { key: "type", label: "來源", kind: "select", options: sourceOptions, cls: "full" },
       { key: "file", label: "檔案", kind: "select", options: fileOptions, show: isFile, cls: "full" },
       { key: "serial", label: "bladeRF", kind: "select", show: usesBoard, cls: "full",
         options: () => [["", "目前連接的裝置"], ...state.devices.map((d) => [d.serial, `${d.serial.slice(0, 16)}…`])] },
@@ -49,14 +53,14 @@ const Yolo = (() => {
     ],
     rf: [
       { key: "receive_mode", label: "接收模式", kind: "select", show: usesBoard, cls: "full",
-        options: [["iwave", "iWaveRx"], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]] },
+        options: () => [["iwave", "iWaveRx", !fpgaStft() && state.info && !state.info.iwave?.iq ? "目前不支援" : ""], ["quick", "quick tune 換頻"], ["normal", "一般換頻"]] },
       { key: "frequencies_mhz", label: "中心頻率 (MHz，逗號分隔)", kind: "list", cls: "full" },
       { key: "gain_db", label: "增益 (dB)" },
       { key: "hop", label: "每次擷取換下一個頻點", kind: "check" },
       { key: "stft_bins", label: "頻率 bin 數", kind: "select", show: fpgaStft, cls: "full",
-        options: [[312, "312（內插回主系統格點）"], [416, "416（FPGA 原始輸出）"]] },
+        options: [[312, "312（內插到 160 kHz 格點）"], [416, "416（FPGA 原始輸出）"]] },
       { key: "quick_tune", label: "Quick tune 預載", kind: "select", show: () => usesBoard() && receiveMode() === "quick", cls: "full",
-        options: [["list", "只預載上面的頻點"], ["grid", "比照主系統：119 格點 + 頻點"]] },
+        options: [["list", "只預載上面的頻點"], ["grid", "119 格點 + 上面的頻點"]] },
     ],
     spectrogram: [
       { key: "fft_size", label: "FFT size" },
@@ -67,7 +71,7 @@ const Yolo = (() => {
       { key: "kaiser_beta", label: "Kaiser β", show: () => status.settings.spectrogram.window === "kaiser" },
       { key: "torch_threads", label: "torch 執行緒（0＝預設）" },
       { key: "engine", label: "引擎", kind: "select", cls: "full",
-        options: () => [["torch", options.engines.torch ? "torch（主系統）" : "torch（未安裝，改用 numpy）"], ["numpy", "numpy"]] },
+        options: () => [["torch", options.engines.torch ? "torch" : "torch（未安裝，改用 numpy）"], ["numpy", "numpy"]] },
     ],
     model: [
       { key: "path", label: "模型檔", kind: "select", cls: "full",
@@ -93,7 +97,7 @@ const Yolo = (() => {
   /** 設定或選項有變才重畫，正在輸入時不動，才不會蓋掉使用者打到一半的內容。 */
   function renderForms(force = false) {
     if (!options) return;
-    const key = JSON.stringify([status.settings, options, state.devices.map((d) => d.serial)]);
+    const key = JSON.stringify([status.settings, options, state.devices.map((d) => d.serial), state.info?.iwave]);
     const typing = document.activeElement?.closest?.("#yolo-settings .form");
     if (!force && (key === formKey || typing)) return;
     formKey = key;

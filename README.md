@@ -2,7 +2,7 @@
 
 用瀏覽器觀察與測試 bladeRF 2.0 micro：即時 Sweep、IQ 擷取、FPGA 算好的 STFT 時頻圖、WiFi（DSSS / OFDM）解碼、YOLO 辨識流程、排任務串，
 看掃頻結果、時頻圖、解碼計數、FPGA 的 ALM / M10K / DSP 用量、裝置與軟韌體版本，以及每個任務、每個階段花了多少時間。
-介面風格比照 HackRF Monitor。只做接收，不寫 flash、不載入 FPGA。
+介面風格比照 HackRF Monitor。只做接收；「版本管理」頁可以把各版 FPGA 影像載入 RAM 或寫入 flash，其他頁面不會更動板子上的影像。
 
 ## 啟動
 
@@ -21,9 +21,10 @@
 
 也可以在網頁「總覽」的「改用其他 libbladeRF」直接切換：先在另一個程序試載，可用才切換，Monitor 重新啟動幾秒後會接回原本的裝置。
 選擇存在 `data/library.json`，下次啟動沿用；有給 `--lib` 時以 `--lib` 為準，選的那份不能用時改用系統安裝的。
+要連 FPGA 影像一起換，請用「版本管理」頁（見下方「更換 FPGA 影像」）。
 清單包含系統安裝的、`--lib` 指定過的、下面建置的各發行版本，以及旁邊專案的 `.build/host-install` 與 release 套件；不會更動系統安裝的檔案。
 
-要能選所有發行版本，先執行一次（需要 docker，每版約 5 秒，已建置的會跳過）：
+要能選所有發行版本，先執行一次（需要 docker，每版約 5 秒，已建置的會跳過）；也可以在「版本管理」頁逐版按「建置」：
 
 ```bash
 tools/build_libraries.sh
@@ -39,7 +40,7 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 `--lib` 必須是第一個參數，可以是 iWaveRx 的安裝前綴（`lib/` 與 `python/` 會一起使用），
 或 `libbladeRF.so` 所在的目錄（Python binding 用系統安裝的）。實際載入的版本與檔案印在啟動訊息，也列在「總覽」。
 
-> 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置。
+> 網頁**沒有登入保護**。預設監聽所有網路介面，同網段的人都能操作裝置，**包括更換 FPGA 影像與寫入 flash**。不需要從其他電腦操作時請加 `--host 127.0.0.1`。
 
 需求：Python 3.10 以上、numpy、libbladeRF 與 `bladerf` Python binding；YOLO 辨識另需 `requirements.txt` 的套件（見「YOLO 辨識」）。各功能另外需要：
 
@@ -61,22 +62,13 @@ iWaveRx 有兩種版本，影像與 libbladeRF 要用同一種：v1.0.3 是時�
 IQ、Sweep 與解碼。Monitor 兩種都支援，不看版號，由影像的能力位元與 libbladeRF 提供的功能判斷；兩邊不是同一種時會說明要換哪一邊。
 時頻圖版的 iWaveRx IQ 頻寬固定 56 MHz；v1.0.3 還固定兩支天線、8 位元、76.8 MS/s，之後的版本可以選天線與取樣率。
 
-做不到的選項不會出現在選單，任務串裡有做不到的步驟時，按開始會說明原因。
+目前的影像或 libbladeRF 做不到的功能仍會留在畫面上：頁面、按鈕與選項變暗、不能操作，並寫明原因；
+頁面上方的「到版本管理更換」可以直接去換版本。任務串裡做不到的步驟也會標示，要停用或刪除才能執行。
 
-## 和主系統的關係
+## 和其他程式共用裝置
 
-一片 bladeRF 同一時間只能給一個程式使用。本軟體**不是旁聽主系統**，而是自己控制裝置，
-照您排的任務鏈執行。使用前先停掉主系統：
-
-```bash
-sudo systemctl stop ismartwave.target
-```
-
-用完按畫面上的「釋放裝置」（或關掉本軟體），再啟動主系統：
-
-```bash
-sudo systemctl start ismartwave.target
-```
+Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案的程式。一片 bladeRF 同一時間只能給一個程式使用：
+開始前先停掉正在使用這片板子的程式；要讓其他程式接手時，按畫面上的「釋放裝置」（或關掉 Monitor）。
 
 ## 頁面
 
@@ -92,6 +84,7 @@ sudo systemctl start ismartwave.target
 | 訊號實驗室 | **回放與加工**：回放錄製檔、疊加背景雜訊、看解出的封包；**SNR 測試與比較**：同一筆錄製在多個 SNR 下的解碼率曲線，多筆結果並列比較，匯出 CSV／JSON |
 | YOLO 辨識 | **流程監控**：YOLO 辨識每一段的耗時、FPS、端到端延遲與 CPU，可即時改來源、接收模式、STFT 參數與模型；**多頻點偵測**：每個中心頻率一格，顯示時頻圖、模型輸入與偵測框 |
 | 任務串 | 排 Sweep／IQ／STFT／解碼／等待，每步各選方式，或一鍵套用到全部；儲存、載入、匯出、匯入。執行時看整體運作速度、循環與步驟耗時趨勢、最近一個循環的時間軸、各任務分析（佔循環比例、速度、核心時間比例、每次開銷）、階段耗時、逐次執行明細 |
+| 版本管理 | 列出掃描到的所有 iWaveRx 影像、各版的功能與配對的 libbladeRF；載入 RAM 或寫入 flash、建置缺少的 libbladeRF、切換 libbladeRF |
 | 歷史紀錄 | 每次任務結束自動記一筆（設定 + 統計，存在 `data/history.json`，保留 100 筆）。可檢視單筆、載入回任務串、匯出 JSON；**勾選多筆比較不同配置**（含 DJI 封包數、解出數、解出比例與主機丟棄），每列標出最佳值 |
 | 顯示設定 | 更新間隔、趨勢圖時間範圍、色階與頻譜縱軸範圍（存在瀏覽器） |
 
@@ -106,6 +99,27 @@ sudo systemctl start ismartwave.target
    到「歷史紀錄」勾選這幾筆按「比較勾選的紀錄」。
 4. 停止會等目前這一筆擷取或掃描做完。同一片裝置同時只能跑一個任務（各頁面共用）。
 5. 任務串存在 `data/presets.json`。
+
+### 更換 FPGA 影像
+
+「版本管理」頁掃描 Monitor 所在的**父層資料夾**，把找到的影像都列出來：
+
+- 各專案工作目錄的 `fpga/images/`，以及解開的 release 套件；
+- 各專案 git 紀錄中**所有分支與標籤**的 `fpga/images/`。不必切換分支，也不會更動那個專案。
+
+只列發行檔名 `iwave_rx[_stft]-v<版本>-x<A4|A9>.rbf`，而且旁邊要有 `.sha256`；合成的中間結果不列。出新版本後在該專案 `git fetch`，再按「重新掃描」。
+
+| 動作 | 效果 |
+|---|---|
+| 載入 RAM | 立即生效，斷電後恢復成 flash 內的影像。適合試用 |
+| 寫入 flash | 之後每次上電都載入這一版。要輸入 `FLASH` 確認；寫完會讀回比對。預設接著也載入 RAM，不必重新上電 |
+
+- 載入 RAM 後會重新開啟板子確認 FPGA 有回應，沒有就換一種方式再載入，最多 3 次。
+- 載入前核對 SHA-256 與板子的 FPGA 型號（A4／A9），不符就不動作。裝置任務、YOLO 辨識、回放或速度測試執行中不能載入。
+- 影像要搭配同一種 libbladeRF。預設載入後自動切換到配對的那一份：同版本優先，沒有就用同一種中最新的，也可以先按「建置」。切換時 Monitor 會重新啟動幾秒並接回裝置。
+  libbladeRF 只有 Monitor 自己使用，**不會安裝到系統，也不影響其他程式**；其他程式要用新影像時，請另外更新它們的 libbladeRF。
+- 寫入 flash 時不要拔掉板子。FX3 韌體與 spur 校正不會被更動；萬一中斷，板子只是上電後沒有影像，回到這一頁重新寫入即可。寫入中關閉 Monitor，會等寫完才結束。
+- 「執行中」由 FPGA 的能力位元判斷。v1.3.0 與 v1.4.0 的能力相同，只有由這一頁載入過（紀錄在 `data/images.json`）才分得出來。
 
 ### WiFi 解碼頁的數字
 
@@ -168,9 +182,9 @@ DSSS 在 FPGA 內解到 FCS，主機只收到帶 OpenDroneID 的 frame，其餘�
 
 ### YOLO 辨識
 
-量 iSmartWave 的 YOLO 流程（擷取 → 時頻圖 → 前處理 → 推論 → 後處理）。量測口徑、與主系統的差異、檔案格式與新增來源的方法見 [docs/yolo.md](docs/yolo.md)。
+量 YOLO 辨識流程每一段的耗時（擷取 → 時頻圖 → 前處理 → 推論 → 後處理）。量測口徑、檔案格式與新增來源的方法見 [docs/yolo.md](docs/yolo.md)。
 
-`run.sh` 依序使用 `$BLADERF_MONITOR_PYTHON`、本專案 `.venv`、`../ismartwave/.venv`、`python3`。`../ismartwave/.venv` 已有需要的套件；沒有它時自己建一個：
+`run.sh` 依序使用 `$BLADERF_MONITOR_PYTHON`、本專案 `.venv`、`python3`。這一頁需要的套件用以下指令安裝：
 
 ```bash
 python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r requirements.txt
@@ -179,7 +193,7 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r require
 沒裝這些套件時其他頁面照常使用，只有這一頁會說明缺什麼。torch、HailoRT、Ultralytics 都是選用：沒有 torch 時 STFT 改用 numpy，沒有 HailoRT 時不能跑 `.hef`。
 
 - 開始辨識時會自動借用「總覽」連接的裝置，停止後接回；期間其他頁面不能執行任務。上方列的「停止任務」也能停止辨識。
-- 模型放 `model/`，在「模型」的「模型檔」選單選擇，辨識中切換會自動重新啟動；放入新檔後，沒在辨識時約 15 秒內會出現在選單。另外會列出 `models/`、`/share`、`/usr/share/hailo-models` 與 ismartwave 的模型目錄（位置用 `--ismartwave-dir` 指定，其他目錄用 `--model-dir`）。
+- 模型放 `model/`，在「模型」的「模型檔」選單選擇，辨識中切換會自動重新啟動；放入新檔後，沒在辨識時約 15 秒內會出現在選單。另外會列出 `models/` 與 `/usr/share/hailo-models`，其他目錄用 `--model-dir` 指定（可重複）。預設不選模型，選過的會記住。
 - 啟動參數：`--yolo-source`、`--yolo-model`、`--yolo-autostart`（啟動後直接開始辨識）。
 - 多頻點偵測的全螢幕版面在 `/detections`，網址參數可固定顯示方式，例如 `/detections?mode=last_hit&max=8`。
 - 不開網頁量測：`./run.sh yolo-bench --source synthetic --model none -n 200`。
@@ -197,7 +211,7 @@ v1.3.0 與 v1.4.0 的能力位元相同，會同時列出並顯示 v1.4.0 的用
 
 | 方式 | 做法 | 範圍 | 特性 |
 |---|---|---|---|
-| iWaveRx | 與主系統相同的 `iwave_rx.Receiver.sweep()` | 70–6000 MHz | 第一次規劃全頻段約 2.6 秒，之後沿用 |
+| iWaveRx | `iwave_rx.Receiver.sweep()` | 70–6000 MHz | 第一次規劃全頻段約 2.6 秒，之後沿用 |
 | 一般 `sweep_plan` | libbladeRF 自行規劃 LO | 70–6000 MHz | 第一次規劃全頻段約 3 秒，之後沿用 |
 | quick tune | 舊版 libbladeRF：75、125…5975 MHz 格點 + `sweep_plan_profiles` | 50–6000 MHz | 第一次要預載 119 個 quick tune，約 2.5 秒 |
 
@@ -263,7 +277,7 @@ iWaveRx 的 IQ 與解碼步驟可以各設增益與頻寬。IQ 用 76.8 MS/s 時
 | 設定 RF 參數 | 取樣率、頻寬、增益（只寫入有變動的值） |
 | 換頻 | 一般調頻或 quick tune |
 | 建立串流 | `sync_config` + 啟用 RX |
-| 丟棄舊樣本 | 參數變更後清掉 ring buffer 再等穩定。quick tune 換頻與改增益等 3 ms（實測都在 2 ms 內穩定），改取樣率／頻寬、一般換頻或新建串流仍等 10 ms（比照主系統） |
+| 丟棄舊樣本 | 參數變更後清掉 ring buffer 再等穩定。quick tune 換頻與改增益等 3 ms（實測都在 2 ms 內穩定），改取樣率／頻寬、一般換頻或新建串流仍等 10 ms |
 | IQ 擷取 | 正式的 `sync_rx`；iWaveRx 的「IQ 擷取（含換頻）」把換頻與穩定時間算在內 |
 | STFT 擷取（含換頻） | iWaveRx：換頻、啟動串流、收完設定的長度再結束；每次都重新啟動串流 |
 | STFT 擷取 | quick tune 與一般換頻：只有接收；換頻與丟棄舊樣本另外計時 |
@@ -281,8 +295,7 @@ sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
 `steps_duplicate`、`fft_overflows`、`sync_timeouts` 在每個步驟內的增量總和，正常應為 0；
 不為 0 時「訊息」區會列出是哪一項。IQ 擷取開頭連續 16 個以上樣本全為 0 時，也會在「訊息」區警告（雜訊很弱時零星的 0 是正常的）。
 
-量到的數字是本軟體單獨執行時的結果。主系統同時還在做辨識、傳輸等工作，
-不能直接當成主系統內的耗時。
+量到的數字是 Monitor 單獨執行時的結果。您的應用程式若同時還有其他工作，耗時會不同，不能直接套用。
 
 ## 限制
 
@@ -301,5 +314,5 @@ python3 -m unittest
 ```
 
 測試不需要硬體；網頁的測試要有 Node.js，YOLO 的測試要有 `requirements.txt` 的套件（用 `.venv/bin/python -m unittest`），沒有時自動略過。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
-（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`recording.py`（錄製檔）、`noise.py`（疊加雜訊）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度與逐次紀錄）、`system.py`
+（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`images.py`（掃描影像、配對 libbladeRF）、`program.py`（載入 RAM 與寫 flash 的子程序）、`versions.py`（版本管理的工作）、`recording.py`（錄製檔）、`noise.py`（疊加雜訊）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度與逐次紀錄）、`system.py`
 （主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`yolo/`（YOLO 辨識，架構見 [docs/yolo.md](docs/yolo.md)）、`static/`（網頁，無外部套件）。

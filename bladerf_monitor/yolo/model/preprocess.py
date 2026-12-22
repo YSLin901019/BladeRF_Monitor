@@ -1,4 +1,4 @@
-"""dB 時頻圖 → 模型輸入，與 ismartwave 相同：
+"""dB 時頻圖 → 模型輸入：
 
 1. YoloRecognizer.__spec_dbm_to_uint8：cv2.normalize(NORM_MINMAX) → uint8（每張獨立正規化）
 2. HailoModel.transform_cv2：GaussianBlur(3×3, σ=1.0) → resize(INTER_LINEAR) → 灰階複製 3 通道

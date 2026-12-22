@@ -1,8 +1,8 @@
-# 只有「YOLO 辨識」需要；其他功能只要 numpy。../ismartwave/.venv 已包含這些套件。
+# 只有「YOLO 辨識」需要；其他功能只要 numpy。
 # hailo_platform（HailoRT）與 bladerf（libbladeRF）為系統套件，虛擬環境要加 --system-site-packages。
 numpy>=1.21
 opencv-python-headless>=4.8   # 或系統 python3-opencv
 psutil>=5.9
 cryptography>=3.4             # 選配：解密 .hef.enc
-# torch>=2.2                  # 選配：STFT torch 引擎（主系統同款）；沒有時用 numpy
+# torch>=2.2                  # 選配：STFT torch 引擎；沒有時用 numpy
 # ultralytics                 # 選配：.pt 模型（CPU 推論）

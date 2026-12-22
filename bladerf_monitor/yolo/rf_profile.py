@@ -1,12 +1,6 @@
-"""iSmartWave 的 bladeRF YOLO 擷取設定（比照主系統，不在本系統另行發明）。
+"""YOLO 的 bladeRF 擷取設定：取樣率、頻寬、擷取長度、串流參數、穩定時間與預設頻點。
 
-數值來源（ismartwave repo）：
-- packages/scheduler/mission_builder.py：YOLO_SAMPLE_RATE_HZ / YOLO_BANDWIDTH_HZ /
-  YOLO_TIME_DURATION_SEC / DEFAULT_YOLO_GAIN
-- packages/receiver/sa/bladeRF.py：SYNC_* 串流參數、settle 時間、SC16_Q11 縮放、
-  calc_num_samples / calc_drain_num_samples
-- packages/receiver/sa/quick_tune_plan.py：quick tune 50 MHz 格點
-- packages/sweeper/frequency_plan.py：YOLO 輪巡與 ZC 頻點
+改取樣率、頻寬或長度會改變時頻圖的形狀，模型要用相同的設定訓練才有意義。
 """
 
 from __future__ import annotations
@@ -14,7 +8,7 @@ from __future__ import annotations
 import math
 from typing import Iterable
 
-# ── YOLO 任務 RF 參數（mission_builder.py）────────────────────────────────
+# ── RF 參數────────────────────────────────
 SAMPLE_RATE_HZ = 61.44e6
 BANDWIDTH_HZ = 50e6
 CAPTURE_DURATION_S = 15.36e-3
@@ -22,7 +16,7 @@ DEFAULT_GAIN_DB = 60
 GAIN_MIN_DB = -15
 GAIN_MAX_DB = 60
 
-# ── bladeRF sync stream（bladeRF.py）────────────────────────────────────
+# ── bladeRF sync stream ────────────────────────────────────
 SYNC_NUM_BUFFERS = 16
 SYNC_BUFFER_SIZE = 8192
 SYNC_NUM_TRANSFERS = 8
@@ -36,7 +30,7 @@ IQ_SCALE = 1.0 / 2048.0        # SC16_Q11 (±2048) → ±1.0
 CLIP_THRESHOLD_I16 = 1900
 CLIP_STRIDE = 8
 
-# ── 頻點（frequency_plan.py）────────────────────────────────────────────
+# ── 頻點────────────────────────────────────────────
 YOLO_PATROL_FREQUENCIES_MHZ: tuple[float, ...] = (
     2425.0, 2475.0, 5175.0, 5225.0, 5750.0, 5800.0, 5850.0,
 )
@@ -46,13 +40,13 @@ ZC_FREQUENCIES_MHZ: tuple[float, ...] = (
 FREQ_MIN_MHZ = 70.0
 FREQ_MAX_MHZ = 6000.0
 
-# ── quick tune 格點（quick_tune_plan.py）─────────────────────────────────
+# ── quick tune 格點─────────────────────────────────
 QUICK_TUNE_GRID_HZ: tuple[int, ...] = tuple(mhz * 1_000_000 for mhz in range(75, 5976, 50))
 MAX_QUICK_TUNE_PROFILES = 256
 
 
 def mhz_to_hz(frequency_mhz: float) -> int:
-    """MHz 轉整數 Hz（與主系統 int(round(mhz*1e6)) 一致）。"""
+    """MHz 轉整數 Hz。"""
     return int(round(float(frequency_mhz) * 1_000_000))
 
 
@@ -78,7 +72,7 @@ def build_preload_frequencies_hz(mode: str, frequencies_mhz: Iterable[float]) ->
     """組出 quick tune 預載清單。
 
     mode:
-        "grid"：比照主系統，119 個 50 MHz 格點在前，其餘（不在格點上的）頻點接在後面。
+        "grid"：119 個 50 MHz 格點在前，其餘（不在格點上的）頻點接在後面。
         "list"：只預載本次要用的頻點（啟動較快）。
         "off"：不預載，全部走完整調諧。
     """
@@ -104,7 +98,7 @@ def build_preload_frequencies_hz(mode: str, frequencies_mhz: Iterable[float]) ->
 
 
 def profile_summary() -> dict:
-    """給前端顯示的主系統固定 RF 參數。"""
+    """給前端顯示的固定 RF 參數。"""
     n = calc_num_samples(SAMPLE_RATE_HZ, CAPTURE_DURATION_S)
     return {
         "sample_rate_hz": SAMPLE_RATE_HZ,

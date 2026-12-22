@@ -71,7 +71,7 @@ function renderRecordForm() {
     if (spec.rerender) renderRecordForm(); else $("#rec-calc").textContent = recCalc(f);
   }, busy);
   $("#rec-calc").textContent = recCalc(f);
-  $("#rec-start").disabled = busy || !state.serial || Boolean(lentTo()) || lab.running;
+  $("#rec-start").disabled = busy || !state.serial || Boolean(lentTo()) || lab.running || !canRun("record");
 }
 
 /** 錄製中的進度，與最近一筆錄好的檔案。 */

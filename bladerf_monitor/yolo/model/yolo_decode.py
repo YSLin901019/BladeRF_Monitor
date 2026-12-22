@@ -1,4 +1,4 @@
-"""YOLOv8 風格（DFL）多 head 輸出解碼與 NMS，邏輯與 ismartwave HailoModel 相同。
+"""YOLOv8 風格（DFL）多 head 輸出解碼與 NMS。
 
 差異：bbox／cls head 以 shape 配對（bbox 通道 = 4×reg_max、stride = 輸入高 / 輸出高），
 不依賴輸出名稱排序，換別的 HEF 也能用。

@@ -85,7 +85,7 @@ def main() -> None:
         server.serve_forever()
     finally:
         server.server_close()
-        monitor.close()  # 停止任務鏈並釋放裝置，讓主系統可以接手
+        monitor.close()  # 停止任務鏈並釋放裝置
     if monitor.next_library is not None:
         print("切換 libbladeRF，重新啟動…")
         library.restart(monitor.next_library)

@@ -40,7 +40,7 @@ def make_engine(tmp: Path, **patch) -> Engine:
         settings[section].update(fields)
     (tmp / "iq").mkdir(exist_ok=True)
     (tmp / "spectrogram").mkdir(exist_ok=True)
-    return Engine(settings, data_dir=tmp, model_dirs=[], ismartwave_dir=None, settings_path=None)
+    return Engine(settings, data_dir=tmp, model_dirs=[], settings_path=None)
 
 
 def wait_processed(engine: Engine, n: int, timeout: float = 60.0) -> dict:

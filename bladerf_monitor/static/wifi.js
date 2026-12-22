@@ -16,8 +16,11 @@ const WIFI_FRAME_LIMIT = 300;
 const bandPlan = (band) => state.bands?.[band];
 const wifiLimit = (band) => bandPlan(band)?.dual ? 3 : state.info?.iwave?.wifi_channels || 3;
 const bandOptions = () => {
-  const names = state.info?.iwave ? state.info.iwave.bands : Object.keys(state.bands || {}).filter((b) => !state.bands[b].dual);
-  return (names.length ? names : ["2.4"]).map((b) => [b, BAND_NAMES[b] || b]);
+  const iwave = state.info?.iwave, names = Object.keys(state.bands || {});
+  return (names.length ? names : ["2.4"]).map((b) => {
+    const dual = bandPlan(b)?.dual;
+    return [b, BAND_NAMES[b] || b, (iwave ? iwave.bands.includes(b) : !dual) ? "" : dual ? "需要 xA9 影像" : "目前不支援"];
+  });
 };
 const antennaOptions = (o) => bandPlan(o.band)?.dual ? [...CHANNELS, [2, "RX1 + RX2"]] : CHANNELS;
 

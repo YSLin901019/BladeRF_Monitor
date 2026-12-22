@@ -1,10 +1,10 @@
-"""單一 bladeRF 的操作層（只做接收，不寫 flash、不載入 FPGA）。
+"""單一 bladeRF 的操作層（只做接收；載入影像與寫 flash 在 program.py）。
 
 呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``（``cancel`` 除外）。
 同一片板子有兩種用法，不能同時進行，切換時要丟掉另一邊的狀態：
 
 - 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune，以及自己開著串流接收的 STFT。
-- iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼，主系統用這一種。
+- iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼。
   影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3，
   只有 IQ 與 FPGA 算好的 STFT）。版號大小分不出是哪一種，所以只看能力位元與模組內有哪些功能。
 """
@@ -46,7 +46,7 @@ RETUNE_SETTLE_MS = 10.0
 # quick tune 換頻後的穩定時間。實測（2026-12-01，61.44 MS/s、增益 40 dB）：呼叫後約 0.25 ms
 # 才生效，頻譜在 0.1–0.3 ms 內就正確；只有 2.4↔5 GHz 這類大跳躍有直流偏移暫態，
 # 0.5 ms 約 7 LSB、1 ms 約 3 LSB、2 ms 回到量測底限（雜訊 σ 約 9 LSB）。取 2 ms 再加 1 ms 餘裕。
-# 一般換頻、改取樣率／頻寬／增益與新建串流仍用 RETUNE_SETTLE_MS（未量測，比照主系統）。
+# 一般換頻、改取樣率／頻寬／增益與新建串流仍用 RETUNE_SETTLE_MS（未量測）。
 QUICK_RETUNE_SETTLE_MS = 3.0
 # 只改增益後的穩定時間。實測（2026-12-02）：set_gain 約 2.3 ms，新增益在呼叫返回時生效，
 # 直流暫態最壞（2455 MHz、40→55 dB）約 2 ms 內回到量測底限，一般 1.5 ms 內。同樣取 2 ms + 1 ms 餘裕。
@@ -54,8 +54,7 @@ GAIN_SETTLE_MS = 3.0
 SWEEP_TIMEOUT_MS = 2000
 
 GRID_STEP_HZ = 50_000_000
-# quick tune 預載的格點 (MHz)，每個 LO 涵蓋 ±25 MHz；與主系統
-# SaProcess.BLADERF_PRELOAD_FREQUENCIES_MHZ 前段相同。
+# quick tune 預載的格點 (MHz)，每個 LO 涵蓋 ±25 MHz。
 # sweep 依序讀取這些 quick tune 槽位，順序與連續性不可改動。
 GRID_MHZ: tuple[int, ...] = (
     75, 125, 175, 225, 275, 325, 375, 425, 475, 525,
@@ -72,7 +71,7 @@ GRID_MHZ: tuple[int, ...] = (
     5575, 5625, 5675, 5725, 5775, 5825, 5875, 5925, 5975,
 )
 GRID_HZ = tuple(mhz * 1_000_000 for mhz in GRID_MHZ)
-# IQ 專用的 quick tune 頻率 (MHz)，預載時接在格點後面（比照主系統）。
+# IQ 專用的 quick tune 頻率 (MHz)，預載時接在格點後面。
 # 不在格點上的 IQ 頻率要加在這裡；加進 GRID_MHZ 會打亂 sweep 的 LO 順序與範圍。
 IQ_PRELOAD_MHZ: tuple[float, ...] = (
     5750, 5800, 5850,
@@ -213,9 +212,9 @@ def quick_channel(step: dict) -> int | None:
 def image_mismatch(iwave: dict) -> str | None:
     """影像與 libbladeRF 不是同一種時的說明；成對或無從判斷時是 None。"""
     if iwave["image_stft"] and not iwave["library_stft"]:
-        return "板子上是 STFT 時頻圖影像，目前的 libbladeRF 不支援；請在「總覽」改用時頻圖版的 libbladeRF"
+        return "板子上是 STFT 時頻圖影像，目前的 libbladeRF 不支援；請到「版本管理」改用時頻圖版的 libbladeRF，或載入其他影像"
     if not iwave["image_stft"] and iwave["library_stft"] and not iwave["library_wifi"]:
-        return "目前的 libbladeRF 是時頻圖版，板子上不是 STFT 時頻圖影像；請載入該影像，或在「總覽」改用其他 libbladeRF"
+        return "目前的 libbladeRF 是時頻圖版，板子上不是 STFT 時頻圖影像；請到「版本管理」載入該影像，或改用其他 libbladeRF"
     return None
 
 
@@ -271,11 +270,14 @@ class BladeDevice:
             self.handle = _bladerf.BladeRF(devinfo=match[0])
         except _bladerf.BladeRFError as exc:
             raise DeviceError(
-                f"開啟失敗（{type(exc).__name__}）。裝置可能正被其他程式占用，"
-                "例如主系統 ismartwave 或 bladeRF-cli。") from exc
+                f"開啟失敗（{type(exc).__name__}）。" + (
+                    "FPGA 沒有回應，請到「版本管理」重新載入影像，或把板子的電源拔掉再接回" if type(exc).__name__ == "TimeoutError"
+                    else "裝置可能正被其他程式使用，例如 bladeRF-cli")) from exc
         try:
             if self.handle.board_name != "bladerf2":
                 raise DeviceError(f"只支援 bladeRF 2.0 micro，這片是 {self.handle.board_name}")
+            if not self.handle.is_fpga_configured():
+                raise DeviceError("這片板子沒有載入 FPGA 影像，請到「版本管理」選一個版本載入")
             self.handle.set_tuning_mode(_bladerf.TuningMode.Host)
             self._reset_rx_mux()
         except Exception:
@@ -478,7 +480,7 @@ class BladeDevice:
             if step["type"] == "record":
                 if not (iwave["iq_16bit"] and iwave["iq_antenna"]):
                     raise ValueError(f"{where}錄製需要能只收一支天線、16 位元的 iWaveRx IQ，目前載入的 libbladeRF 沒有，"
-                                     "請在「總覽」改用較新的版本")
+                                     "請在「版本管理」改用較新的版本")
             elif not iwave[step["type"]]:
                 name = {"sweep": "sweep", "decode": "解碼", "stft": "STFT 時頻圖"}[step["type"]]
                 raise ValueError(f"{where}目前的 FPGA 影像與 libbladeRF 沒有{name}功能")
@@ -486,13 +488,13 @@ class BladeDevice:
                 continue
             if step.get("bandwidth_mhz", IWAVE_BW_MHZ) != IWAVE_BW_MHZ and not iwave["set_bandwidth"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 不能改 iWaveRx 的頻寬，請設為 {IWAVE_BW_MHZ} MHz，"
-                                 "或在「總覽」改用較新的版本")
+                                 "或在「版本管理」改用較新的版本")
             if step["type"] == "iq" and step["antenna"] != BOTH_ANTENNAS and not iwave["iq_antenna"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 的 iWaveRx IQ 只能兩支天線同時收，請選 RX1 + RX2，"
-                                 "或在「總覽」改用較新的版本")
+                                 "或在「版本管理」改用較新的版本")
             if step["type"] == "iq" and round(step["sample_rate_msps"] * 1e6) != IWAVE_RATE_HZ and not iwave["iq_rate"]:
                 raise ValueError(f"{where}目前載入的 libbladeRF 的 iWaveRx IQ 只有 76.8 MS/s，請改選 76.8，"
-                                 "或在「總覽」改用較新的版本")
+                                 "或在「版本管理」改用較新的版本")
             if step["type"] != "decode":
                 continue
             if step["band"] not in iwave["bands"]:

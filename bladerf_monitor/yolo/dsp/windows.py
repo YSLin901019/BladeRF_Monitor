@@ -18,7 +18,7 @@ WINDOW_NAMES = ("kaiser", "hann", "hamming", "blackman", "blackmanharris",
                 "nuttall", "flattop", "rectangular")
 
 WINDOW_LABELS = {
-    "kaiser": "Kaiser（主系統預設，β=5）",
+    "kaiser": "Kaiser（預設，β=5）",
     "hann": "Hann",
     "hamming": "Hamming",
     "blackman": "Blackman",

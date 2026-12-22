@@ -370,3 +370,21 @@ nav .live { width: 8px; height: 8px; margin-left: auto; border-radius: 50%; back
 .wall #app { grid-template: 1fr / minmax(0, 1fr); }
 .wall header, .wall nav { display: none; }
 .wall main { padding: 10px 16px; }
+
+/* ---------- 不支援的功能：留在畫面上但變暗 ---------- */
+.unsupported { opacity: .4; filter: grayscale(.7); }
+.panel.unsupported { opacity: 1; filter: none; }                     /* 面板內有說明時，只有內容變暗 */
+.panel.unsupported > [inert], .panel.unsupported[inert] { opacity: .4; filter: grayscale(.7); }
+[inert], [inert] * { cursor: not-allowed; }
+nav button.dim { opacity: .45; gap: 7px; white-space: nowrap; }
+nav button.dim::after { content: "不支援"; margin-left: auto; font-size: 10px; border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; }
+.unsupported-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; padding: 10px 14px;
+  border: 1px solid var(--warn); border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+.unsupported-note b { color: var(--warn); }
+.task.cannot > .tb { opacity: .4; }
+.badge.no { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
+.badge.now { background: var(--ok); color: #06281b; margin-left: 6px; }
+#ver-table td { vertical-align: top; }
+#ver-log { white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin: 6px 0 0; }
+.progress.wait i { width: 30% !important; animation: slide 1.4s infinite ease-in-out; }
+@keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }

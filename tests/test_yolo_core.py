@@ -1,8 +1,11 @@
 """設定驗證、RF 參數、YOLO 解碼、檔案來源安全性。"""
 
+import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -12,7 +15,7 @@ from bladerf_monitor.yolo.model import yolo_decode
 from bladerf_monitor.yolo.sources.base import SourceError
 from bladerf_monitor.yolo.sources.file_source import resolve_in
 
-# /share/best_0427.hef 的實際輸出
+# 一個實際 HEF 的輸出
 HEF_OUTPUTS = {
     "best_0427/conv51": (160, 16, 64), "best_0427/conv54": (160, 16, 8),
     "best_0427/conv62": (80, 8, 64), "best_0427/conv65": (80, 8, 8),
@@ -130,6 +133,32 @@ class FileSafetyTest(unittest.TestCase):
             for name in ("../etc/passwd", "/etc/passwd", ".hidden", "link.cf32", "missing.cf32", ""):
                 with self.assertRaises(SourceError, msg=name):
                     resolve_in(root, name)
+
+
+
+class StandaloneTest(unittest.TestCase):
+    """Monitor 是獨立的工具：不讀、不提到其他專案的主程式。"""
+
+    def test_no_reference_to_another_application(self):
+        root = Path(__file__).resolve().parents[1]
+        files = [p for folder in ("bladerf_monitor", "docs", "tools") for p in (root / folder).rglob("*")
+                 if p.suffix in (".py", ".js", ".html", ".md", ".sh")] + [root / n for n in ("README.md", "run.sh", "requirements.txt")]
+        self.assertGreater(len(files), 50)
+        word = re.compile("主" + "系統|" + "ismart" + "wave", re.I)
+        self.assertEqual([str(p.relative_to(root)) for p in files if word.search(p.read_text(encoding="utf-8"))], [])
+
+    def test_model_key_comes_from_the_environment(self):
+        from bladerf_monitor.yolo.model import crypto
+        from bladerf_monitor.yolo.model.base import ModelError
+        key = "A" * 43 + "="
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "key.env"
+            for text in (key, f"# 說明\nANY_NAME='{key}'\n", f"export K={key}"):
+                path.write_text(text, encoding="utf-8")
+                with mock.patch.dict(os.environ, {crypto.ENV_KEY_FILE: str(path)}):
+                    self.assertEqual(crypto.load_key()[0], key.encode())
+        with mock.patch.dict(os.environ, clear=True), self.assertRaisesRegex(ModelError, crypto.ENV_KEY):
+            crypto.load_key()
 
 
 if __name__ == "__main__":

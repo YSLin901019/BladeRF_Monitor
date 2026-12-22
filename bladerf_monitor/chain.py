@@ -28,7 +28,7 @@ IWAVE_RATE_MSPS = 76.8          # iWaveRx 的 IQ 預設取樣率；舊版 libbla
 IWAVE_RATES_MSPS = (IWAVE_RATE_MSPS, 61.44)
 IWAVE_USABLE_BW_MHZ = 44.8      # iWaveRx sweep 每步保留的頻譜寬度（libbladeRF 預設值）
 
-# 全部走 iWaveRx 介面的任務串：與主系統相同的呼叫，v1.1.0 以後的 libbladeRF 才有
+# 全部走 iWaveRx 介面的任務串，v1.1.0 以後的 libbladeRF 才有
 DEFAULT_IWAVE_CHAIN = {
     "loops": 0,
     "continue_on_error": False,

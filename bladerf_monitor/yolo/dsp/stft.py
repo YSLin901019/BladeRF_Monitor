@@ -1,6 +1,6 @@
-"""IQ → dB 時頻圖，與 ismartwave SpectrogramConverter 相同的演算法，但參數可調、各段分別計時。
+"""IQ → dB 時頻圖，參數可調、各段分別計時。
 
-流程（ismartwave packages/data_handler/recognize/spectrogram_converter.py）：
+流程：
   unfold 分幀 (N, hop=int(N·(1−overlap))) → × 窗 → FFT → |X|²/(N·Σw²)
   → fftshift 等效重排並裁到類比頻寬 → 10·log10（下限 1e-20）
 輸出 (時間幀數, 頻率 bin) float32，列 = 時間、欄 = 頻率。
@@ -16,7 +16,7 @@ import numpy as np
 
 from .windows import make_window, window_metrics
 
-try:  # torch 為選配；主系統用 torch（PocketFFT），沒有時退回 numpy
+try:  # torch（PocketFFT）為選配，沒有時退回 numpy
     import torch
 except Exception:  # pragma: no cover - 依環境而定
     torch = None
@@ -119,7 +119,7 @@ class SpectrogramConverter:
             return self._convert_torch(iq, start, stop)
         return self._convert_numpy(iq, start, stop)
 
-    # ── torch（與主系統相同）────────────────────────────────────────────
+    # ── torch ────────────────────────────────────────────
     def _convert_torch(self, iq: np.ndarray, start: int, stop: int):
         p = self._params
         n = p.fft_size
@@ -150,7 +150,7 @@ class SpectrogramConverter:
         out[:, neg.shape[1]:].copy_(pos)
         t4 = perf()
         out.clamp_min_(1e-20).log10_().mul_(10.0)
-        # 與主系統相同：回傳重用中的 buffer（不複製），下一次 convert 前有效
+        # 回傳重用中的 buffer（不複製），下一次 convert 前有效
         result = out.numpy()
         t5 = perf()
         timings.update(frames=t1 - t0, fft=t2 - t1, power=t3 - t2, crop=t4 - t3, db=t5 - t4)

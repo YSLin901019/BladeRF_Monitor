@@ -1,4 +1,4 @@
-"""Hailo（HailoRT 5.x）推論後端，推論方式與 ismartwave HailoModel 相同：
+"""Hailo（HailoRT 5.x）推論後端：
 VDevice → create_infer_model(HEF) → 輸出設 FLOAT32 → configure → 每次 create_bindings + run。
 """
 
@@ -24,9 +24,8 @@ RUN_TIMEOUT_MS = 10000
 class HailoDetector(Detector):
     backend = "hailo"
 
-    def __init__(self, path: str, settings: dict, ismartwave_dir: Path | None = None):
+    def __init__(self, path: str, settings: dict):
         super().__init__(path, settings)
-        self._ismartwave_dir = ismartwave_dir
         self._plain_path: str | None = None
         self._tmp_path: str | None = None
         self._vdevice = None
@@ -49,7 +48,7 @@ class HailoDetector(Detector):
             raise ModelError(f"無法載入 hailo_platform：{exc}") from exc
         path = Path(self.path)
         if path.name.endswith(".enc"):
-            self._tmp_path = decrypt_to_shm(path, self._ismartwave_dir)
+            self._tmp_path = decrypt_to_shm(path)
             self._plain_path = self._tmp_path
         else:
             self._plain_path = str(path)

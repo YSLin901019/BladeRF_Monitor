@@ -30,7 +30,7 @@ class NullDetector(Detector):
 
 
 class UltralyticsDetector(Detector):
-    """Ultralytics YOLO 權重（.pt），在 CPU 上跑。NMS 用 ultralytics 自己的（依類別），與主系統不同。"""
+    """Ultralytics YOLO 權重（.pt），在 CPU 上跑。NMS 用 ultralytics 自己的（依類別），與 Hailo 後端的不同。"""
 
     backend = "ultralytics"
 

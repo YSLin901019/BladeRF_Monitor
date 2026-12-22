@@ -22,6 +22,7 @@ from .lab import Lab, validate_recipe
 from .library import Libraries
 from .recording import RecordingStore
 from .session import Session
+from .versions import Versions
 
 logger = logging.getLogger("bladerf_monitor.server")
 
@@ -34,6 +35,7 @@ STATIC_FILES = {
     "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
+    "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/yolo.js": ("yolo.js", "text/javascript; charset=utf-8"),
     "/yolo-help.js": ("yolo-help.js", "text/javascript; charset=utf-8"),
@@ -43,6 +45,7 @@ MAX_BODY = 256 * 1024
 HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
 YOLO_PREFIX = "/api/yolo/"
 LAB_PREFIX = "/api/lab/"
+VERSIONS_PREFIX = "/api/versions/"
 YOLO_NAME = "YOLO 辨識"
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
 
@@ -67,7 +70,8 @@ class Monitor:
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()  # 開關裝置與列舉不可同時進行
         self.device_lock = self._lock  # YOLO 自己開啟裝置時也要持有
-        self._lent: str | None = None  # 正由 YOLO 使用的裝置
+        self._lent: str | None = None  # 正由 YOLO 或版本管理使用的裝置
+        self._lent_to = YOLO_NAME
         self._yolo_args = yolo_args
         self._yolo = None  # 第一次用到才建立
         self._yolo_lock = threading.Lock()
@@ -79,6 +83,7 @@ class Monitor:
         self.libraries = Libraries(presets_path.with_name("library.json"))
         self.recordings = RecordingStore(presets_path.with_name("recordings"))
         self.lab = Lab(presets_path.with_name("lab"), self.recordings, self.libraries)
+        self.versions = Versions(presets_path.parent, self.fpga_table, self.libraries, self)
         self.next_library: str | None = None  # 關閉後要改用的 libbladeRF
         self.request_restart = None           # 由 __main__ 設定：關閉伺服器並重新啟動
 
@@ -91,7 +96,7 @@ class Monitor:
                 entry["running"] = session.running
                 entry["info"] = session.info
             if self._lent in found:
-                found[self._lent]["lent_to"] = YOLO_NAME
+                found[self._lent]["lent_to"] = self._lent_to
         return sorted(found.values(), key=lambda d: d["serial"])
 
     def session(self, serial: str) -> Session:
@@ -105,7 +110,7 @@ class Monitor:
         with self._lock:
             if serial not in self._sessions:
                 if serial == self._lent:
-                    raise ValueError(f"bladeRF 正由 {YOLO_NAME}使用，請先停止 {YOLO_NAME}")
+                    raise ValueError(f"bladeRF 正由 {self._lent_to}使用，" + (f"請先停止 {YOLO_NAME}" if self._lent_to == YOLO_NAME else "請等它結束"))
                 session = self._session_factory(serial)
                 session.on_finish = self.add_history
                 session.recordings = self.recordings
@@ -139,19 +144,19 @@ class Monitor:
         engine = self._yolo
         return engine and {"active": engine.active, "serial": engine.borrowed}
 
-    def lend_device(self, serial: str) -> str:
-        """把裝置讓給 YOLO，回傳實際的序號。serial 空白時用已連接的裝置，都沒連接就用找到的第一片。"""
+    def lend_device(self, serial: str, borrower: str = YOLO_NAME) -> str:
+        """把裝置讓給 borrower，回傳實際的序號。serial 空白時用已連接的裝置，都沒連接就用找到的第一片。"""
         with self._lock:
             if self._lent:
-                raise ValueError(f"bladeRF 正由 {YOLO_NAME}使用")
+                raise ValueError(f"bladeRF 正由 {self._lent_to}使用")
             if not serial:
                 serial = next(iter(self._sessions), None) or next((d["serial"] for d in self._list_devices()), None)
                 if serial is None:
                     raise device.DeviceError("找不到 bladeRF，請檢查 USB 連線")
             session = self._sessions.get(serial)
             if session is not None:
-                session.lend(YOLO_NAME)
-            self._lent = serial
+                session.lend(borrower)
+            self._lent, self._lent_to = serial, borrower
         return serial
 
     def take_back_device(self, serial: str) -> None:
@@ -166,13 +171,15 @@ class Monitor:
                 logger.warning("cannot reopen %s: %s", serial, exc)
                 self._sessions.pop(serial)
                 session.close()
-                raise device.DeviceError(f"{YOLO_NAME}結束後無法接回 bladeRF，已改為未連接：{exc}") from exc
+                raise device.DeviceError(f"{self._lent_to}結束後無法接回 bladeRF，已改為未連接：{exc}") from exc
 
     def _yolo_active(self) -> bool:
         return self._yolo is not None and self._yolo.active
 
     def start_bench(self) -> dict:
         with self._lock:
+            if self.versions.running:
+                raise ValueError("正在載入影像或建置 libbladeRF，請等它結束")
             busy = any(session.running for session in self._sessions.values()) or self._yolo_active()
         self.bench.start(busy)
         return self.bench.status()
@@ -182,9 +189,27 @@ class Monitor:
         with self._lock:
             if any(session.running for session in self._sessions.values()) or self._yolo_active():
                 raise ValueError("裝置任務執行中，請先停止再開始回放或測試")
+            if self.versions.running:
+                raise ValueError("正在載入影像或建置 libbladeRF，請等它結束")
         return self.lab.start(kind, body)
 
-    def switch_library(self, prefix) -> dict:
+    def check_idle(self) -> None:
+        """
+        Raises:
+            ValueError: 有裝置任務、YOLO 辨識或回放在執行。
+        """
+        with self._lock:
+            if any(session.running for session in self._sessions.values()) or self._yolo_active() or self.lab.running:
+                raise ValueError("裝置任務、YOLO 辨識或回放執行中，請先停止")
+            if self.bench.status()["running"]:
+                raise ValueError("速度測試執行中，請等它結束")
+
+    def restart_with(self, prefix: str) -> None:
+        """切換 libbladeRF 並重新啟動；給背景工作用，不經過網頁請求。"""
+        self.switch_library(prefix, own_job=True)
+        self.request_restart()
+
+    def switch_library(self, prefix, own_job: bool = False) -> dict:
         """改用另一份 libbladeRF：記下選擇後重新啟動，已連接的裝置會先釋放。"""
         if self.request_restart is None:
             raise ValueError("這個執行方式不支援切換 libbladeRF")
@@ -199,11 +224,14 @@ class Monitor:
                 raise ValueError("速度測試執行中，請等它結束再切換")
             if self.lab.running:
                 raise ValueError("回放或 SNR 測試執行中，請先停止再切換")
+            if self.versions.running and not own_job:
+                raise ValueError("正在載入影像或建置 libbladeRF，請等它結束再切換")
             self.libraries.select(prefix)
             self.next_library = prefix
         return {"instance": self.libraries.instance}
 
     def close(self) -> None:
+        self.versions.close()
         self.lab.stop(wait=15)
         if self._yolo is not None:
             self._yolo.shutdown()
@@ -218,6 +246,7 @@ class Monitor:
             "host": self._host,
             "load": self._sampler.sample(),
             "yolo": self.yolo_state(),
+            "versions_running": self.versions.running,
             "software": {**system.software_versions(), "monitor": __version__,
                          "libbladerf": device.library_version(),
                          "libbladerf_path": device.library_path()},
@@ -366,6 +395,10 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.bench.status()
         if path.startswith(LAB_PREFIX):
             return self._get_lab(path.removeprefix(LAB_PREFIX), query)
+        if path == VERSIONS_PREFIX + "list":
+            return monitor.versions.status(refresh=_first(query, "refresh", int, 0) == 1)
+        if path == VERSIONS_PREFIX + "job":
+            return {"job": monitor.versions.job(), "instance": monitor.libraries.instance}
         match = DEVICE_PATH.match(path)
         if match and match.group(2) == "live":
             session = monitor.session(match.group(1))
@@ -452,6 +485,10 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.start_bench()
         if path.startswith(LAB_PREFIX):
             return self._post_lab(path.removeprefix(LAB_PREFIX), body)
+        if path == VERSIONS_PREFIX + "load":
+            return {"job": monitor.versions.load(body)}
+        if path == VERSIONS_PREFIX + "build":
+            return {"job": monitor.versions.build(body.get("version"))}
         match = DEVICE_PATH.match(path)
         if not match:
             raise NotFound("沒有這個 API")

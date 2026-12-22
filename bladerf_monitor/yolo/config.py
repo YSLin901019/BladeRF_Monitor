@@ -31,17 +31,17 @@ DEFAULT_SETTINGS: dict = {
         "type": "bladerf",
         "file": "",
         "serial": "",
-        "pipelined": True,      # 擷取與處理分在兩個執行緒（比照主系統 receiver / recog 分離）
+        "pipelined": True,      # 擷取與處理分在兩個執行緒
         "queue_depth": 2,
         "realtime": True,       # 模擬／檔案來源依擷取時長節流，模擬真實擷取速度
     },
     "rf": {
         "frequencies_mhz": list(rf_profile.YOLO_PATROL_FREQUENCIES_MHZ),
-        "hop": True,            # 每次擷取換下一個頻點（比照主系統 YOLO 輪巡）
+        "hop": True,            # 每次擷取換下一個頻點
         "gain_db": rf_profile.DEFAULT_GAIN_DB,
-        "receive_mode": "quick",  # 主系統的方式；見 RECEIVE_MODES
+        "receive_mode": "quick",  # 見 RECEIVE_MODES
         "quick_tune": "list",   # 接收模式是 quick 時預載哪些頻點
-        "stft_bins": 312,       # FPGA 時頻圖的頻率 bin：312 = 內插回主系統格點，416 = FPGA 原始輸出
+        "stft_bins": 312,       # FPGA 時頻圖的頻率 bin：312 = 內插到 160 kHz 格點，416 = FPGA 原始輸出
     },
     "spectrogram": {
         "fft_size": 384,
@@ -49,7 +49,7 @@ DEFAULT_SETTINGS: dict = {
         "window": "kaiser",
         "kaiser_beta": 5.0,
         "engine": "torch",
-        "torch_threads": 1,     # 主系統 recog worker 設 torch.set_num_threads(1)
+        "torch_threads": 1,     # 避免和其他執行緒搶 CPU
     },
     "model": {
         "path": NO_MODEL,

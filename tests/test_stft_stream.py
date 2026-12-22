@@ -32,6 +32,9 @@ class Handle:
             raise AttributeError(name)
         return lambda *args, **kwargs: self.log.append((name, *args, *kwargs.values()))
 
+    def is_fpga_configured(self):
+        return True
+
     def names(self):
         return [entry[0] for entry in self.log]
 
