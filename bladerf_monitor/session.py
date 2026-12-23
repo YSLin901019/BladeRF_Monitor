@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from functools import partial
 
 import numpy as np
 
-from . import dsp
+from . import __version__, dsp
 from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
-from .device import (IWAVE_RATE_HZ, STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
+from .device import (STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
                      sweep_flag_names)
 from .receive import stream_options
 from .recording import Writer
@@ -26,8 +28,8 @@ MAX_CONSECUTIVE_ERRORS = 5
 MAX_ISSUES = 60                  # 同類的警告與錯誤合併成一筆，最多保留幾種
 LOG_SENT = 100                   # 每次更新送給瀏覽器的訊息數
 RUN_TELEMETRY_INTERVAL_S = 1.0   # 執行中讀取裝置狀態的最短間隔；讀一次約 5 ms，不必每個步驟都讀
-# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼，以及 WiFi 解碼頁的錄製
-SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record")
+# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼、WiFi 解碼頁的錄製，以及 IQ 錄製頁
+SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record", "iqrec")
 
 
 class SpectrogramWorker:
@@ -114,6 +116,19 @@ def _air_seconds(step: dict) -> float | None:
     if step["type"] == "stft":
         return stft_frames(step["duration_ms"]) * STFT_HOP / STFT_RATE_HZ
     return None
+
+
+def _record_rate(step: dict) -> int:
+    return int(round(step["sample_rate_msps"] * 1e6))
+
+
+def _record_samples(step: dict) -> int:
+    return int(step["duration_s"] * _record_rate(step))
+
+
+def _iso(seconds: float) -> str:
+    """本地時間，含時區。"""
+    return datetime.fromtimestamp(seconds).astimezone().isoformat(timespec="milliseconds")
 
 
 class Session:
@@ -230,7 +245,7 @@ class Session:
         if records:
             if self.recordings is None:
                 raise ValueError("沒有設定錄製檔的位置")
-            self.recordings.check_space(sum(int(s["duration_s"] * IWAVE_RATE_HZ) for s in records))
+            self.recordings.check_space(sum(_record_samples(s) for s in records))
         with self._lock:
             if self.running:
                 raise ValueError("任務鏈執行中，請先停止")
@@ -535,19 +550,27 @@ class Session:
 
     def _run_record(self, index: int, step: dict, timer) -> dict:
         """錄製原始 IQ。停止時保留已經錄到的部分。"""
-        total = int(step["duration_s"] * IWAVE_RATE_HZ)
+        rate, total = _record_rate(step), _record_samples(step)
         entries = step["entries"]
         info = self.info or {}
+        iwave = step["tune"] == "iwave"
+        started = time.time()
+        title = "+".join(f"{e['centre_mhz']:g} MHz" if e["band"] == "custom" else e["band"] for e in entries)
         writer = Writer(self.recordings, {
-            "name": step["name"] or f"{'+'.join(e['band'] for e in entries)} {time.strftime('%m-%d %H:%M:%S')}",
-            "note": step["note"], "distance_m": step["distance_m"], "antenna": step["channel"],
+            "name": step["name"] or f"{title} {time.strftime('%m-%d %H:%M:%S')}",
+            "model": step["model"], "note": step["note"], "distance_m": step["distance_m"], "antenna": step["channel"],
+            "rate_hz": rate, "tune": step["tune"], "started_at": _iso(started),
+            # 檔案本身的格式寫在一起，離開這個程式也能讀
+            "format": {"file": "iq.sc16", "type": "int16", "byte_order": sys.byteorder, "layout": "I, Q 交錯",
+                       "bits": 12, "full_scale": int(dsp.FULL_SCALE)},
+            "rfic_temp_c": (self.telemetry or {}).get("rfic_temp_c"), "monitor": __version__,
             "bandwidth_mhz": step["bandwidth_mhz"], "entries": entries, "requested_s": step["duration_s"], "derived": None,
-            "device": {k: info.get(k) for k in ("serial", "fpga", "firmware", "libbladerf")}})
+            "device": {k: info.get(k) for k in ("serial", "board", "fpga_size_kle", "fpga", "firmware", "libbladerf", "usb_speed")}})
 
         def put(buffer, count, timestamp):
             writer.put(buffer, count, timestamp)
             with self._lock:
-                self._progress["record"] = {"samples": writer.samples, "total": total, "gaps": writer.gaps,
+                self._progress["record"] = {"samples": writer.samples, "total": total, "rate_hz": rate, "gaps": writer.gaps,
                                             "segments": len(writer.segments), "centre_mhz": entry["centre_mhz"]}
 
         meta = None
@@ -557,22 +580,24 @@ class Session:
                 entry = entries[position % len(entries)]
                 position += 1
                 left = total - writer.samples
-                count = min(left, int(entry["dwell_ms"] / 1000 * IWAVE_RATE_HZ)) if len(entries) > 1 else left
+                count = min(left, int(entry["dwell_ms"] / 1000 * rate)) if len(entries) > 1 else left
                 writer.begin(centre_mhz=entry["centre_mhz"], gain_db=entry["gain_db"], band=entry["band"])
-                self.device.record_iq(int(round(entry["centre_mhz"] * 1e6)), step["bandwidth_mhz"], entry["gain_db"], count,
-                                      step["channel"], writer.take, put, self._stop.is_set, timer)
+                record = self.device.record_iq if iwave else self.device.record_iq_general
+                record(int(round(entry["centre_mhz"] * 1e6)), step["bandwidth_mhz"], entry["gain_db"], count,
+                       step["channel"], writer.take, put, self._stop.is_set, timer, rate)
         finally:   # 途中出錯也留下已經錄到的部分
+            ended = time.time()
             with timer("寫完檔案"):
-                meta = writer.finish(stopped=writer.samples < total)
+                meta = writer.finish(stopped=writer.samples < total, ended_at=_iso(ended))
             with self._lock:
                 self._progress.pop("record", None)
                 self._recorded = meta and meta["id"]
         if writer.gaps:
-            self.log("warning", f"步驟 {index + 1} 錄製掉樣本 {writer.gaps} 次，共 {writer.lost_samples / IWAVE_RATE_HZ * 1e3:.1f} ms，"
+            self.log("warning", f"步驟 {index + 1} 錄製掉樣本 {writer.gaps} 次，共 {writer.lost_samples / rate * 1e3:.1f} ms，"
                                 "回放時會分成不同段落")
         if meta:
-            self.log("info", f"錄製完成：{meta['name']}（{writer.samples / IWAVE_RATE_HZ:.2f} s，{len(writer.segments)} 段）")
-        return {"samples": writer.samples, "bytes": writer.samples * 4, "air_s": writer.samples / IWAVE_RATE_HZ,
+            self.log("info", f"錄製完成：{meta['name']}（{writer.samples / rate:.2f} s，{len(writer.segments)} 段）")
+        return {"samples": writer.samples, "bytes": writer.samples * 4, "air_s": writer.samples / rate,
                 "overruns": writer.gaps}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:

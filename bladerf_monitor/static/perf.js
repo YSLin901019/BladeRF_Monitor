@@ -281,8 +281,8 @@ function taskRows(live) {
 const environmentText = (rx) => `${METHOD_NAMES[rx.mode]} · RX${rx.channel + 1} · ${rx.gain_db} dB · ${rx.sample_rate_msps} MS/s · BW ${rx.bandwidth_mhz} MHz`;
 
 // ── 功能效能監控頁 ──────────────────────────────────────
-const SOURCE_KINDS = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "decode", record: "record" };
-const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "wifi", chain: "chain" };
+const SOURCE_KINDS = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "decode", record: "record", iqrec: "record" };
+const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "wifi", iqrec: "iqrec", chain: "chain" };
 const KIND_CHARTS = {
   sweep: [["#ch-sweep", "sweeps_per_s", "Sweep 速度 (sweeps/s，每次)", "sweeps/s"]],
   iq: [["#ch-iq", "effective_msps", "IQ 有效速率 (MS/s，每次)", "MS/s"]],
@@ -498,6 +498,7 @@ function openRunning() {
   showPage(yoloActive() || state.source === "chain" ? "cperf" : "perf");
 }
 function renderLiveDots() {
+  $("#iqrec-live").hidden = !(state.running && state.source === "iqrec");
   $("#perf-live").hidden = !(state.running && state.source !== "chain");
   $("#cperf-live").hidden = !(yoloActive() || (state.running && state.source === "chain"));
 }

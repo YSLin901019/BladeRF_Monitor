@@ -40,6 +40,7 @@
       <button data-page="cperf"><span class="ico">◕</span>複合效能監控<span class="live" id="cperf-live" hidden title="執行中"></span></button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-analysis"><div class="navhead" id="nav-analysis" data-help="nav/analysis">資料分析</div>
+      <button data-page="iqrec"><span class="ico">●</span>IQ 錄製<span class="live" id="iqrec-live" hidden title="錄製中"></span></button>
       <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
       <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     </div>
@@ -274,6 +275,50 @@
         <div class="hint warn mt" id="bench-note" role="status"></div>
         <div class="tiles mt" id="bench-tiles"></div>
         <div class="tblwrap mt"><table id="bench-table"></table></div></details>
+    </section>
+
+    <!-- ======================= IQ 錄製 ======================= -->
+    <section class="page" id="page-iqrec">
+      <h2>IQ 錄製</h2>
+      <div class="grid side">
+        <div>
+          <div class="panel"><h3><span data-help="iqrec/record">錄製設定</span></h3>
+            <div class="form" id="iqrec-form"></div>
+            <div class="calc mt" id="iqrec-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="iqrec-start">● 開始錄製</button>
+              <button class="btn danger" data-stop>■ 停止</button></div>
+            <div class="progress mt" id="iqrec-progress" hidden><i></i></div>
+            <div class="hint mt" id="iqrec-note" role="status"></div>
+            <div class="hint warn mt need-device"></div></div>
+          <div class="panel mt"><h3><span data-help="iqrec/disk">主機硬碟</span> <span class="sp"></span><b class="mono" id="iqrec-disk-free"></b></h3>
+            <div class="meter" id="iqrec-disk-bar"></div>
+            <div class="hint mt" id="iqrec-disk-key"></div>
+            <dl class="kv mt" id="iqrec-disk"></dl></div>
+        </div>
+        <div>
+          <div class="panel"><h3><span data-help="iqrec/files">錄製檔</span></h3>
+            <div class="tblwrap" style="max-height:220px"><table id="iqrec-table"></table></div></div>
+          <div class="panel mt"><h3><span data-help="iqrec/player">回放</span> <span class="hint" id="iqrec-title"></span><span class="sp"></span><span class="hint" id="iqrec-range"></span></h3>
+            <div class="specwrap"><canvas id="iqrec-waterfall" height="320"></canvas></div>
+            <div class="row mt">
+              <button class="btn sm" id="iqrec-toggle" disabled>▶ 播放</button>
+              <select id="iqrec-speed" style="width:auto" aria-label="播放速度" data-help="iqrec/speed">
+                <option value="0.001">0.001×</option><option value="0.01">0.01×</option><option value="0.1">0.1×</option><option value="1" selected>1×</option><option value="5">5×</option></select>
+              <label class="chk"><input type="checkbox" id="iqrec-loop">重複</label>
+              <input type="range" id="iqrec-cursor" min="0" max="1" step="any" value="0" aria-label="回放位置" disabled>
+              <span class="mono" id="iqrec-time"></span>
+              <button class="btn sm" id="iqrec-zoom" disabled>顯示整段</button>
+              <button class="btn sm" id="iqrec-decode" data-help="iqrec/decode" hidden>到訊號實驗室解碼</button></div>
+            <div class="hint mt" id="iqrec-coverage"></div></div>
+          <div class="panel mt"><h3><span data-help="iqrec/frame">游標位置的頻譜與時頻圖</span> <span class="sp"></span>
+              <select id="iqrec-span" style="width:auto" aria-label="一次顯示多長"><option value="1">1 ms</option><option value="5" selected>5 ms</option><option value="20">20 ms</option><option value="50">50 ms</option></select></h3>
+            <div id="iqrec-frame" hidden><canvas id="iqrec-spectrum" height="120"></canvas><canvas id="iqrec-frame-image"></canvas><div class="hint mt" id="iqrec-frame-note"></div></div></div>
+          <div class="panel mt" id="iqrec-meta-panel" hidden><h3><span data-help="iqrec/meta">錄製資訊（meta info）</span> <span class="sp"></span><button class="btn sm" id="iqrec-meta-json">下載 meta.json</button></h3>
+            <div class="grid g2"><dl class="kv" id="iqrec-meta"></dl>
+              <div><div class="form" id="iqrec-edit"></div><div class="row mt"><button class="btn sm" id="iqrec-save">儲存修改</button></div></div></div></div>
+        </div>
+      </div>
     </section>
 
     <!-- ======================= 訊號實驗室 ======================= -->
@@ -622,7 +667,7 @@
       <div class="grid side">
         <div class="panel">
           <div class="row mb"><select id="hist-filter" aria-label="篩選來源" data-help="hist/filter" style="flex:1">
-            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option></select>
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option><option value="iqrec">IQ 錄製</option></select>
             <button class="btn sm" id="hist-refresh">↻</button></div>
           <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
           <div class="row mt"><button class="btn" id="hist-compare" data-help="hist/compare">比較勾選的紀錄</button>
@@ -666,6 +711,7 @@
 <script src="fpga.js"></script>
 <script src="wifi.js"></script>
 <script src="lab.js"></script>
+<script src="iqrec.js"></script>
 <script src="versions.js"></script>
 <script src="perf.js"></script>
 <script src="dash.js"></script>

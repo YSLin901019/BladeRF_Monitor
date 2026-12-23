@@ -157,6 +157,10 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 #lab-waterfall { cursor: crosshair; }
 #lab-cursor { flex: 1 1 160px; accent-color: var(--accent); }
 .lab-pair canvas { display: block; width: 100%; height: 220px; background: #070a0f; border-radius: 6px; image-rendering: pixelated; }
+#iqrec-cursor { flex: 1; min-width: 160px; }
+#iqrec-waterfall { cursor: crosshair; touch-action: none; }
+#iqrec-frame canvas { display: block; width: 100%; background: #070a0f; }
+#iqrec-frame-image { height: 260px; image-rendering: pixelated; }
 .lab-pair .ct { font-size: 12px; margin-bottom: 4px; }
 .lab-key { margin-right: 10px; }
 .lab-key::before { content: ""; display: inline-block; width: 4px; height: 12px; margin-right: 4px; border: 1px solid var(--c); vertical-align: -1px; }

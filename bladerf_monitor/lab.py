@@ -266,6 +266,16 @@ class Lab:
         for path in [self._path(k) for k in keys]:
             path.unlink(missing_ok=True)
 
+    def recordings(self) -> list[dict]:
+        """能在這裡處理的錄製：取樣率和 FPGA 偵測器相同，而且是解碼用的頻段。其他的只能在「IQ 錄製」頁回放。"""
+        return [r for r in self._store.list() if usable(r)]
+
+    def _recording(self, key) -> dict:
+        meta = self._store.get(key)
+        if not usable(meta):
+            raise ValueError("這筆錄製的取樣率或中心頻率不是解碼用的，訊號實驗室不能處理，請到「IQ 錄製」頁回放")
+        return meta
+
     def delete_recording(self, key) -> None:
         with self._lock:
             if self.running and key in (self._job["recording"], self._job["background"]):
@@ -316,7 +326,7 @@ class Lab:
 
     def preview(self, key: str, time_s: float, span_ms: float, recipe: dict) -> dict:
         """回放時間 time_s 起一小段的時頻圖，可以疊加雜訊。"""
-        meta = self._store.get(key)
+        meta = self._recording(key)
         at = max(0, min(int(time_s * RATE_HZ), meta["samples"] - 1))
         segment = next(s for s in reversed(meta["segments"]) if s["offset"] <= at)
         count = min(int(min(max(span_ms, 0.1), 50) / 1000 * RATE_HZ), segment["samples"])
@@ -341,7 +351,7 @@ class Lab:
         Raises:
             ValueError: 設定錯誤或已有工作在跑；訊息可直接顯示給使用者。
         """
-        meta = self._store.get(body.get("recording"))
+        meta = self._recording(body.get("recording"))
         name = " ".join(str(body.get("name") or "").split())[:80]
         job = {"id": uuid.uuid4().hex[:12], "kind": kind, "recording": meta["id"], "name": name or meta["name"], "error": None,
                "done": 0, "total": 0, "stage": "準備", "started": time.time(), "ended": None, "stopped": False, "result": None}
@@ -367,7 +377,7 @@ class Lab:
         else:
             raise ValueError("工作種類錯誤")
         if recipe["background"]:
-            self._store.get(recipe["background"])
+            self._recording(recipe["background"])
         job["background"] = recipe["background"]
         with self._lock:
             if self.running:
@@ -560,6 +570,11 @@ class Lab:
                    elapsed_s=time.time() - self._job["started"])
         self._save(out)
         return out["id"]
+
+
+def usable(meta: dict) -> bool:
+    """meta 是錄製檔的說明或摘要。"""
+    return meta["rate_hz"] == RATE_HZ and any(row["centre_mhz"] in replay.RECEIVERS for row in meta.get("segments") or meta["centres"])
 
 
 def _levels(body: dict) -> dict:

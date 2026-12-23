@@ -16,7 +16,7 @@ const settings = Object.assign(
   readStorage("settings"));
 if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
-const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "錄製" };
+const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "錄製", iqrec: "IQ 錄製" };
 const PALETTE = ["#3fb6ff", "#ff8a3d", "#3ccf8e", "#7c5cff", "#ffb347", "#ff5d6c", "#e879f9", "#a3e635"];
 
 const state = {
@@ -39,10 +39,12 @@ const state = {
   wifiForm: Object.assign({ band: "2.4", wifi_channels: [1, 6, 11], dsss: true, ofdm: true, dji: false,
     channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, ofdm_shift: OFDM_SHIFT, loops: 0 }, readStorage("wifiForm")),
   recForm: null, labForm: null,   // lab.js
+  iqrecForm: null,                // iqrec.js
 };
 
 state.recForm = Object.assign(recDefaults(), readStorage("recForm"));
 state.labForm = Object.assign(labDefaults(), readStorage("labForm"));
+state.iqrecForm = Object.assign(iqrecDefaults(), readStorage("iqrecForm"));
 
 function readStorage(key) {
   try { return JSON.parse(localStorage.getItem("blademon." + key)) || {}; } catch { return {}; }
@@ -209,6 +211,7 @@ async function refreshSystem() {
   renderLoad();
   renderStrip();
   renderLiveDots();
+  if (state.page === "iqrec") renderIqrecStatus();   // 沒連接裝置時也要更新硬碟容量
 }
 
 /** 正在用這片 bladeRF 的其他功能（YOLO 辨識）；沒有時是空字串。 */
@@ -482,6 +485,7 @@ function fitForms() {
   const { sweepForm: sweep, iqForm: iq, wifiForm: wifi } = state;
   SWEEP_MODE.set(sweep, usable(sweepModes(), sweep.mode));
   IQ_MODE.set(iq, usable(iqModes(), iq.tune));
+  if (state.iqrecForm.tune === "iwave" && !canRun("record")) IQREC_MODE.set(state.iqrecForm, "normal");
   if (iq.tune === "iwave") iq.sample_rate_msps = usable(iqRateOptions(), iq.sample_rate_msps);
   const band = usable(bandOptions(), wifi.band);
   if (band !== wifi.band) setBand(wifi, band);
@@ -530,6 +534,7 @@ function showPage(page) {
   if (page === "wifi") refreshLab().catch((e) => toast(e.message));
   if (page === "perf") refreshBench().catch((e) => toast(e.message));
   if (page === "lab") openLab().catch((e) => toast(e.message));
+  if (page === "iqrec") refreshIqrec().catch((e) => toast(e.message));
   if (page === "cperf") openCperf();
   if (page === "yolo" || page === "cperf") Yolo.loop();
   if (page === "versions") refreshVersions().catch((e) => toast(e.message));
@@ -542,6 +547,7 @@ function renderPage(full = false) {
   if (page === "sweep" && full) { drawSpectrum(); drawWaterfall(); }
   if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
   if (page === "lab" && full) renderLab();
+  if (page === "iqrec") { if (full) renderIqrec(); else renderIqrecStatus(); }
   if (page === "chain") renderChainPage();
   if (page === "versions") renderVersionPage();
   if (page === "perf") renderPerfPage();
@@ -754,6 +760,7 @@ function renderForms() {
   renderFields($("#stft-form"), STFT_SPECS, state.stftForm, (s) => rerender("stftForm", s), busy);
   renderFields($("#wifi-form"), WIFI_SPECS, state.wifiForm, (s) => rerender("wifiForm", s), busy);
   renderRecordForm();
+  renderIqrecForm();
   if (state.page === "lab") renderLabCalc();
   updateCalc();
   for (const [id, type] of [["#sweep-start", "sweep"], ["#iq-start", "iq"], ["#stft-start", "stft"], ["#wifi-start", "decode"], ["#chain-start", "chain"]])
@@ -834,7 +841,7 @@ function newStep(type) {
   if (INHERITING.has(type)) step.inherit = true;
   return step;
 }
-const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave", record: "iwave" })[s.type] ?? null;
+const methodOf = (s) => ({ sweep: s.mode, iq: s.tune, stft: s.tune || "iwave", decode: "iwave", record: s.tune || "iwave" })[s.type] ?? null;
 const isIwave = (s) => methodOf(s) === "iwave";
 const isQuick = (s) => methodOf(s) === "quick";
 /** 把方式套用到一個步驟；method 是 iwave、quick 或 normal。 */
@@ -950,7 +957,7 @@ const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", de
 function stepSummary(s) {
   if (!s) return "";
   const antenna = s.type === "iq" && isIwave(s) ? iqAntennaName(s.antenna) : s.channel === 2 ? "RX1 + RX2" : `RX${s.channel + 1}`;
-  if (s.type === "record") return `${s.entries.map((e) => `${e.centre_mhz} MHz (${e.gain_db} dB)`).join(" → ")} · ${s.duration_s} s · ${antenna}`;
+  if (s.type === "record") return `${s.entries.map((e) => `${e.centre_mhz} MHz (${e.gain_db} dB)`).join(" → ")} · ${s.sample_rate_msps ?? 76.8} MS/s · ${s.duration_s} s · ${antenna}`;
   if (s.type === "decode") {
     const kinds = ["dsss", "ofdm", "dji"].filter((k) => s[k]).join("+").toUpperCase();
     return `${s.band} GHz · ch ${s.wifi_channels.join("/") || "—"} · ${kinds} · BW ${s.bandwidth_mhz ?? 56} MHz · ${s.dwell_ms} ms × ${s.repeats} · ${s.gain_db} dB · ${antenna}${shiftNote(s)}`;
@@ -1728,6 +1735,7 @@ function applyStatus(status) {
   if (wasLent !== lentTo()) { renderForms(); renderDevices(); }
   if (wasRunning && !state.running) setTimeout(() => refreshHistory().catch(() => {}), 300);
   if (wasRunning && !state.running && status.source === "record") refreshLab().catch((e) => toast(e.message));
+  if (wasRunning && !state.running && status.source === "iqrec") refreshIqrec(status.recorded).catch((e) => toast(e.message));   // 錄完直接選定，可以馬上回放
   renderHeader();
 }
 
@@ -1943,6 +1951,7 @@ function redrawAll() {
   drawWaterfall();
   state.iqCards.forEach(drawIqCard);
   if (lab.play) buildPlayImage();
+  if (iqrec.view) buildIqrecImage();
   renderPage(true);
 }
 
@@ -2047,6 +2056,7 @@ function bind() {
   bindPerf();
   bindEnvironment();
   bindLab();
+  bindIqrec();
   bindVersions();
   bindDash();
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });

@@ -8,7 +8,7 @@ from . import detector
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, MAX_WIFI_CHANNELS
 from .device import grid_los_for
 from .receive import inherit, validate_environment
-from .recording import MAX_DURATION_S, distance
+from .recording import MAX_DURATION_S, MAX_IQ_DURATION_S, distance
 
 MAX_STEPS = 32
 MAX_IQ_FREQS = 32
@@ -184,28 +184,42 @@ def _decode_step(step: dict) -> dict:
 
 
 MAX_RECORD_ENTRIES = 8
+CUSTOM_BAND = "custom"          # 自訂中心頻率的錄製（「IQ 錄製」頁），不限於解碼用的頻段
 
 
 def _record_step(step: dict) -> dict:
-    """錄製原始 IQ。一個頻段是固定收聽；兩個以上依序輪詢，每個停留 dwell_ms，直到錄滿 duration_s。"""
+    """錄製原始 IQ。一個頻段是固定收聽；兩個以上依序輪詢，每個停留 dwell_ms，直到錄滿 duration_s。
+
+    預設是 iWaveRx 的 76.8 MS/s，和 FPGA 偵測器的輸入相同；tune 是 normal 時走一般 libbladeRF，取樣率可以調低。
+    """
+    tune = _choice(step, "tune", ("iwave", "normal"), "iwave", "接收方式")
+    iwave = tune == "iwave"
     entries = step.get("entries")
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_RECORD_ENTRIES or not all(isinstance(e, dict) for e in entries):
         raise ValueError(f"錄製的頻段需為 1 到 {MAX_RECORD_ENTRIES} 個")
     bands = tuple(name for name, plan in DECODE_BANDS.items() if not plan["dual"])
     out = []
     for entry in entries:
-        band = _choice(entry, "band", bands, "2.4", "錄製頻段")
-        out.append({"band": band, "centre_mhz": DECODE_BANDS[band]["centre_mhz"],
-                    "gain_db": _integer(entry, "gain_db", 0, 60, DECODE_BANDS[band]["gain_db"], "增益 (dB)"),
+        band = _choice(entry, "band", (*bands, CUSTOM_BAND), "2.4", "錄製頻段")
+        custom = band == CUSTOM_BAND
+        out.append({"band": band, "centre_mhz": _number(entry, "centre_mhz", 70, 6000, 2440, "中心頻率 (MHz)") if custom
+                    else DECODE_BANDS[band]["centre_mhz"],
+                    "gain_db": _integer(entry, "gain_db", 0 if iwave else -15, 60, 40 if custom else DECODE_BANDS[band]["gain_db"],
+                                        "增益 (dB)"),
                     "dwell_ms": _integer(entry, "dwell_ms", 20, 10_000, 500, "停留時間 (ms)")})
     return {
         "entries": out,
-        "duration_s": _number(step, "duration_s", 0.1, MAX_DURATION_S, 10, "錄製時間 (s)"),
+        "tune": tune,
+        "sample_rate_msps": _choice(step, "sample_rate_msps", IWAVE_RATES_MSPS, IWAVE_RATE_MSPS, "iWaveRx 的取樣率 (MS/s)") if iwave
+        else _number(step, "sample_rate_msps", 0.521, 61.44, 61.44, "取樣率 (MS/s)"),
+        "duration_s": _number(step, "duration_s", 0.1, MAX_IQ_DURATION_S if any(e["band"] == CUSTOM_BAND for e in out) else MAX_DURATION_S,
+                              10, "錄製時間 (s)"),
         # 只收一支天線才有 12 位元，和 FPGA 偵測器的輸入相同
         "channel": _choice(step, "channel", (0, 1), 0, "天線"),
         "bandwidth_mhz": _number(step, "bandwidth_mhz", 0.2, 56, 56, "頻寬 (MHz)"),
         "name": " ".join(str(step.get("name") or "").split())[:80],
         "note": " ".join(str(step.get("note") or "").split())[:300],
+        "model": " ".join(str(step.get("model") or "").split())[:80],     # 錄的是哪一種機種（發射源）
         "distance_m": distance(step.get("distance_m")),
     }
 

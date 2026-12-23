@@ -167,7 +167,7 @@ class RecordChainTest(unittest.TestCase):
 class RecordingDevice(FakeDevice):
     """每塊填上目前頻率（MHz）的樣本。"""
 
-    def record_iq(self, frequency, bandwidth_mhz, gain, num_samples, antenna, take, put, should_stop, timer):
+    def record_iq(self, frequency, bandwidth_mhz, gain, num_samples, antenna, take, put, should_stop, timer, sample_rate=RATE):
         stamp = time.monotonic_ns()
         while num_samples > 0 and not should_stop():
             buffer = take()

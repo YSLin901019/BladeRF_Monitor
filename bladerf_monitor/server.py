@@ -14,11 +14,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, device, fpga, system
+from . import __version__, device, fpga, playback, system
 from .bench import Bench
 from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
 from .decode import DECODE_BANDS
-from .lab import Lab, validate_recipe
+from .lab import Lab, usable, validate_recipe
 from .library import Libraries
 from .receive import BUFFER_SIZES, DEFAULT_ENVIRONMENT
 from .recording import RecordingStore
@@ -36,6 +36,7 @@ STATIC_FILES = {
     "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
+    "/iqrec.js": ("iqrec.js", "text/javascript; charset=utf-8"),
     "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
     "/perf.js": ("perf.js", "text/javascript; charset=utf-8"),
     "/dash.js": ("dash.js", "text/javascript; charset=utf-8"),
@@ -48,6 +49,7 @@ MAX_BODY = 256 * 1024
 HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
 YOLO_PREFIX = "/api/yolo/"
 LAB_PREFIX = "/api/lab/"
+IQ_PREFIX = "/api/iq/"
 VERSIONS_PREFIX = "/api/versions/"
 YOLO_NAME = "YOLO 辨識"
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
@@ -409,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.bench.status()
         if path.startswith(LAB_PREFIX):
             return self._get_lab(path.removeprefix(LAB_PREFIX), query)
+        if path.startswith(IQ_PREFIX):
+            return self._get_iq(path.removeprefix(IQ_PREFIX), query)
         if path == VERSIONS_PREFIX + "list":
             return monitor.versions.status(refresh=_first(query, "refresh", int, 0) == 1)
         if path == VERSIONS_PREFIX + "job":
@@ -432,7 +436,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "status":
             return monitor.lab.status()
         if name == "list":
-            return {"recordings": monitor.recordings.list(), "results": monitor.lab.results(), "disk": monitor.recordings.usage(),
+            return {"recordings": monitor.lab.recordings(), "results": monitor.lab.results(), "disk": monitor.recordings.usage(),
                     **monitor.lab.status()}
         if name == "decoders":
             return {"decoders": monitor.lab.decoders()}
@@ -443,6 +447,30 @@ class Handler(BaseHTTPRequestHandler):
                       "drop_db": _first(query, "drop_db", float, 0.0)}
             return monitor.lab.preview(_first(query, "id", str), _first(query, "t", float, 0.0),
                                        _first(query, "ms", float, 5.0), validate_recipe(recipe))
+        raise NotFound("沒有這個 API")
+
+    def _get_iq(self, name: str, query: dict):
+        """IQ 錄製頁：磁碟空間、錄製檔與回放。"""
+        store = self.monitor.recordings
+        if name == "list":
+            return {"recordings": [{**r, "decodable": usable(r)} for r in store.list()], "disk": store.usage()}
+        if name == "disk":
+            return store.usage()
+        key = _first(query, "id", str)
+        if name == "meta":
+            return {"meta": store.get(key), "path": str(store.path(key).resolve())}
+        if name == "overview":
+            return playback.overview(store, key, _first(query, "from", float, 0.0), _first(query, "to", float))
+        if name == "frame":
+            return playback.frame(store, key, _first(query, "t", float, 0.0), _first(query, "ms", float, 5.0))
+        raise NotFound("沒有這個 API")
+
+    def _post_iq(self, name: str, body: dict):
+        if name == "update":
+            return self.monitor.recordings.update(body.get("id"), body)
+        if name == "delete":
+            self.monitor.lab.delete_recording(body.get("id"))     # 訊號實驗室正在用的不能刪
+            return self.monitor.recordings.usage()
         raise NotFound("沒有這個 API")
 
     def _post_lab(self, name: str, body: dict):
@@ -499,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
             return monitor.start_bench()
         if path.startswith(LAB_PREFIX):
             return self._post_lab(path.removeprefix(LAB_PREFIX), body)
+        if path.startswith(IQ_PREFIX):
+            return self._post_iq(path.removeprefix(IQ_PREFIX), body)
         if path == VERSIONS_PREFIX + "load":
             return {"job": monitor.versions.load(body)}
         if path == VERSIONS_PREFIX + "build":

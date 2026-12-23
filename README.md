@@ -55,6 +55,7 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 | iWaveRx 的 IQ 只收一支天線 | 同 iWaveRx 的 IQ | `capture_iq()` 有 `antenna` 參數的版本；舊版只能兩支 |
 | iWaveRx 的 IQ 選 61.44 MS/s | 同 iWaveRx 的 IQ | `capture_iq()` 有 `sample_rate_hz` 參數的版本；舊版只有 76.8 MS/s |
 | iWaveRx 的 IQ 只收一支時用 16 位元 | 同 iWaveRx 的 IQ | `IqInfo` 有 `sample_bits` 欄位的版本；舊版只收一支時也是 8 位元 |
+| IQ 錄製 | 任一影像（一般接收方式，最高 61.44 MS/s）；iWaveRx 方式同「錄製原始訊號」 | 任一版本；iWaveRx 方式同「錄製原始訊號」 |
 | 錄製原始訊號 | 同 iWaveRx 的 IQ | 同 iWaveRx 的 IQ，並支援 16 位元 |
 | 訊號實驗室（回放與 SNR 測試） | 不需要裝置 | 任一份有解碼功能的（建議 v1.4.0），可以和目前載入的不同 |
 | quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
@@ -102,6 +103,7 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 | 頁面 | 內容 |
 |---|---|
+| IQ 錄製 | 選中心頻率、取樣率、頻寬、增益與時間，把原始 IQ 存檔。錄製前顯示主機硬碟的剩餘容量、預估大小與最多能錄多久，可以命名並註明機種；錄完直接回放時頻圖、頻譜與強度，並查看 meta info |
 | 訊號實驗室 | **回放與加工**：回放錄製檔、疊加背景雜訊、看解出的封包與每個 RID／DJI 封包的強度（可匯出 CSV）；**SNR 測試與比較**：同一筆錄製在多個 SNR 下的解碼率曲線，多筆結果並列比較，匯出 CSV／JSON |
 | 歷史紀錄 | 每次任務結束自動記一筆（設定 + 統計，存在 `data/history.json`，保留 100 筆）。可檢視單筆、載入回任務串、匯出 JSON；**勾選多筆比較不同配置**（含 DJI 封包數、解出數、解出比例與主機丟棄），每列標出最佳值 |
 
@@ -201,6 +203,30 @@ DSSS 在 FPGA 內解到 FCS，主機只收到帶 OpenDroneID 的 frame，其餘�
 
 「解碼速度測試」用內附的 53 個實錄 OFDM 視窗與兩段 RTL 模擬串流（各 12 ms 訊號）量主機的解碼能力，
 並核對結果與預期相同；不需要裝置，約 1 秒，結果存在 `data/bench.json`。要比較主機或 libbladeRF 版本時請在任務停止時執行。
+
+### IQ 錄製
+
+在「IQ 錄製」頁設定後按「開始錄製」，一次一個中心頻率、一支天線，最長 3600 秒。
+
+| 接收方式 | 取樣率 | 用途 |
+|---|---|---|
+| iWaveRx | 76.8 MS/s（較新的 libbladeRF 也能選 61.44） | 和 FPGA 解碼器的輸入相同 |
+| 一般 | 0.521–61.44 MS/s | 任何影像都能用；只需要窄頻段時檔案小很多 |
+
+- 大小是取樣率 × 時間 × 4 位元組：76.8 MS/s 每秒約 307 MB，10 MS/s 每秒 40 MB。錄完要留下 2 GB，不夠時不能開始，並顯示最多能錄多久。
+- 按停止會保留已經錄到的部分。掉樣本時分成不同段落，次數與數量記在 meta info。
+- 每筆存在 `data/recordings/<編號>/`：`iq.sc16` 是 int16 交錯的 I、Q（滿刻度 2048）；`meta.json` 是名稱、機種、開始與結束時間、中心頻率、取樣率、
+  頻寬、增益、天線、距離、備註、檔案格式、bladeRF 的型號與序號、FPGA／韌體／libbladeRF 版本、RFIC 溫度，以及每一段的位置、時戳、強度與削波。
+  名稱、機種、距離與備註可以事後修改。
+- 回放只在畫面上顯示，不會發射。瀑布圖在時間範圍長時是抽樣，左右拖曳放大後會用到幾乎全部的樣本；游標位置的頻譜與時頻圖一律用全部的樣本。
+- 和「WiFi 解碼」頁的錄製檔放在一起。76.8 MS/s 且中心頻率是解碼頻段（2437、5765、5806.5、5200、5221.5 MHz）的，可以到「訊號實驗室」解碼；
+  其他的只能在這裡回放。
+
+```python
+import json, numpy as np
+meta = json.load(open("meta.json"))
+iq = np.memmap("iq.sc16", np.int16, "r").reshape(-1, 2)      # 第 0 欄是 I，第 1 欄是 Q
+```
 
 ### 錄製與 SNR 測試
 
@@ -360,7 +386,7 @@ sweep 的「穩態掃描速率」不含首次接收、規劃與結束。
 - 不支援 TX。雙 RX 同時擷取與 76.8 MS/s 只有 iWaveRx 方式有。
 - xA9 的 2.4all、5.8all 依 API 文件實作，還沒有在 xA9 上測過。
 - 收到的目標與解出的 frame 不存檔，只保留 100 個目標與最近 300 筆 frame。DJI 只有識別碼，不解析位置。
-- IQ 資料不存檔（「錄製原始訊號」與 YOLO 頁的「儲存這筆」除外）；錄製檔不會自動刪除，要自己注意磁碟空間；歷史紀錄只存設定與統計。
+- IQ 資料不存檔（「IQ 錄製」、「錄製原始訊號」與 YOLO 頁的「儲存這筆」除外）；錄製檔不會自動刪除，要自己注意磁碟空間；歷史紀錄只存設定與統計。
 - YOLO 辨識不能排進任務串，也不會記到歷史紀錄；要留下數字請用該頁的「匯出」。
 - IQ 時頻圖固定 1024 點 FFT，每格取最大值；Pi 5 上運算約 80–90 ms，畫面更新比擷取慢。
 - 頻譜縮圖每點取區內最大值，放大後可看到原始解析度（1024 點影像約 60 kHz，256 點約 240 kHz）。
@@ -372,5 +398,5 @@ python3 -m unittest
 ```
 
 測試不需要硬體；網頁的測試要有 Node.js，YOLO 的測試要有 `requirements.txt` 的套件（用 `.venv/bin/python -m unittest`），沒有時自動略過。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
-（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`images.py`（掃描影像、配對 libbladeRF）、`program.py`（載入 RAM 與寫 flash 的子程序）、`versions.py`（版本管理的工作）、`recording.py`（錄製檔）、`noise.py`（疊加雜訊）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度、切換損失與逐次紀錄）、`receive.py`（複合任務的接收環境）、`system.py`
+（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`images.py`（掃描影像、配對 libbladeRF）、`program.py`（載入 RAM 與寫 flash 的子程序）、`versions.py`（版本管理的工作）、`recording.py`（錄製檔）、`playback.py`（錄製檔的回放畫面）、`noise.py`（疊加雜訊）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度、切換損失與逐次紀錄）、`receive.py`（複合任務的接收環境）、`system.py`
 （主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`yolo/`（YOLO 辨識，架構見 [docs/yolo.md](docs/yolo.md)）、`static/`（網頁，無外部套件）。

@@ -22,7 +22,7 @@ import numpy as np
 
 logger = logging.getLogger("bladerf_monitor.recording")
 
-RATE_HZ = 76_800_000          # 解碼影像的取樣率；IQ 與偵測器的輸入相同
+RATE_HZ = 76_800_000          # 解碼影像的取樣率；IQ 與偵測器的輸入相同。「IQ 錄製」可以用其他取樣率，記在 rate_hz
 SAMPLE_BYTES = 4
 FULL_SCALE = 2048.0
 CLIP_LEVEL = 2047
@@ -30,6 +30,7 @@ CHUNK_SAMPLES = 1 << 20       # 一次讀寫 4 MiB，約 13.7 ms
 MAX_CHUNKS = 256              # 磁碟來不及時最多先放 1 GiB 在記憶體
 RESERVE_BYTES = 2 << 30       # 錄完至少還要留下的空間
 MAX_DURATION_S = 120
+MAX_IQ_DURATION_S = 3600      # 「IQ 錄製」：取樣率低時可以錄很久，實際長度由磁碟空間決定
 LEVEL_STRIDE = 64             # 每幾個樣本取一個來算強度與削波
 
 ID = re.compile(r"^[0-9a-f]{12}$")
@@ -105,7 +106,7 @@ class Writer:
                 self.gaps += 1
                 self.lost_samples += max(0, timestamp - self._expected)
             self.segments.append({"offset": self.samples, "samples": 0, "timestamp": timestamp,
-                                  "t": time.time() - count / RATE_HZ, **self._about})
+                                  "t": time.time() - count / self.meta["rate_hz"], **self._about})
             self._levels.append([0.0, 0, 0])
         self.segments[-1]["samples"] += count
         self.samples += count
@@ -207,10 +208,12 @@ class RecordingStore:
     def usage(self) -> dict:
         self.folder.mkdir(parents=True, exist_ok=True)
         used = sum(p.stat().st_size for p in self.folder.glob("*/iq.sc16"))
-        return {"used_bytes": used, "free_bytes": shutil.disk_usage(self.folder).free, "reserve_bytes": RESERVE_BYTES}
+        disk = shutil.disk_usage(self.folder)
+        return {"used_bytes": used, "free_bytes": disk.free, "total_bytes": disk.total, "reserve_bytes": RESERVE_BYTES,
+                "folder": str(self.folder.resolve())}
 
     def update(self, key: str, body: dict) -> dict:
-        """改名稱、備註與距離。"""
+        """改名稱、備註、機種與距離。"""
         with self._lock:
             meta = self.get(key)
             if "name" in body:
@@ -220,6 +223,8 @@ class RecordingStore:
                 meta["name"] = name
             if "note" in body:
                 meta["note"] = _text(body["note"], 300)
+            if "model" in body:
+                meta["model"] = _text(body["model"], 80)
             if "distance_m" in body:
                 meta["distance_m"] = distance(body["distance_m"])
             self.write_meta(meta)
