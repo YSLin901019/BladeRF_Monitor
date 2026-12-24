@@ -164,6 +164,7 @@ function iqrecMetaRows(meta, path) {
     ["長度", `${fx(meta.samples / meta.rate_hz, 3)} s（${meta.samples.toLocaleString()} 樣本）${meta.stopped ? "，提早停止" : ""}`],
     ["中心頻率", `${unique("centre_mhz")} MHz`], ["取樣率", `${+(meta.rate_hz / 1e6).toFixed(3)} MS/s`], ["頻寬", `${meta.bandwidth_mhz} MHz`],
     ["增益", `${unique("gain_db")} dB`], ["天線", `RX${meta.antenna + 1}`], ["接收方式", METHOD_NAMES[meta.tune || "iwave"]],
+    ["前端放大模組", frontEndText(meta.front_end)],
     ["掉樣本", meta.gaps ? `▲ ${meta.gaps} 次，共 ${meta.lost_samples.toLocaleString()} 樣本` : "0", meta.gaps ? "bad" : ""],
     ["距離", meta.distance_m == null ? null : `${meta.distance_m} m`], ["備註", meta.note],
     ["bladeRF", [d.board === "bladerf2" ? "bladeRF 2.0 micro" : d.board, kle, d.serial].filter(Boolean).join(" · ")],

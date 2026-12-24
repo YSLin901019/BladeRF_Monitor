@@ -57,6 +57,7 @@ h3 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; }
 #job-pill .t { overflow: hidden; text-overflow: ellipsis; }
 .sysbox { display: flex; gap: 12px; font-size: 12px; color: var(--muted); font-family: var(--mono); white-space: nowrap; }
 .sysbox b { color: var(--text); font-weight: 500; }
+.sysbox b.bad { color: var(--err); } .sysbox b.warnv { color: var(--warn); }
 .menu { position: relative; }
 .menu summary { list-style: none; cursor: pointer; }
 .menu summary::-webkit-details-marker { display: none; }
@@ -450,3 +451,15 @@ nav button.dim::after { content: "不支援"; margin-left: auto; font-size: 10px
 .links a { color: var(--accent); }
 .links .hint { display: block; }
 @media (max-width: 1100px) { .dashcols { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- 前端放大模組 ---------- */
+#fe-notes:empty { display: none; }
+#fe-table th[scope=row] { white-space: nowrap; text-align: left; }
+#fe-table td { padding: 4px; }
+.fe-cell { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 100%; min-width: 74px; padding: 7px 6px; cursor: pointer;
+  background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.fe-cell small { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.fe-cell:hover:not(:disabled) { border-color: var(--accent); }
+.fe-cell:disabled { cursor: not-allowed; opacity: .55; }
+.fe-cell[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #04121d; opacity: 1; }
+.fe-cell[aria-pressed=true] small { color: inherit; }

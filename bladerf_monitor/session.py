@@ -161,6 +161,8 @@ class Session:
         self._recorded: str | None = None  # 最近一筆錄製檔的編號
         self.recordings = None  # 錄製檔的 RecordingStore（由 Monitor 設定）
         self.host_usage = None  # 給一段時間（起、迄）回傳主機資源用量（由 Monitor 設定）
+        self.front_end = None  # 前端放大模組（由 Monitor 設定）；只用來記下任務當時的濾波與級數
+        self._front_end_at_start: tuple = (None, 0)
         self.on_finish = None  # 任務鏈結束時以執行摘要呼叫（由 Monitor 設定，用來存歷史紀錄）
         self._telemetry_at = 0.0
         try:
@@ -330,7 +332,13 @@ class Session:
         self.log("info", "任務鏈開始")
         errors = 0
         cycle = 0
+        if self.front_end is not None:
+            try:
+                self.front_end.before_task()
+            except Exception:       # 放大模組的問題不能擋住接收任務
+                logger.exception("reading the front end failed")
         try:
+            self._front_end_at_start = self._front_end_now()
             if not self._prepare(chain):
                 return
             while not self._stop.is_set() and (not chain["loops"] or cycle < chain["loops"]):
@@ -380,6 +388,15 @@ class Session:
             self.log("info", f"任務鏈結束（完成 {done} 個循環）")
             self._finish()
 
+    def _front_end_now(self) -> tuple:
+        """前端放大模組目前的設定，與到目前為止切換過幾次。"""
+        return (self.front_end.brief(), self.front_end.changes) if self.front_end is not None else (None, 0)
+
+    def _front_end_since(self, start: tuple) -> dict | None:
+        """start 當時的設定；changed 表示之後切換過。沒有接模組時是 None。"""
+        setting, changes = start
+        return setting and {**setting, "changed": self.front_end.changes != changes}
+
     def _finish(self) -> None:
         """把這次執行的設定與統計交給 ``on_finish``（沒有任何步驟執行過就不記）。"""
         if self.on_finish is None:
@@ -407,6 +424,7 @@ class Session:
             "switches": snapshot["switches"],
             "cycle": snapshot["cycle"],
             "issues": self.issues(),
+            "front_end": self._front_end_since(self._front_end_at_start),
         }
         if self.host_usage is not None:
             summary["host"] = self.host_usage(status["started_at"], status["ended_at"])
@@ -554,7 +572,7 @@ class Session:
         entries = step["entries"]
         info = self.info or {}
         iwave = step["tune"] == "iwave"
-        started = time.time()
+        started, front_end = time.time(), self._front_end_now()
         title = "+".join(f"{e['centre_mhz']:g} MHz" if e["band"] == "custom" else e["band"] for e in entries)
         writer = Writer(self.recordings, {
             "name": step["name"] or f"{title} {time.strftime('%m-%d %H:%M:%S')}",
@@ -588,7 +606,8 @@ class Session:
         finally:   # 途中出錯也留下已經錄到的部分
             ended = time.time()
             with timer("寫完檔案"):
-                meta = writer.finish(stopped=writer.samples < total, ended_at=_iso(ended))
+                meta = writer.finish(stopped=writer.samples < total, ended_at=_iso(ended),
+                                     front_end=self._front_end_since(front_end))
             with self._lock:
                 self._progress.pop("record", None)
                 self._recorded = meta and meta["id"]

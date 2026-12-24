@@ -17,7 +17,7 @@ SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
     const context = vm.createContext({ location: { pathname: "/", search: "" }, document: {}, structuredClone,
       localStorage: { getItem: () => null, setItem: () => {} } });
-    for (const name of ["help", "fpga", "wifi", "lab", "iqrec", "versions", "charts", "yolo-help", "yolo", "perf", "dash", "app"]) {
+    for (const name of ["help", "fpga", "wifi", "lab", "iqrec", "frontend", "versions", "charts", "yolo-help", "yolo", "perf", "dash", "app"]) {
       const text = fs.readFileSync(`${dir}/${name}.js`, "utf8");
       vm.runInContext(name === "app" ? text.slice(0, text.indexOf("(async function init()")) : text, context);
     }

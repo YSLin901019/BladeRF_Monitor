@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, device, fpga, playback, system
+from . import __version__, device, fpga, frontend, playback, system
 from .bench import Bench
 from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
 from .decode import DECODE_BANDS
@@ -36,6 +36,7 @@ STATIC_FILES = {
     "/fpga.js": ("fpga.js", "text/javascript; charset=utf-8"),
     "/wifi.js": ("wifi.js", "text/javascript; charset=utf-8"),
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
+    "/frontend.js": ("frontend.js", "text/javascript; charset=utf-8"),
     "/iqrec.js": ("iqrec.js", "text/javascript; charset=utf-8"),
     "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
     "/perf.js": ("perf.js", "text/javascript; charset=utf-8"),
@@ -50,6 +51,7 @@ HISTORY_LIMIT = 100  # 保留最近幾次執行的摘要
 YOLO_PREFIX = "/api/yolo/"
 LAB_PREFIX = "/api/lab/"
 IQ_PREFIX = "/api/iq/"
+FRONTEND_PREFIX = "/api/frontend/"
 VERSIONS_PREFIX = "/api/versions/"
 YOLO_NAME = "YOLO 辨識"
 DEVICE_PATH = re.compile(r"^/api/devices/([0-9A-Za-z]{1,64})/([a-z_]+)$")
@@ -89,6 +91,7 @@ class Monitor:
         self.recordings = RecordingStore(presets_path.with_name("recordings"))
         self.lab = Lab(presets_path.with_name("lab"), self.recordings, self.libraries)
         self.versions = Versions(presets_path.parent, self.fpga_table, self.libraries, self)
+        self.front_end = frontend.FrontEnd(presets_path.with_name("front_end.json"))
         self.next_library: str | None = None  # 關閉後要改用的 libbladeRF
         self.request_restart = None           # 由 __main__ 設定：關閉伺服器並重新啟動
 
@@ -120,6 +123,7 @@ class Monitor:
                 session.on_finish = self.add_history
                 session.recordings = self.recordings
                 session.host_usage = self._load.usage
+                session.front_end = self.front_end
                 self._sessions[serial] = session
             return self._sessions[serial]
 
@@ -262,6 +266,7 @@ class Monitor:
             "load": self._load.latest(),
             "loads": self._load.since(since),
             "yolo": self.yolo_state(),
+            "front_end": self.front_end.latest(),
             "versions_running": self.versions.running,
             "software": {**system.software_versions(), "monitor": __version__,
                          "libbladerf": device.library_version(),
@@ -413,6 +418,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._get_lab(path.removeprefix(LAB_PREFIX), query)
         if path.startswith(IQ_PREFIX):
             return self._get_iq(path.removeprefix(IQ_PREFIX), query)
+        if path == FRONTEND_PREFIX + "status":
+            return {**monitor.front_end.status(refresh=_first(query, "refresh", int, 0) == 1), **frontend.describe()}
         if path == VERSIONS_PREFIX + "list":
             return monitor.versions.status(refresh=_first(query, "refresh", int, 0) == 1)
         if path == VERSIONS_PREFIX + "job":
@@ -473,6 +480,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.monitor.recordings.usage()
         raise NotFound("沒有這個 API")
 
+    def _post_frontend(self, name: str, body: dict):
+        """前端放大模組：切換濾波與級數、選擇模組、接線診斷。"""
+        front_end = self.monitor.front_end
+        if name == "set":
+            return front_end.set(body.get("filter"), body.get("stage"))
+        if name == "select":
+            return front_end.select(body.get("board"))
+        if name == "diagnose":
+            return front_end.diagnose()
+        raise NotFound("沒有這個 API")
+
     def _post_lab(self, name: str, body: dict):
         monitor = self.monitor
         if name in ("play", "test", "export"):
@@ -529,6 +547,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._post_lab(path.removeprefix(LAB_PREFIX), body)
         if path.startswith(IQ_PREFIX):
             return self._post_iq(path.removeprefix(IQ_PREFIX), body)
+        if path.startswith(FRONTEND_PREFIX):
+            return self._post_frontend(path.removeprefix(FRONTEND_PREFIX), body)
         if path == VERSIONS_PREFIX + "load":
             return {"job": monitor.versions.load(body)}
         if path == VERSIONS_PREFIX + "build":

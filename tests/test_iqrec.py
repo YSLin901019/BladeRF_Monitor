@@ -190,7 +190,7 @@ SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
     const fx = (v, d = 2) => Number(v).toFixed(d), duration = (s) => `${s.toFixed(1)} s`;
     const context = vm.createContext({ state: { page: "" }, fx, duration, METHOD_NAMES: { iwave: "iWaveRx", normal: "一般" } });
-    for (const name of ["help.js", "wifi.js", "lab.js", "iqrec.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
+    for (const name of ["help.js", "wifi.js", "lab.js", "iqrec.js", "frontend.js"]) vm.runInContext(fs.readFileSync(`${dir}/${name}`, "utf8"), context);
     console.log(JSON.stringify(vm.runInContext(expression, context)));
 """
 

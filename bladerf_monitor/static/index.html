@@ -17,7 +17,7 @@
     <button class="pill" id="job-pill"><span class="dot"></span><span class="t">閒置</span></button>
     <button class="btn sm danger" data-stop id="top-stop" hidden>■ 停止任務</button>
     <div class="grow"></div>
-    <div class="sysbox"><span data-help="sys/cpu">CPU <b id="sys-cpu">-</b></span><span data-help="sys/temp">溫度 <b id="sys-temp">-</b></span>
+    <div class="sysbox"><span data-help="sys/frontend" hidden>前端放大 <b id="sys-frontend">-</b></span><span data-help="sys/cpu">CPU <b id="sys-cpu">-</b></span><span data-help="sys/temp">溫度 <b id="sys-temp">-</b></span>
       <span data-help="sys/mem">記憶體 <b id="sys-mem">-</b></span><span data-help="sys/load">負載 <b id="sys-load">-</b></span><span data-help="sys/rfic">RFIC <b id="sys-rfic">-</b></span></div>
     <span class="pill" id="conn-pill" data-help="sys/conn"><span class="dot"></span><span class="t">連線</span></span>
   </header>
@@ -26,6 +26,7 @@
     <div class="navgroup">
       <button data-page="dash" class="active"><span class="ico">◉</span>總覽</button>
       <button data-page="versions"><span class="ico">⇪</span>版本管理<span class="live" id="ver-live" hidden title="執行中"></span></button>
+      <button data-page="frontend"><span class="ico">▷</span>前端放大模組</button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-single"><div class="navhead" id="nav-single" data-help="nav/single">單一功能測試</div>
       <button data-page="sweep"><span class="ico">≋</span>即時 Sweep</button>
@@ -398,6 +399,26 @@
       </div>
     </section>
 
+    <!-- ======================= 前端放大模組 ======================= -->
+    <section class="page" id="page-frontend">
+      <div class="row mb"><h2 style="margin:0">前端放大模組</h2>
+        <span class="pill" id="fe-pill" role="status"><span class="dot"></span><span class="t">—</span></span><span class="sp"></span>
+        <button class="btn sm" id="fe-refresh" data-help="frontend/refresh">↻ 重新讀取</button></div>
+      <div class="hint warn mb" id="fe-notes" role="alert"></div>
+      <div class="grid g2">
+        <div class="panel"><h3><span data-help="frontend/switch">濾波與放大級數</span> <span class="sp"></span><span class="hint">按下立即切換</span></h3>
+          <div class="mb" id="fe-board-row" hidden><label class="field" data-help="frontend/board"><span>Arduino</span><select id="fe-board"></select></label></div>
+          <div class="tblwrap"><table id="fe-table"></table></div>
+          <div class="hint mt">任務執行中也能切換，頻譜會直接反映；其他程式正在用這片 bladeRF 時也會受影響。歷史紀錄與錄製檔會註明途中有切換。增加級數後若出現削波，請降低 bladeRF 的增益或減少級數。</div></div>
+        <div>
+          <div class="panel"><h3><span data-help="frontend/state">目前狀態</span></h3><dl class="kv" id="fe-info"></dl></div>
+          <div class="panel mt"><h3><span data-help="frontend/diagnose">接線診斷</span> <span class="sp"></span><button class="btn sm" id="fe-diagnose">執行診斷</button></h3>
+            <dl class="kv" id="fe-diagnosis"></dl>
+            <div class="hint mt">讀不到載板時使用，不會改變輸出。</div></div>
+        </div>
+      </div>
+    </section>
+
     <!-- ======================= 版本管理 ======================= -->
     <section class="page" id="page-versions">
       <div class="row mb"><h2 style="margin:0">版本管理</h2>
@@ -719,6 +740,7 @@
 <script src="wifi.js"></script>
 <script src="lab.js"></script>
 <script src="iqrec.js"></script>
+<script src="frontend.js"></script>
 <script src="versions.js"></script>
 <script src="perf.js"></script>
 <script src="dash.js"></script>

@@ -58,6 +58,7 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 | IQ 錄製 | 任一影像（一般接收方式，最高 61.44 MS/s）；iWaveRx 方式同「錄製原始訊號」 | 任一版本；iWaveRx 方式同「錄製原始訊號」 |
 | 解碼實驗室的「錄製原始訊號」 | 同 iWaveRx 的 IQ | 同 iWaveRx 的 IQ，並支援 16 位元 |
 | 解碼實驗室的回放與 SNR 測試 | 不需要裝置 | 任一份有解碼功能的（建議 v1.4.0），可以和目前載入的不同 |
+| 前端放大模組 | 不需要裝置；要接 Arduino R4（燒好 `r4_lna_fw`）與前端載板 | 不需要 |
 | quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
 
 iWaveRx 有兩種版本，影像與 libbladeRF 要用同一種：v1.0.3 是時頻圖版，只有 IQ 與 STFT；v1.0.2 以前與 v1.1.0 以後有
@@ -74,12 +75,13 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 ## 頁面
 
-左側選單切換頁面；上方列顯示裝置、目前任務（附「停止任務」）、主機 CPU／溫度／記憶體／負載與 RFIC 溫度。
+左側選單切換頁面；上方列顯示裝置、目前任務（附「停止任務」）、前端放大模組的設定（有接時）、主機 CPU／溫度／記憶體／負載與 RFIC 溫度。
 
 | 頁面 | 內容 |
 |---|---|
 | 總覽 | 基本操作、主要功能（目前版本不支援的變暗並說明原因）、更新資訊與好用連結。不顯示即時數字；內容在 `static/dash.js`，新增功能時一起更新 |
 | 版本管理 | **裝置與 libbladeRF**：連接／釋放裝置，型號、序號、USB、FPGA 容量、iWaveRx 能力、溫度與供電，FX3 韌體、FPGA 與各軟體版本，切換 libbladeRF，目前 RX 狀態、能力範圍、spur 校正與主機；**影像與燒錄**：掃描到的所有 iWaveRx 影像、各版的功能與配對的 libbladeRF，載入 RAM 或寫入 flash、建置缺少的 libbladeRF；**FPGA 資源**：ALM／M10K／DSP 用量、各區塊、各版影像比較 |
+| 前端放大模組 | 切換天線與 bladeRF 之間那片載板的濾波頻段與 LNA 級數，顯示讀回的狀態並可診斷接線（見「前端放大模組」） |
 
 **單一功能測試：一次只測 bladeRF 的一項功能**
 
@@ -114,6 +116,28 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 | 顯示設定 | 更新間隔、趨勢圖時間範圍、色階與頻譜縱軸範圍（存在瀏覽器） |
 
 各功能頁只放設定與訊號結果。頁面上方有一列摘要（狀態、速度、成功率、錯誤、警告、CPU），按「效能監控 →」到對應的效能頁；點上方列的任務狀態也會過去。
+
+### 前端放大模組
+
+載板用一顆 MCP23017 選擇濾波器與 LNA 級數，由 Arduino R4（Nano R4、UNO R4）以 I2C 控制，Arduino 用 USB 接到執行 Monitor 的主機。
+韌體是 arduino-lna 專案的 `r4_lna/r4_lna_fw`，要先燒好；Monitor 直接用它的序列埠協定，不需要 pyserial，也不需要那個專案的檔案。
+
+| 濾波 | 直通 | 1 級 | 2 級 |
+|---|---|---|---|
+| 840 MHz | `A426` | `5C36` | `5BD6` |
+| 1440 MHz | `A42A` | `5C3A` | `5BDA` |
+| 2400 MHz | `A424` | `5C34` | `5BD4` |
+| 5200/5800 MHz | `A428` | `5C38` | `5BD8` |
+| T1 | `A425` | `5C35` | `5BD5` |
+| T2 | `A429` | `5C39` | `5BD9` |
+
+- 按下表格中的一格就立即切換，並讀回核對；只能選表內的組合。任務執行中也能切換。
+- 每次任務的濾波與級數會記到歷史紀錄（可並列比較），IQ 錄製與解碼實驗室的錄製檔也會寫進 `meta.json` 的 `front_end`；途中切換過時 `changed` 是 `true`。
+  YOLO 辨識不記錄。
+- 只在開啟頁面、切換、剛接上與任務開始時讀取載板，平常不輪詢，避免 I2C 干擾收訊。用其他程式切換過時按「重新讀取」。
+- Arduino 重新上電後，韌體會把載板設回 2400 MHz、直通；Monitor 不會自動恢復之前的設定。
+- 切換不經過 bladeRF，所以**其他程式正在用這片 bladeRF 收訊時也會受影響**，切換前請先確認。
+- 執行 Monitor 的使用者要在 `dialout` 群組。接了多片 Arduino R4 時要在頁面上選一片，選擇存在 `data/front_end.json`。
 
 ### 切換損失怎麼算
 
@@ -216,7 +240,7 @@ DSSS 在 FPGA 內解到 FCS，主機只收到帶 OpenDroneID 的 frame，其餘�
 - 大小是取樣率 × 時間 × 4 位元組：76.8 MS/s 每秒約 307 MB，10 MS/s 每秒 40 MB。錄完要留下 2 GB，不夠時不能開始，並顯示最多能錄多久。
 - 按停止會保留已經錄到的部分。掉樣本時分成不同段落，次數與數量記在 meta info。
 - 每筆存在 `data/recordings/<編號>/`：`iq.sc16` 是 int16 交錯的 I、Q（滿刻度 2048）；`meta.json` 是名稱、機種、開始與結束時間、中心頻率、取樣率、
-  頻寬、增益、天線、距離、備註、檔案格式、bladeRF 的型號與序號、FPGA／韌體／libbladeRF 版本、RFIC 溫度，以及每一段的位置、時戳、強度與削波。
+  頻寬、增益、天線、距離、備註、檔案格式、bladeRF 的型號與序號、FPGA／韌體／libbladeRF 版本、RFIC 溫度、前端放大模組的設定，以及每一段的位置、時戳、強度與削波。
   名稱、機種、距離與備註可以事後修改。
 - 回放只在畫面上顯示，不會發射。瀑布圖在時間範圍長時是抽樣，左右拖曳放大後會用到幾乎全部的樣本；游標位置的頻譜與時頻圖一律用全部的樣本。
 - 和「解碼實驗室」的錄製檔放在一起。76.8 MS/s 且中心頻率是解碼頻段（2437、5765、5806.5、5200、5221.5 MHz）的，可以到「解碼實驗室」解碼；
@@ -398,5 +422,5 @@ python3 -m unittest
 ```
 
 測試不需要硬體；網頁的測試要有 Node.js，YOLO 的測試要有 `requirements.txt` 的套件（用 `.venv/bin/python -m unittest`），沒有時自動略過。程式在 `bladerf_monitor/`：`device.py`（硬體操作）、`session.py`
-（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`images.py`（掃描影像、配對 libbladeRF）、`program.py`（載入 RAM 與寫 flash 的子程序）、`versions.py`（版本管理的工作）、`recording.py`（錄製檔）、`playback.py`（錄製檔的回放畫面）、`noise.py`（疊加雜訊）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度、切換損失與逐次紀錄）、`receive.py`（複合任務的接收環境）、`system.py`
+（任務鏈執行）、`chain.py`（任務格式）、`decode.py`（解碼計數與 frame）、`bench.py`（解碼速度測試）、`images.py`（掃描影像、配對 libbladeRF）、`program.py`（載入 RAM 與寫 flash 的子程序）、`versions.py`（版本管理的工作）、`recording.py`（錄製檔）、`playback.py`（錄製檔的回放畫面）、`noise.py`（疊加雜訊）、`frontend.py`（前端放大模組）、`detector.py`（FPGA 偵測器的軟體版）、`replay.py`（分塊回放的工作程序）、`lab.py`（回放與 SNR 測試）、`library.py`（選擇 libbladeRF）、`fpga.py`（資源表）、`stats.py`（耗時、速度、切換損失與逐次紀錄）、`receive.py`（複合任務的接收環境）、`system.py`
 （主機資訊與負載）、`dsp.py`、`server.py`（含歷史紀錄）、`yolo/`（YOLO 辨識，架構見 [docs/yolo.md](docs/yolo.md)）、`static/`（網頁，無外部套件）。

@@ -202,6 +202,7 @@ async function refreshSystem() {
     renderLibrary();
   }
   if (state.system.versions_running && !ver.polling) refreshVersions().catch(() => {});   // 其他分頁開始的載入或建置
+  applyFrontEnd(state.system.front_end);
   const l = state.system.load;
   $("#sys-cpu").textContent = l.cpu == null ? "-" : `${l.cpu.toFixed(0)}%`;
   $("#sys-temp").textContent = l.temp == null ? "-" : `${l.temp.toFixed(1)}°C`;
@@ -535,6 +536,7 @@ function showPage(page) {
   if (page === "lab") openLab().catch((e) => toast(e.message));
   if (page === "iqrec") refreshIqrec().catch((e) => toast(e.message));
   if (page === "cperf") openCperf();
+  if (page === "frontend") loadFrontEnd(true).catch((e) => toast(e.message));
   if (page === "yolo" || page === "cperf") Yolo.loop();
   if (page === "versions") refreshVersions().catch((e) => toast(e.message));
   renderPage(true);
@@ -549,6 +551,7 @@ function renderPage(full = false) {
   if (page === "iqrec") { if (full) renderIqrec(); else renderIqrecStatus(); }
   if (page === "chain") renderChainPage();
   if (page === "versions") renderVersionPage();
+  if (page === "frontend") renderFrontEnd();
   if (page === "perf") renderPerfPage();
   if (page === "cperf") renderCperfPage();
   renderStrip(page);
@@ -1798,6 +1801,7 @@ function renderHistoryView() {
     ["結果", run.error ? run.error : "正常結束 / 手動停止", run.error ? "bad" : "good"],
     ["裝置序號", run.serial], ["FPGA / 韌體", `${run.device?.fpga || "—"} / ${run.device?.firmware || "—"}`],
     ["libbladeRF", `${run.device?.libbladerf || "—"}  ${run.device?.libbladerf_path || ""}`],
+    ...(run.front_end ? [["前端放大模組", frontEndText(run.front_end)]] : []),
     ...(run.chain?.rx ? [["接收環境", environmentText(run.chain.rx)]] : []),
     ...(run.host?.cpu ? [["主機資源", hostUsageText(run.host)]] : []),
   ]));
@@ -1825,6 +1829,7 @@ function renderCompare(view, runs) {
     metric("開始時間", (r) => stamp(r.started_at), null, String),
     metric("步驟配置", (r) => (r.chain?.steps || []).filter((s) => s.enabled)
       .map((s, i) => `${i + 1}.${STEP_NAMES[s.type]}${isQuick(s) ? "(QT)" : ["iq", "sweep", "stft"].includes(s.type) && isIwave(s) ? "(iWaveRx)" : ""}`).join(" "), null, String),
+    metric("前端放大模組", (r) => frontEndText(r.front_end) || "—", null, String),
     metric("完成循環", (r) => r.cycles, null, String),
     metric("平均循環 ms", (r) => cycleRow(r)?.avg_ms, "low", ms),
     metric("循環 p95 ms", (r) => cycleRow(r)?.p95_ms, "low", ms),
@@ -2057,6 +2062,7 @@ function bind() {
   bindLab();
   bindIqrec();
   bindVersions();
+  bindFrontEnd();
   bindDash();
   $("#btn-hold").onclick = guard(async () => { await device("reset_hold"); state.sweepSince = 0; });
   $("#btn-zoom").onclick = () => setView(null);
