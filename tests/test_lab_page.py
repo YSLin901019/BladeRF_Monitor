@@ -1,4 +1,4 @@
-"""訊號實驗室頁與錄製表單：執行 static/ 的 JavaScript，確認欄位有說明、元素存在、計算正確。"""
+"""解碼實驗室頁與錄製表單：執行 static/ 的 JavaScript，確認欄位有說明、元素存在、計算正確。"""
 
 import json
 import re
@@ -44,6 +44,17 @@ class LabPageTest(unittest.TestCase):
         used = set(re.findall(r'["`]#((?:lab|rec)-[\w-]+)', self.js))
         self.assertGreater(len(used), 40)
         self.assertEqual({i for i in used if f'id="{i}"' not in self.html}, set())
+
+    def test_recording_lives_in_the_lab(self):
+        def page(name):
+            start = self.html.index(f'id="page-{name}"')
+            return self.html[start:self.html.index("</section>", start)]
+        ids = lambda text: set(re.findall(r'id="(rec-[\w-]+)"', text))
+        self.assertEqual(ids(page("lab")), {"rec-form", "rec-calc", "rec-start", "rec-open", "rec-progress", "rec-note"})
+        self.assertEqual(ids(page("wifi")), set())                    # WiFi 解碼頁只做解碼
+        self.assertNotIn("錄製", page("wifi"))
+        views = re.findall(r'data-view="(\w+)"', page("lab"))
+        self.assertEqual(self.run_js("LAB_VIEWS"), views)
 
     def test_levels_include_both_ends(self):
         self.assertEqual(self.run_js("[levelValues(0, 10, 4), levelValues(6, 0, 3), levelValues(0, 0, 1), levelValues(0, 5, 0)]"),

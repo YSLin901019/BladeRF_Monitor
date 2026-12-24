@@ -1,6 +1,6 @@
 "use strict";
 // IQ 錄製頁：任意頻率與取樣率的 IQ 存檔（先估大小、看硬碟夠不夠），以及錄製檔的回放。
-// 錄製檔和訊號實驗室共用；解碼與疊加雜訊在那裡做，這裡只看訊號。共用工具在 app.js 與 lab.js，這個檔只定義函式與常數，先載入。
+// 錄製檔和解碼實驗室共用；解碼與疊加雜訊在那裡做，這裡只看訊號。共用工具在 app.js 與 lab.js，這個檔只定義函式與常數，先載入。
 
 const IQREC_MAX_S = 3600;              // 和 recording.py 的 MAX_IQ_DURATION_S 相同
 const iqrec = {
@@ -348,7 +348,7 @@ function bindIqrec() {
   $("#iqrec-span").onchange = requestIqrecFrame;
   $("#iqrec-cursor").oninput = (e) => moveIqrecCursor(Number(e.target.value));
   $("#iqrec-zoom").onclick = guard(async () => { iqrec.zoom = null; await loadIqrecView(); });
-  $("#iqrec-decode").onclick = guard(async () => { await refreshLab(); selectRecording(iqrec.selected, false); lab.view = "replay"; showPage("lab"); });
+  $("#iqrec-decode").onclick = guard(async () => { await refreshLab(); selectRecording(iqrec.selected, false); setLabView("replay"); showPage("lab"); });
   $("#iqrec-save").onclick = guard(async () => {
     const saved = await api("/api/iq/update", { id: iqrec.selected, ...iqrec.edit });
     Object.assign(iqrec.meta, { name: saved.name, model: saved.model, distance_m: saved.distance_m, note: saved.note });

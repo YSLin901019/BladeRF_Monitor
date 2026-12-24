@@ -282,7 +282,7 @@ const environmentText = (rx) => `${METHOD_NAMES[rx.mode]} · RX${rx.channel + 1}
 
 // ── 功能效能監控頁 ──────────────────────────────────────
 const SOURCE_KINDS = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "decode", record: "record", iqrec: "record" };
-const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "wifi", iqrec: "iqrec", chain: "chain" };
+const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "lab:record", iqrec: "iqrec", chain: "chain" };
 const KIND_CHARTS = {
   sweep: [["#ch-sweep", "sweeps_per_s", "Sweep 速度 (sweeps/s，每次)", "sweeps/s"]],
   iq: [["#ch-iq", "effective_msps", "IQ 有效速率 (MS/s，每次)", "MS/s"]],
@@ -498,6 +498,7 @@ function openRunning() {
   showPage(yoloActive() || state.source === "chain" ? "cperf" : "perf");
 }
 function renderLiveDots() {
+  $("#lab-live").hidden = !(lab.running || (state.running && state.source === "record"));
   $("#iqrec-live").hidden = !(state.running && state.source === "iqrec");
   $("#perf-live").hidden = !(state.running && state.source !== "chain");
   $("#cperf-live").hidden = !(yoloActive() || (state.running && state.source === "chain"));
@@ -505,7 +506,7 @@ function renderLiveDots() {
 
 function bindPerf() {
   $("#job-pill").onclick = openRunning;
-  $("#perf-open").onclick = () => showPage(SOURCE_PAGES[state.live?.source] || "sweep");
+  $("#perf-open").onclick = () => goTo(SOURCE_PAGES[state.live?.source] || "sweep");
   $("#perf-reset").onclick = guard(resetStats);
   $("#btn-reset-stats").onclick = guard(resetStats);
   $$("#cperf-view button").forEach((b) => { b.onclick = () => setCperfView(b.dataset.view); });

@@ -171,7 +171,7 @@ class ServerTest(Temporary):
         self.assertEqual(self.call("/api/iq/update", {"id": key, "model": " A  B "})[1]["model"], "A B")
         found = self.call(f"/api/iq/meta?id={key}")[1]
         self.assertEqual((found["meta"]["model"], Path(found["path"]).stat().st_size), ("A B", 800_000))
-        self.assertEqual(self.call("/api/lab/list")[1]["recordings"], [])            # 取樣率不同，訊號實驗室不能處理
+        self.assertEqual(self.call("/api/lab/list")[1]["recordings"], [])            # 取樣率不同，解碼實驗室不能處理
         status, data = self.call("/api/lab/play", {"recording": key})
         self.assertEqual((status, "IQ 錄製" in data["error"]), (400, True))
         self.assertEqual(self.call(f"/api/lab/preview?id={key}")[0], 400)

@@ -16,7 +16,7 @@ const settings = Object.assign(
   readStorage("settings"));
 if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
-const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "錄製", iqrec: "IQ 錄製" };
+const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "解碼實驗室錄製", iqrec: "IQ 錄製" };
 const PALETTE = ["#3fb6ff", "#ff8a3d", "#3ccf8e", "#7c5cff", "#ffb347", "#ff5d6c", "#e879f9", "#a3e635"];
 
 const state = {
@@ -531,7 +531,6 @@ function showPage(page) {
   $("#nav button.active").scrollIntoView({ block: "nearest", inline: "nearest" });   // 窄螢幕的選單要左右捲動
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + page));
   if (page === "history") refreshHistory().catch((e) => toast(e.message));
-  if (page === "wifi") refreshLab().catch((e) => toast(e.message));
   if (page === "perf") refreshBench().catch((e) => toast(e.message));
   if (page === "lab") openLab().catch((e) => toast(e.message));
   if (page === "iqrec") refreshIqrec().catch((e) => toast(e.message));
@@ -545,8 +544,8 @@ function renderPage(full = false) {
   const page = state.page;
   if (page === "dash") renderDash();
   if (page === "sweep" && full) { drawSpectrum(); drawWaterfall(); }
-  if (page === "wifi") { renderWifiPage(); renderRecordStatus(); }
-  if (page === "lab" && full) renderLab();
+  if (page === "wifi") renderWifiPage();
+  if (page === "lab") { if (full) renderLab(); else renderRecordStatus(); }
   if (page === "iqrec") { if (full) renderIqrec(); else renderIqrecStatus(); }
   if (page === "chain") renderChainPage();
   if (page === "versions") renderVersionPage();

@@ -117,7 +117,9 @@ class PerfPageTest(unittest.TestCase):
         targets = {row[3] for row in guide} | {target for _, items in updates for _, target in items}
         targets |= set(re.findall(r'data-goto="([^"]+)"', self.html))
         self.assertLessEqual({t.split(":")[0] for t in targets}, pages)
-        self.assertLessEqual({t.split(":")[1] for t in targets if ":" in t}, set(self.run_js("VERSION_VIEWS")))
+        views = self.run_js("({ versions: VERSION_VIEWS, lab: LAB_VIEWS })")
+        for page, view in (t.split(":") for t in targets if ":" in t):
+            self.assertIn(view, views[page], page)
         dates = [date for date, _ in updates]
         self.assertEqual(dates, sorted(dates, reverse=True))
         for _, items in links:

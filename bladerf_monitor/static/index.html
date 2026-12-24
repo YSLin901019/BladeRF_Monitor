@@ -41,7 +41,7 @@
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-analysis"><div class="navhead" id="nav-analysis" data-help="nav/analysis">資料分析</div>
       <button data-page="iqrec"><span class="ico">●</span>IQ 錄製<span class="live" id="iqrec-live" hidden title="錄製中"></span></button>
-      <button data-page="lab"><span class="ico">◧</span>訊號實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
+      <button data-page="lab"><span class="ico">◧</span>解碼實驗室<span class="live" id="lab-live" hidden title="執行中"></span></button>
       <button data-page="history"><span class="ico">☰</span>歷史紀錄</button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-system"><div class="navhead" id="nav-system" data-help="nav/system">系統</div>
@@ -181,19 +181,6 @@
             <div class="hint mt">DSSS 在 FPGA 內解到 FCS；OFDM 由 FPGA 切出視窗、主機用一個執行緒解碼。FPGA 只把帶 OpenDroneID 的 DSSS frame 送給主機，其餘只計數。</div>
             <div class="hint warn mt need-device"></div>
           </div>
-          <div class="panel mt" data-needs="record">
-            <h3><span data-help="lab/record">錄製原始訊號</span></h3>
-            <div class="unsupported-note" data-note="record" hidden></div>
-            <div class="form" id="rec-form"></div>
-            <div class="calc mt" id="rec-calc"></div>
-            <div class="row mt">
-              <button class="btn primary" id="rec-start">● 開始錄製</button>
-              <button class="btn danger" data-stop>■ 停止</button>
-              <button class="btn" id="rec-open" hidden>到訊號實驗室回放</button>
-            </div>
-            <div class="progress mt" id="rec-progress" hidden><i></i></div>
-            <div class="hint mt" id="rec-note" role="status"></div>
-          </div>
         </div>
         <div data-needs="decode">
           <div class="strip mb" data-strip="wifi"></div>
@@ -309,7 +296,7 @@
               <input type="range" id="iqrec-cursor" min="0" max="1" step="any" value="0" aria-label="回放位置" disabled>
               <span class="mono" id="iqrec-time"></span>
               <button class="btn sm" id="iqrec-zoom" disabled>顯示整段</button>
-              <button class="btn sm" id="iqrec-decode" data-help="iqrec/decode" hidden>到訊號實驗室解碼</button></div>
+              <button class="btn sm" id="iqrec-decode" data-help="iqrec/decode" hidden>到解碼實驗室解碼</button></div>
             <div class="hint mt" id="iqrec-coverage"></div></div>
           <div class="panel mt"><h3><span data-help="iqrec/frame">游標位置的頻譜與時頻圖</span> <span class="sp"></span>
               <select id="iqrec-span" style="width:auto" aria-label="一次顯示多長"><option value="1">1 ms</option><option value="5" selected>5 ms</option><option value="20">20 ms</option><option value="50">50 ms</option></select></h3>
@@ -321,17 +308,37 @@
       </div>
     </section>
 
-    <!-- ======================= 訊號實驗室 ======================= -->
+    <!-- ======================= 解碼實驗室 ======================= -->
     <section class="page" id="page-lab">
-      <div class="row mb"><h2>訊號實驗室</h2>
+      <div class="row mb"><h2>解碼實驗室</h2>
         <div class="tabs" id="lab-view" role="group" aria-label="檢視">
+          <button data-view="record" data-help="lab/view-record">錄製</button>
           <button data-view="replay" data-help="lab/view-replay">回放與加工</button>
           <button data-view="test" data-help="lab/view-test">SNR 測試與比較</button></div></div>
       <div class="panel mb"><h3><span data-help="lab/recordings">錄製檔</span> <span class="sp"></span><span class="hint" id="lab-disk"></span></h3>
         <div class="tblwrap" style="max-height:220px"><table id="lab-recordings"></table></div></div>
       <div class="panel mb" id="lab-job" hidden><div class="row"><span class="mono" id="lab-job-text" role="status"></span><span class="sp"></span>
         <button class="btn sm danger" id="lab-stop">■ 停止</button></div><div class="progress mt"><i></i></div></div>
-      <div class="grid side">
+      <div class="panel in-record" data-needs="record">
+        <h3><span data-help="lab/record">錄製原始訊號</span></h3>
+        <div class="unsupported-note" data-note="record" hidden></div>
+        <div class="grid g2">
+          <div class="form" id="rec-form"></div>
+          <div>
+            <div class="calc" id="rec-calc"></div>
+            <div class="row mt">
+              <button class="btn primary" id="rec-start">● 開始錄製</button>
+              <button class="btn danger" data-stop>■ 停止</button>
+              <button class="btn" id="rec-open" hidden>回放這筆</button>
+            </div>
+            <div class="progress mt" id="rec-progress" hidden><i></i></div>
+            <div class="hint mt" id="rec-note" role="status"></div>
+            <div class="hint mt">固定用解碼的頻段與 76.8 MS/s，錄完可以直接回放解碼。要錄其他頻率或取樣率，請用<button class="link" data-goto="iqrec">IQ 錄製</button>。</div>
+            <div class="hint warn mt need-device"></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid side in-analyse">
         <div>
           <div class="panel"><h3>解碼設定</h3>
             <div class="form" id="lab-decode"></div></div>
@@ -667,7 +674,7 @@
       <div class="grid side">
         <div class="panel">
           <div class="row mb"><select id="hist-filter" aria-label="篩選來源" data-help="hist/filter" style="flex:1">
-            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option><option value="iqrec">IQ 錄製</option></select>
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option><option value="iqrec">IQ 錄製</option><option value="record">解碼實驗室錄製</option></select>
             <button class="btn sm" id="hist-refresh">↻</button></div>
           <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
           <div class="row mt"><button class="btn" id="hist-compare" data-help="hist/compare">比較勾選的紀錄</button>

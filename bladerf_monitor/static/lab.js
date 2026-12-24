@@ -1,5 +1,5 @@
 "use strict";
-// 訊號實驗室頁：回放錄製檔、疊加背景雜訊、統計不同 SNR 的解碼率並比較；以及 WiFi 解碼頁的錄製表單。
+// 解碼實驗室頁：錄製解碼頻段的原始訊號、回放錄製檔、疊加背景雜訊、統計不同 SNR 的解碼率並比較。
 // 共用工具在 app.js，這個檔只定義函式與常數，先載入。
 
 const LAB_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
@@ -13,6 +13,8 @@ const REC_BANDS = { "2.4": 2437, "5.8": 5765, "5.8v": 5806.5, "5.1": 5200, "5.1v
 const LAB_WIFI = { 2437: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 5765: [149, 153, 157], 5786.5: [153, 157, 161],
   5806.5: [157, 161, 165], 5200: [36, 40, 44], 5221.5: [40, 44, 48] };
 
+const LAB_VIEWS = ["record", "replay", "test"];
+
 const lab = {
   recordings: [], results: [], disk: null, decoders: null, job: null, running: false, selected: null,
   view: "replay",
@@ -20,7 +22,7 @@ const lab = {
   meta: null, checked: new Set(), cache: new Map(), colors: new Map(), kinds: new Set(["target"]), axis: "snr", timer: null,
 };
 
-// ── 錄製（在 WiFi 解碼頁） ───────────────────────────────
+// ── 錄製 ───────────────────────────────
 const numberOrNull = (text) => { const v = String(text).trim(); return v === "" ? null : Number(v); };
 const DISTANCE_FIELD = { key: "distance_m", label: "距離 (m)", kind: "text", help: "rec_distance", placeholder: "選填",
   get: (o) => o.distance_m ?? "", set: (o, v) => { const n = numberOrNull(v); o.distance_m = Number.isNaN(n) ? null : n; }, rerender: true };
@@ -63,7 +65,7 @@ function recordChain() {
   return {
     chain: { loops: 1, continue_on_error: false, steps: [{ type: "record", enabled: true, entries, duration_s: f.duration_s,
       channel: f.channel, bandwidth_mhz: 56, name: f.name, note: f.note, distance_m: f.distance_m }] },
-    label: `錄製 ${bands.join(" → ")} · ${f.duration_s} s`,
+    label: `${bands.join(" → ")} · ${f.duration_s} s`,
   };
 }
 
@@ -102,7 +104,6 @@ async function refreshLab() {
   if (state.labForm.background && !lab.recordings.some((r) => r.id === state.labForm.background)) state.labForm.background = "";
   await loadChecked();
   if (state.page === "lab") renderLab();
-  if (state.page === "wifi") { renderRecordForm(); renderRecordStatus(); }
 }
 
 const recording = () => lab.recordings.find((r) => r.id === lab.selected) || null;
@@ -157,7 +158,7 @@ function pollLab() {
   lab.timer = setTimeout(guard(async () => {
     const before = lab.job?.id;
     Object.assign(lab, await api("/api/lab/status"));
-    $("#lab-live").hidden = !lab.running;
+    renderLiveDots();
     if (lab.running) { pollLab(); renderLabJob(); return; }
     const job = lab.job;
     if (job?.id === before && job?.result && job.kind === "test") lab.checked.add(job.result);
@@ -334,7 +335,7 @@ function drawPlay() {
   ctx.fillStyle = css("--muted");
   if (!lab.play) {
     ctx.textAlign = "center";
-    ctx.fillText(recording() ? "按「回放並解碼」處理這筆錄製檔" : "尚無錄製檔，請到「WiFi 解碼」頁錄製", width / 2, height / 2);
+    ctx.fillText(recording() ? "按「回放並解碼」處理這筆錄製檔" : "尚無錄製檔，請先到「錄製」分頁錄製", width / 2, height / 2);
     return;
   }
   const total = lab.play.duration_s, x = (t) => p.l + w * t / total, y = (mhz) => p.t + hgt * (0.5 - mhz / LAB_RATE);
@@ -729,12 +730,19 @@ function csvText(rows) {
 function renderLab() {
   $("#page-lab").dataset.view = lab.view;
   $$("#lab-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.view === lab.view));
-  fillTable($("#lab-recordings"), REC_HEADERS, lab.recordings.map(recordingRow), "尚無錄製檔，請到「WiFi 解碼」頁錄製");
+  fillTable($("#lab-recordings"), REC_HEADERS, lab.recordings.map(recordingRow), "尚無錄製檔，請先到「錄製」分頁錄製");
   $("#lab-disk").textContent = lab.disk ? `已用 ${fx(lab.disk.used_bytes / 1e9, 1)} GB · 磁碟剩 ${fx(lab.disk.free_bytes / 1e9, 0)} GB` : "";
-  $("#lab-live").hidden = !lab.running;
+  renderLiveDots();
   renderLabForms();
   renderLabJob();
-  if (lab.view === "replay") { renderPlay(); renderPreview(); } else renderCompareLab();
+  if (lab.view === "record") { renderRecordForm(); renderRecordStatus(); }
+  else if (lab.view === "replay") { renderPlay(); renderPreview(); }
+  else renderCompareLab();
+}
+
+function setLabView(view) {
+  lab.view = view;
+  writeStorage("labView", { name: view });
 }
 
 async function openLab() {
@@ -748,10 +756,11 @@ async function openLab() {
 }
 
 function bindLab() {
-  if (readStorage("labView").name === "test") lab.view = "test";
+  const saved = readStorage("labView").name;
+  if (LAB_VIEWS.includes(saved)) lab.view = saved;
   $("#rec-start").onclick = guard(async () => { const { chain, label } = recordChain(); await start(chain, "record", label); });
-  $("#rec-open").onclick = () => { selectRecording(state.status.recorded, false); lab.view = "replay"; showPage("lab"); };
-  $$("#lab-view button").forEach((b) => { b.onclick = () => { lab.view = b.dataset.view; writeStorage("labView", { name: lab.view }); renderLab(); updatePreview(); }; });
+  $("#rec-open").onclick = () => { setLabView("replay"); selectRecording(state.status.recorded); };
+  $$("#lab-view button").forEach((b) => { b.onclick = () => { setLabView(b.dataset.view); renderLab(); updatePreview(); }; });
   $("#lab-play").onclick = guard(() => startLab("play", { decode: labDecode(state.labForm), library: state.labForm.library, recipe: labRecipe(state.labForm) }));
   $("#lab-export").onclick = guard(() => startLab("export", { recipe: labRecipe(state.labForm) }));
   $("#lab-start").onclick = guard(async () => {

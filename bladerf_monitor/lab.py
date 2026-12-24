@@ -273,7 +273,7 @@ class Lab:
     def _recording(self, key) -> dict:
         meta = self._store.get(key)
         if not usable(meta):
-            raise ValueError("這筆錄製的取樣率或中心頻率不是解碼用的，訊號實驗室不能處理，請到「IQ 錄製」頁回放")
+            raise ValueError("這筆錄製的取樣率或中心頻率不是解碼用的，解碼實驗室不能處理，請到「IQ 錄製」頁回放")
         return meta
 
     def delete_recording(self, key) -> None:

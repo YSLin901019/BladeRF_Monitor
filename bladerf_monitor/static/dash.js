@@ -9,13 +9,13 @@ const FEATURES = {
   sweep: "掃描一段頻率範圍，看頻譜、瀑布圖與峰值。",
   iq: "擷取原始 IQ，由主機算出時頻圖。",
   stft: "由 FPGA 算好時頻圖，主機直接顯示。",
-  wifi: "解出 OpenDroneID 與 DJI DroneID，也能錄製原始訊號。",
+  wifi: "解出 OpenDroneID 與 DJI DroneID，列出收到的無人機。",
   perf: "單一功能的更新率、各環節耗時、主機用量與錯誤。",
   chain: "把多種任務排成一串輪流執行，共用一組接收環境。",
   yolo: "接收 → 時頻圖 → 模型推論，多頻點即時偵測。",
   cperf: "整體週期，以及切換任務與接收模式的損失。",
   iqrec: "把任意頻率的原始 IQ 連同接收參數存檔，並回放時頻圖與頻譜。",
-  lab: "回放錄製檔、疊加雜訊，比較不同 SNR 的解碼率。",
+  lab: "錄製解碼頻段的原始訊號，回放解碼、疊加雜訊，比較不同 SNR 的解碼率。",
   history: "每次任務自動留下紀錄，可勾選多筆比較。",
 };
 
@@ -35,6 +35,7 @@ const TIPS = [
 
 /** 更新資訊，新的在前：[日期, [[說明, 相關頁面], …]]。 */
 const UPDATES = [
+  ["2026-12-24", [["訊號實驗室改名為解碼實驗室，WiFi 解碼頁的錄製移到這裡", "lab:record"]]],
   ["2026-12-23", [["新增 IQ 錄製：可選頻率、取樣率與時間，先估算大小並顯示硬碟剩餘容量，錄完可直接回放", "iqrec"]]],
   ["2026-12-22", [
     ["沒有識別碼的 DJI 以發送時間分開列出，看得出現場有幾架", "wifi"],
@@ -45,7 +46,7 @@ const UPDATES = [
     ["選單分成單一功能與複合任務，各有自己的效能監控頁", "cperf"],
     ["任務串與 YOLO 辨識可以設定專屬的接收環境", "chain"],
     ["在網頁上把各版 FPGA 影像載入 RAM 或寫入 flash", "versions"],
-    ["錄製原始訊號，在訊號實驗室疊加雜訊並比較解碼率", "lab"],
+    ["錄製原始訊號，在解碼實驗室疊加雜訊並比較解碼率", "lab"],
   ]],
   ["2026-12-21", [
     ["新增 YOLO 辨識，可同時看多個頻點", "yolo"],
@@ -83,6 +84,7 @@ const LINKS = [
 function goTo(target) {
   const [page, view] = target.split(":");
   if (page === "versions" && view) setVersionView(view);
+  if (page === "lab" && view) setLabView(view);
   showPage(page);
 }
 

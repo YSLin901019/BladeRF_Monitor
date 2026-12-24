@@ -28,7 +28,7 @@ MAX_CONSECUTIVE_ERRORS = 5
 MAX_ISSUES = 60                  # 同類的警告與錯誤合併成一筆，最多保留幾種
 LOG_SENT = 100                   # 每次更新送給瀏覽器的訊息數
 RUN_TELEMETRY_INTERVAL_S = 1.0   # 執行中讀取裝置狀態的最短間隔；讀一次約 5 ms，不必每個步驟都讀
-# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼、WiFi 解碼頁的錄製，以及 IQ 錄製頁
+# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼、解碼實驗室的錄製，以及 IQ 錄製頁
 SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record", "iqrec")
 
 

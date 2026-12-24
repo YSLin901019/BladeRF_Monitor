@@ -152,7 +152,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 #page-perf .row h2, #page-cperf .row h2 { margin: 0 8px 0 0; }
 #page-cperf[data-view=chain] .in-yolo, #page-cperf[data-view=yolo] .in-chain { display: none; }
 #page-lab h2 { margin: 0 8px 0 0; }
-#page-lab[data-view=replay] .in-test, #page-lab[data-view=test] .in-replay { display: none; }
+#page-lab:not([data-view=record]) .in-record, #page-lab[data-view=record] .in-analyse, #page-lab[data-view=replay] .in-test, #page-lab[data-view=test] .in-replay { display: none; }
 #page-lab h3 select { width: auto; font-weight: 400; }
 #lab-waterfall { cursor: crosshair; }
 #lab-cursor { flex: 1 1 160px; accent-color: var(--accent); }

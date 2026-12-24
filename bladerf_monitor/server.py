@@ -469,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "update":
             return self.monitor.recordings.update(body.get("id"), body)
         if name == "delete":
-            self.monitor.lab.delete_recording(body.get("id"))     # 訊號實驗室正在用的不能刪
+            self.monitor.lab.delete_recording(body.get("id"))     # 解碼實驗室正在用的不能刪
             return self.monitor.recordings.usage()
         raise NotFound("沒有這個 API")
 
