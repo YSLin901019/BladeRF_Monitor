@@ -97,9 +97,10 @@ function renderRecordStatus() {
 
 // ── 資料 ────────────────────────────────────────────────
 async function refreshLab() {
-  const data = await api("/api/lab/list");
+  const data = await api("/api/lab/list"), before = recording()?.name;
   Object.assign(lab, { recordings: data.recordings, results: data.results, disk: data.disk, job: data.job, running: data.running });
   if (!lab.recordings.some((r) => r.id === lab.selected)) selectRecording(lab.recordings[0]?.id ?? null, false);
+  else if (lab.meta && recording().name !== before) lab.meta.name = recording().name;   // 改名後，表單才不會存回舊名稱
   for (const id of [...lab.checked]) if (!lab.results.some((r) => r.id === id)) lab.checked.delete(id);
   if (state.labForm.background && !lab.recordings.some((r) => r.id === state.labForm.background)) state.labForm.background = "";
   await loadChecked();
@@ -259,6 +260,15 @@ function renderLabCalc() {
 const REC_HEADERS = ["名稱", "錄製時間", "頻段", ["長度 s", "num"], ["段數", "num"], "天線", ["強度 dBFS", "num"], ["削波 %", "num"], ["距離 m", "num"], ["大小 GB", "num"], "備註", ""];
 
 function recordingRow(r) {
+  const rename = el("button", { className: "btn sm", textContent: "改名" });
+  rename.onclick = guard(async (event) => {
+    event.stopPropagation();
+    const name = prompt("錄製檔名稱（資料夾會一起改名）", r.name);
+    if (!name || name === r.name) return;
+    const saved = await api("/api/lab/recording/update", { id: r.id, name });
+    await refreshLab();
+    toast(`已改名，資料夾是「${saved.folder}」`, "ok");
+  });
   const remove = el("button", { className: "btn sm danger", textContent: "刪除" });
   remove.onclick = guard(async (event) => {
     event.stopPropagation();
@@ -268,10 +278,10 @@ function recordingRow(r) {
   });
   const clip = Math.max(...r.centres.map((c) => c.clip_pct));
   const how = r.derived ? `加工：${r.derived.from_name} −${r.derived.recipe.drop_db} dB` : "";
-  const cells = [r.name, stamp(r.created), r.centres.map((c) => `${c.centre_mhz} (${c.gain_db} dB)`).join("、"), fx(r.duration_s, 1),
+  const cells = [{ v: r.name, title: `資料夾：${r.folder}` }, stamp(r.created), r.centres.map((c) => `${c.centre_mhz} (${c.gain_db} dB)`).join("、"), fx(r.duration_s, 1),
     r.gaps ? { v: `${r.segment_count} ▲`, title: `掉樣本 ${r.gaps} 次`, cls: "bad" } : r.segment_count, `RX${r.antenna + 1}`,
     r.centres.map((c) => fx(c.rms_dbfs, 1)).join(" / "), { v: fx(clip, 3), cls: clip > 0.1 ? "bad" : "" }, r.distance_m, fx(r.bytes / 1e9, 2),
-    [r.note, how].filter(Boolean).join(" · "), remove];
+    [r.note, how].filter(Boolean).join(" · "), el("span", {}, rename, " ", remove)];
   cells.rowClass = "click" + (r.id === lab.selected ? " sel" : "");
   cells.onclick = () => selectRecording(r.id);
   return cells;

@@ -474,7 +474,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_iq(self, name: str, body: dict):
         if name == "update":
-            return self.monitor.recordings.update(body.get("id"), body)
+            return self.monitor.lab.update_recording(body.get("id"), body)
         if name == "delete":
             self.monitor.lab.delete_recording(body.get("id"))     # 解碼實驗室正在用的不能刪
             return self.monitor.recordings.usage()
@@ -498,7 +498,7 @@ class Handler(BaseHTTPRequestHandler):
         if name == "stop":
             monitor.lab.stop()
         elif name == "recording/update":
-            return monitor.recordings.update(body.get("id"), body)
+            return monitor.lab.update_recording(body.get("id"), body)
         elif name == "recording/delete":
             monitor.lab.delete_recording(body.get("id"))
         elif name == "result/rename":

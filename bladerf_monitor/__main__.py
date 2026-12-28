@@ -68,6 +68,7 @@ def main() -> None:
 
     monitor = Monitor(args.presets, yolo_args=args)
     server = make_server(args.host, args.port, monitor)
+    monitor.recordings.rename_old_folders()      # 開埠成功才做，不動到另一個執行中的 Monitor
     print(f"libbladeRF {device.library_version()} ({device.library_path() or '未載入'})")
     print(f"BladeRF Monitor: http://localhost:{args.port}/")
     if args.host == "0.0.0.0" and _lan_address():

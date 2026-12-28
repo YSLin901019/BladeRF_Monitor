@@ -124,6 +124,7 @@ async function refreshIqrec(select = null) {
   Object.assign(iqrec, { recordings: data.recordings, disk: data.disk, diskAt: Date.now() });
   const id = [select, iqrec.selected, data.recordings[0]?.id].find((key) => data.recordings.some((r) => r.id === key)) ?? null;
   if (id !== iqrec.selected || !iqrec.view) await selectIqrec(id);
+  else if (iqrec.meta && data.recordings.find((r) => r.id === id).name !== iqrec.meta.name) await loadIqrecMeta(id);   // 在解碼實驗室改過名稱
   if (state.page === "iqrec") renderIqrec();
 }
 
@@ -148,10 +149,15 @@ function iqrecRow(r) {
 async function selectIqrec(id) {
   Object.assign(iqrec, { selected: id, meta: null, path: "", edit: null, view: null, image: null, zoom: null, cursor: 0, playing: false, frame: null });
   if (!id) return;
+  if (await loadIqrecMeta(id)) await loadIqrecView();
+}
+
+/** 讀說明與檔案位置；期間改選別筆時回傳 false。 */
+async function loadIqrecMeta(id) {
   const { meta, path } = await api(`/api/iq/meta?id=${id}`);
-  if (iqrec.selected !== id) return;
+  if (iqrec.selected !== id) return false;
   Object.assign(iqrec, { meta, path, edit: { name: meta.name, model: meta.model || "", distance_m: meta.distance_m, note: meta.note } });
-  await loadIqrecView();
+  return true;
 }
 
 /** 錄製檔的 meta info；較早的錄製沒有的欄位顯示「—」。 */
@@ -351,8 +357,9 @@ function bindIqrec() {
   $("#iqrec-zoom").onclick = guard(async () => { iqrec.zoom = null; await loadIqrecView(); });
   $("#iqrec-decode").onclick = guard(async () => { await refreshLab(); selectRecording(iqrec.selected, false); setLabView("replay"); showPage("lab"); });
   $("#iqrec-save").onclick = guard(async () => {
-    const saved = await api("/api/iq/update", { id: iqrec.selected, ...iqrec.edit });
-    Object.assign(iqrec.meta, { name: saved.name, model: saved.model, distance_m: saved.distance_m, note: saved.note });
+    const id = iqrec.selected;
+    await api("/api/iq/update", { id, ...iqrec.edit });
+    await loadIqrecMeta(id);       // 改名後檔案位置也會變
     await refreshIqrec();
     toast("已儲存", "ok");
   });

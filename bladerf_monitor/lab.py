@@ -276,9 +276,17 @@ class Lab:
             raise ValueError("這筆錄製的取樣率或中心頻率不是解碼用的，解碼實驗室不能處理，請到「IQ 錄製」頁回放")
         return meta
 
+    def _in_use(self, key) -> bool:
+        """要先持有 ``_lock``。"""
+        return self.running and key in (self._job["recording"], self._job["background"])
+
+    def update_recording(self, key, body: dict) -> dict:
+        with self._lock:      # 改名會搬動資料夾，期間不能開始工作
+            return self._store.update(key, body, self._in_use(key))
+
     def delete_recording(self, key) -> None:
         with self._lock:
-            if self.running and key in (self._job["recording"], self._job["background"]):
+            if self._in_use(key):
                 raise ValueError("這筆錄製檔正在使用，請先停止")
         self._store.delete(key)
 
@@ -436,11 +444,10 @@ class Lab:
     def _export(self, meta: dict, recipe: dict) -> str:
         """另存一份疊加雜訊後的錄製檔，段落與原始檔相同。"""
         key = self._job["id"]
-        folder = self._store.folder / key
         settings = noise.plan(self._store, meta, recipe, self._floor(meta))
         tasks = self._tasks(meta, None, None, settings)
         self._update(stage="疊加雜訊", total=len(tasks))
-        folder.mkdir(parents=True)
+        folder = self._store.create(self._job["name"])
         path = folder / "iq.sc16"
         try:
             with open(path, "wb") as file:
@@ -459,7 +466,7 @@ class Lab:
             raise
         segments = [{**s, "rms_dbfs": 10 * math.log10(p / max(n, 1) / dsp.FULL_SCALE ** 2 + 1e-20),
                      "clip_pct": c / s["samples"] * 100} for s, (p, c, n) in zip(meta["segments"], levels)]
-        self._store.write_meta({**meta, "id": key, "created": time.time(), "name": self._job["name"], "segments": segments,
+        self._store.write_meta(folder, {**meta, "id": key, "created": time.time(), "name": self._job["name"], "segments": segments,
                                 "derived": {"from": meta["id"], "from_name": meta["name"], "recipe": recipe}})
         return key
 

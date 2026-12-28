@@ -141,6 +141,51 @@ class RecordingTest(Temporary):
             with self.assertRaises(ValueError):
                 self.store.update(key, bad)
 
+    def folders(self):
+        return sorted(p.name for p in self.store.folder.iterdir())
+
+    def test_folders_are_named_after_the_recording(self):
+        raw = np.ones((1000, 2), np.int16)
+        first, second = (save(self.store, raw, name="0集 200")["id"] for _ in range(2))
+        save(self.store, raw, name="../a:b/c")
+        self.assertEqual(self.folders(), ["-a-b-c", "0集 200", "0集 200_2"])
+        self.assertEqual(self.store.path(second).parent.name, "0集 200_2")
+        self.assertEqual(self.store.update(first, {"name": "近 1/2"})["folder"], "近 1-2")
+        self.assertEqual((self.store.get(first)["name"], self.store.path(first).stat().st_size), ("近 1/2", 4000))
+        self.assertEqual(self.store.update(second, {"name": "0集 200", "note": "n"})["folder"], "0集 200_2")   # 名稱沒變就不搬
+        self.assertEqual(self.store.update(second, {"name": "近 1/2"})["folder"], "近 1-2_2")                 # 不會蓋掉同名的
+        self.assertEqual(self.folders(), ["-a-b-c", "近 1-2", "近 1-2_2"])
+        self.store.delete(first)
+        self.assertEqual(self.folders(), ["-a-b-c", "近 1-2_2"])
+
+    def test_folder_names_are_always_usable(self):
+        for name, folder in (("..", "錄製"), ("a\0b", "a-b"), (" .x. ", "x"), ("2.4 12-24 13:40:55", "2.4 12-24 13-40-55")):
+            self.assertEqual(recording.folder_name(name), folder)
+        self.assertLessEqual(len(recording.folder_name("\U0001f681" * 80).encode()), recording.NAME_BYTES)
+
+    def test_folder_renamed_by_hand_is_found(self):
+        key = save(self.store, np.ones((1000, 2), np.int16), name="a")["id"]
+        (self.store.folder / "a").rename(self.store.folder / "b")
+        self.assertEqual(self.store.path(key).parent.name, "b")
+
+    def test_failed_rename_changes_nothing(self):
+        key = save(self.store, np.ones((1000, 2), np.int16), name="a")["id"]
+        with mock.patch.object(Path, "rename", side_effect=OSError(13, "denied")), self.assertRaisesRegex(ValueError, "denied"):
+            self.store.update(key, {"name": "b"})
+        self.assertEqual((self.folders(), self.store.get(key)["name"]), (["a"], "a"))
+
+    def test_old_folders_are_renamed_once(self):
+        keys = [save(self.store, np.ones((1000, 2), np.int16), name="1-4500")["id"] for _ in range(2)]
+        for key in keys:
+            self.store.path(key).parent.rename(self.store.folder / key)
+        unfinished = self.store.folder / "0123456789ab"          # 沒有 meta.json 的不動
+        unfinished.mkdir()
+        store = RecordingStore(self.store.folder)
+        for _ in range(2):
+            store.rename_old_folders()
+            self.assertEqual([store.path(key).parent.name for key in keys], ["1-4500", "1-4500_2"])
+            self.assertEqual(self.folders(), ["0123456789ab", "1-4500", "1-4500_2"])
+
     def test_space_is_checked(self):
         with mock.patch.object(recording.shutil, "disk_usage", return_value=SimpleNamespace(free=3 << 30)):
             self.store.check_space(1000)
@@ -397,6 +442,15 @@ class LabTest(Temporary):
         expected, _ = noise.apply(self.raw, 0, (2437.0, 30), settings)
         self.assertTrue(np.array_equal(np.fromfile(self.store.path(key), np.int16).reshape(-1, 2), expected))
         self.assertEqual((meta["derived"]["from"], meta["samples"]), (self.key, original["samples"]))
+        self.assertEqual(self.store.path(key).parent.name, "test（−9 dB）")
+
+    def test_recording_in_use_keeps_its_folder(self):
+        with mock.patch.object(lab.Lab, "running", True):
+            self.lab._job = {"recording": self.key, "background": None}
+            with self.assertRaisesRegex(ValueError, "正在使用"):
+                self.lab.update_recording(self.key, {"name": "new"})
+            self.assertEqual(self.lab.update_recording(self.key, {"name": "test", "note": "n"})["note"], "n")
+        self.assertEqual(self.lab.update_recording(self.key, {"name": "new"})["folder"], "new")
 
     def test_preview(self):
         before = self.lab.preview(self.key, 0.0101, 2, lab.validate_recipe({}))
@@ -477,6 +531,8 @@ class LabServerTest(Temporary):
         self.monitor.session("abc")._thread.join(10)
         key = self.call("/api/lab/list")[1]["recordings"][0]["id"]
         self.assertEqual(self.call("/api/lab/recording/update", {"id": key, "distance_m": 7})[1]["distance_m"], 7)
+        self.assertEqual(self.call("/api/lab/recording/update", {"id": key, "name": "近距離"})[1]["folder"], "近距離")
+        self.assertEqual([(r["id"], r["folder"]) for r in self.call("/api/lab/list")[1]["recordings"]], [(key, "近距離")])
         self.assertEqual(self.call(f"/api/lab/preview?id={key}&t=0.01&ms=1&drop_db=3")[0], 200)
         self.assertEqual(self.call("/api/lab/play", {"recording": key, "decode": {"dji": True}})[0], 200)
         self.monitor.lab._thread.join(20)
