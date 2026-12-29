@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, device, fpga, frontend, playback, system
 from .bench import Bench
-from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain
+from .chain import DEFAULT_CHAIN, DEFAULT_IWAVE_CHAIN, DEFAULT_STFT_CHAIN, validate_chain, validate_transmit
 from .decode import DECODE_BANDS
 from .lab import Lab, usable, validate_recipe
 from .library import Libraries
@@ -38,6 +38,7 @@ STATIC_FILES = {
     "/lab.js": ("lab.js", "text/javascript; charset=utf-8"),
     "/frontend.js": ("frontend.js", "text/javascript; charset=utf-8"),
     "/iqrec.js": ("iqrec.js", "text/javascript; charset=utf-8"),
+    "/tx.js": ("tx.js", "text/javascript; charset=utf-8"),
     "/versions.js": ("versions.js", "text/javascript; charset=utf-8"),
     "/perf.js": ("perf.js", "text/javascript; charset=utf-8"),
     "/dash.js": ("dash.js", "text/javascript; charset=utf-8"),
@@ -249,6 +250,8 @@ class Monitor:
         return {}
 
     def close(self) -> None:
+        for session in list(self._sessions.values()):
+            session.stop()      # 正在發射時要馬上關掉 TX，不等下面的工作結束
         self._load.close()
         self.versions.close()
         self.lab.stop(wait=15)
@@ -566,8 +569,10 @@ class Handler(BaseHTTPRequestHandler):
         if action == "start":
             if monitor.lab.running:
                 raise ValueError("回放或 SNR 測試執行中，會佔用大部分的 CPU，請先停止再開始裝置任務")
-            session.start(validate_chain(body.get("chain")), body.get("source", "chain"),
-                          body.get("label", ""))
+            source = body.get("source", "chain")
+            if source == "tx" and body.get("confirm") is not True:
+                raise ValueError("開始發射前要先確認發射的環境")
+            session.start((validate_transmit if source == "tx" else validate_chain)(body.get("chain")), source, body.get("label", ""))
         elif action == "stop":
             session.stop()
         elif action == "reset_stats":

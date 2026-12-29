@@ -80,6 +80,9 @@ def main() -> None:
     monitor.request_restart = shutdown
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
+    # 關掉終端機視窗時也要正常結束，否則正在發射的 TX 不會關；用 nohup 執行時維持忽略
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+        signal.signal(signal.SIGHUP, shutdown)
     try:
         if args.yolo_autostart or args.yolo_model or args.yolo_source:
             _prepare_yolo(monitor, args.yolo_autostart)

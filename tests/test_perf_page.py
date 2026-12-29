@@ -17,7 +17,7 @@ SCRIPT = """
     const fs = require("fs"), vm = require("vm"), [dir, expression] = process.argv.slice(1);
     const context = vm.createContext({ location: { pathname: "/", search: "" }, document: {}, structuredClone,
       localStorage: { getItem: () => null, setItem: () => {} } });
-    for (const name of ["help", "fpga", "wifi", "lab", "iqrec", "frontend", "versions", "charts", "yolo-help", "yolo", "perf", "dash", "app"]) {
+    for (const name of ["help", "fpga", "wifi", "lab", "iqrec", "tx", "frontend", "versions", "charts", "yolo-help", "yolo", "perf", "dash", "app"]) {
       const text = fs.readFileSync(`${dir}/${name}.js`, "utf8");
       vm.runInContext(name === "app" ? text.slice(0, text.indexOf("(async function init()")) : text, context);
     }
@@ -91,7 +91,7 @@ class PerfPageTest(unittest.TestCase):
         self.assertEqual(sorted(pages), sorted(re.findall(r'<section class="page[^"]*" id="page-(\w+)"', self.html)))
         groups = {match[1]: re.findall(r'data-page="(\w+)"', match[2])
                   for match in re.finditer(r'aria-labelledby="nav-(\w+)">(.*?)</div>\n(?:    <div|  </nav|$)', nav + "\n", re.S)}
-        self.assertEqual(groups["single"], ["sweep", "iq", "stft", "wifi", "perf"])
+        self.assertEqual(groups["single"], ["sweep", "iq", "stft", "wifi", "tx", "perf"])
         self.assertEqual(groups["composite"], ["chain", "yolo", "cperf"])
         strips = set(re.findall(r'data-strip="(\w+)"', self.html))
         self.assertEqual(strips, {"sweep", "iq", "stft", "wifi", "chain", "yolo"})

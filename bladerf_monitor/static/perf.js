@@ -3,7 +3,7 @@
 // 先於 app.js 載入，這裡只定義；資料來自 state.live（任務）與 yolo.js 的狀態（YOLO）。
 
 // ── 階段分類 ────────────────────────────────────────────
-const CORE_STAGES = new Set(["IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收", "解碼停留", "錄製", "收訊"]);
+const CORE_STAGES = new Set(["IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收", "解碼停留", "錄製", "發射", "收訊"]);
 const EMBEDDED_STAGE = "擷取內的換頻與對時";
 /** YOLO 擷取階段的分類；其餘（增益、丟棄舊樣本、轉換）算設定。 */
 const YOLO_CATEGORIES = { "rf.retune": "tune", "src.wait": "wait" };
@@ -16,7 +16,7 @@ function stageCategory(stage) {
   if (stage === "其他" || stage === "讀取裝置狀態") return "other";
   return "setup";
 }
-const CATEGORY_NAMES = { core: "收訊（擷取、掃描、解碼停留）", tune: "換頻", plan: "規劃 / 預載", setup: "設定 / 串流 / 收尾", other: "其他", wait: "等待" };
+const CATEGORY_NAMES = { core: "收訊（擷取、掃描、解碼停留）或發射", tune: "換頻", plan: "規劃 / 預載", setup: "設定 / 串流 / 收尾", other: "其他", wait: "等待" };
 const CATEGORIES = Object.keys(CATEGORY_NAMES);
 
 /** 把 [{stage, ms}] 依分類加總。 */
@@ -281,8 +281,8 @@ function taskRows(live) {
 const environmentText = (rx) => `${METHOD_NAMES[rx.mode]} · RX${rx.channel + 1} · ${rx.gain_db} dB · ${rx.sample_rate_msps} MS/s · BW ${rx.bandwidth_mhz} MHz`;
 
 // ── 功能效能監控頁 ──────────────────────────────────────
-const SOURCE_KINDS = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "decode", record: "record", iqrec: "record" };
-const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "lab:record", iqrec: "iqrec", chain: "chain" };
+const SOURCE_KINDS = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "decode", record: "record", iqrec: "record", tx: "transmit" };
+const SOURCE_PAGES = { sweep: "sweep", iq: "iq", stft: "stft", wifi: "wifi", record: "lab:record", iqrec: "iqrec", tx: "tx", chain: "chain" };
 const KIND_CHARTS = {
   sweep: [["#ch-sweep", "sweeps_per_s", "Sweep 速度 (sweeps/s，每次)", "sweeps/s"]],
   iq: [["#ch-iq", "effective_msps", "IQ 有效速率 (MS/s，每次)", "MS/s"]],
@@ -304,7 +304,8 @@ function speedTiles(live) {
   return [...sweepTiles(kinds.sweep), ...iqTiles(kinds.iq),
     ...(kinds.iq ? [["換頻平均", average("iq", "換頻"), "ms"], ["丟棄舊樣本平均", average("iq", "丟棄舊樣本"), "ms"], ["IQ 擷取平均", average("iq", "IQ 擷取"), "ms"]] : []),
     ...stftTiles(kinds.stft), ...(kinds.stft ? [["STFT 擷取平均", average("stft", "STFT 擷取"), "ms"]] : []),
-    ...decodeTiles(kinds.decode), ...runTiles(live, stats),
+    ...decodeTiles(kinds.decode), ...(kinds.transmit ? [["發射斷料", kinds.transmit.underruns, "次", { bad: kinds.transmit.underruns > 0 }],
+      ["USB 資料量", fx(kinds.transmit.usb_mb_s, 1), "MB/s"]] : []), ...runTiles(live, stats),
     ["啟動準備", prepareMs(stats) == null ? null : ms(prepareMs(stats)), "ms"],
     ["核心時間比例", coreShare(stats) == null ? null : fx(coreShare(stats), 1), "%"]];
 }
@@ -500,6 +501,7 @@ function openRunning() {
 function renderLiveDots() {
   $("#lab-live").hidden = !(lab.running || (state.running && state.source === "record"));
   $("#iqrec-live").hidden = !(state.running && state.source === "iqrec");
+  $("#tx-live").hidden = !(state.running && state.source === "tx");
   $("#perf-live").hidden = !(state.running && state.source !== "chain");
   $("#cperf-live").hidden = !(yoloActive() || (state.running && state.source === "chain"));
 }

@@ -77,6 +77,21 @@ class ScanTest(unittest.TestCase):
         write_image(self.repo / ".build/fpga/try1", "iwave_rx-v1.5.0-xA4.rbf", b"c")
         self.assertEqual(self.names(), [V14])
 
+    def test_hosted_image_comes_from_git_only(self):
+        """含 TX 的原廠功能影像沒有 .sha256，只認 git 紀錄裡的內容。"""
+        name = "hostedxA4-0.16.0-S.2.rbf"
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "results").mkdir()
+        (self.repo / "results" / name).write_bytes(b"hosted")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "a")
+        (self.repo / "results" / name).write_bytes(b"changed later")
+        (image,) = self.images.scan(refresh=True)["images"]
+        self.assertEqual((image["tx"], image["stft"], image["fpga"], image["features"]["sweep"], image["problem"]), (True, False, "0.16.102", False, None))
+        self.assertEqual(self.images.fetch(image["id"]).read_bytes(), b"hosted")
+        old = library("v1.0.0", "1.0.0", 1)
+        self.assertTrue(images.pair(image, [old], {})["exact"])
+
     def test_damaged_or_unverifiable_image_is_refused(self):
         write_image(self.repo / "fpga/images", V14, b"broken", checksum="0" * 64)
         write_image(self.repo / "fpga/images", STFT, b"x")
@@ -377,7 +392,7 @@ class PageTest(unittest.TestCase):
     def test_nothing_is_hidden_for_lack_of_support(self):
         app = (STATIC / "app.js").read_text(encoding="utf-8")
         self.assertNotRegex(self.js + app, r"hidden = [^;]*(canRun|whyNot|quick_sweep)")
-        self.assertEqual(set(re.findall(r'data-needs="(\w+)"', self.html)), {"sweep", "stft", "decode", "record"})
+        self.assertEqual(set(re.findall(r'data-needs="(\w+)"', self.html)), {"sweep", "stft", "decode", "record", "tx"})
 
     def test_running_image_uses_records_only_when_they_fit(self):
         listed = [{"id": f"i{v}", "version": v, "size": "A4"} for v in ("1.4.0", "1.3.0", "1.2.0")]

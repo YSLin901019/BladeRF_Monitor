@@ -11,9 +11,9 @@ RECENT_WINDOW = 200   # p95 取最近這麼多筆
 TIMELINE_LIMIT = 400  # 單一循環最多保留的時間軸事件
 RUN_LOG_LIMIT = 2000  # 逐次執行紀錄（速度趨勢圖與執行明細）
 
-# 正在收訊號的階段；兩個收訊階段之間的時間就是切換損失
+# 正在收訊號（或發射）的階段；兩個收訊階段之間的時間就是切換損失
 RECEIVING = frozenset({"IQ 擷取", "IQ 擷取（含換頻）", "STFT 擷取", "STFT 擷取（含換頻）", "sweep 接收", "sweep 首次接收",
-                       "解碼停留", "錄製"})
+                       "解碼停留", "錄製", "發射"})
 WAITING = "等待"                   # 任務串自己安排的停頓，不算損失
 EMBEDDED = "擷取內的換頻與對時"      # 收訊階段比訊號長度多花的時間
 
@@ -214,10 +214,10 @@ class Stats:
                      partial: bool = False, **amounts: float) -> None:
         """累加一次步驟執行，並記一筆逐次紀錄。
 
-        kind 是步驟類型（iq / stft / sweep / decode / wait），同類型另外合計。amounts 可含 ``samples``、
+        kind 是步驟類型（iq / stft / sweep / decode / record / transmit / wait），同類型另外合計。amounts 可含 ``samples``、
         ``air_s``（樣本涵蓋的時間）、``bytes``、``sweeps``、``sweep_run_s``、
         ``span_hz``（已掃過的頻寬總和）、``bad``、``stream_errors``（sweep 串流統計的錯誤計數）、
-        ``overruns``（iWaveRx IQ 掉樣本的筆數），STFT 的 ``captures``（含遺失的）、``lost``、``stft_frames``，以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
+        ``overruns``（iWaveRx IQ 掉樣本的筆數）、``underruns``（發射時推估的斷料次數），STFT 的 ``captures``（含遺失的）、``lost``、``stft_frames``，以及解碼的 ``dwells``、``dwell_s``、``cpu_s`` 與
         ``DecodeCollector.finish()`` 的 counts（沒收 DJI 時不含 ``dji_*``）。
         partial 表示這次被停止打斷（只做了一部分）：照樣累加，逐次紀錄標記 partial，
         趨勢圖不畫這點，免得最後一次的速度看起來掉下去。
@@ -311,6 +311,8 @@ def _speeds(total: dict) -> dict:
         out["duty_pct"] = total.get("air_s", 0.0) / wall * 100.0
         if "overruns" in total:
             out["overruns"] = int(total["overruns"])
+        if "underruns" in total:
+            out["underruns"] = int(total["underruns"])
     if total.get("captures"):
         out["captures"] = int(total["captures"])
         out["lost"] = int(total["lost"])

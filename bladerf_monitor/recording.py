@@ -19,6 +19,8 @@ import shutil
 import threading
 import time
 import uuid
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -173,6 +175,7 @@ class RecordingStore:
         self.folder = Path(folder)
         self._lock = threading.Lock()
         self._folders: dict[str, Path] = {}      # id 對應的資料夾；和磁碟不符時重新掃描
+        self._held: Counter[str] = Counter()     # 正在讀取、不能刪除或改名的錄製（見 hold）
 
     def create(self, name: str) -> Path:
         """依名稱建立一個新的資料夾；已經有同名的就加上 _2、_3…"""
@@ -252,6 +255,17 @@ class RecordingStore:
                 except OSError as exc:
                     logger.warning("cannot rename %s: %s", folder, exc)
 
+    @contextmanager
+    def hold(self, key: str):
+        """讀取期間不讓這筆錄製被刪除或改名。"""
+        with self._lock:
+            self._held[key] += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._held[key] -= 1
+
     def path(self, key: str) -> Path:
         """IQ 檔的位置。"""
         return self._find(key)[0] / "iq.sc16"
@@ -302,7 +316,7 @@ class RecordingStore:
             if "distance_m" in body:
                 meta["distance_m"] = distance(body["distance_m"])
             if folder_name(meta["name"]) != before:
-                if in_use:
+                if in_use or self._held[key]:
                     raise ValueError("這筆錄製檔正在使用，請先停止再改名")
                 try:
                     folder = self._move(folder, meta["name"])
@@ -313,6 +327,8 @@ class RecordingStore:
 
     def delete(self, key: str) -> None:
         with self._lock:
+            if self._held[key]:
+                raise ValueError("這筆錄製檔正在發射，請先停止")
             shutil.rmtree(self._find(key)[0])
             self._folders.pop(key, None)
 

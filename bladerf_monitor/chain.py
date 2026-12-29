@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from . import detector
+from . import detector, transmit
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, MAX_WIFI_CHANNELS
 from .device import grid_los_for
 from .receive import inherit, validate_environment
@@ -222,6 +222,37 @@ def _record_step(step: dict) -> dict:
         "model": " ".join(str(step.get("model") or "").split())[:80],     # 錄的是哪一種機種（發射源）
         "distance_m": distance(step.get("distance_m")),
     }
+
+
+def _transmit_step(step: dict) -> dict:
+    """發射一筆錄製。空白的頻率表示沿用錄製時的；repeats 是 0 時一直重複到停止。和錄製檔有關的檢查在 ``transmit.plan``。"""
+    if not isinstance(step.get("recording"), str) or not step["recording"]:
+        raise ValueError("請先選擇要發射的錄製檔")
+    optional = {key: None if step.get(key) in (None, "") else _number(step, key, low, high, 0, label) for key, low, high, label in (
+        ("centre_mhz", *transmit.FREQ_RANGE_MHZ, "發射頻率 (MHz)"), ("only_mhz", *transmit.FREQ_RANGE_MHZ, "要發射的頻段 (MHz)"),
+        ("stop_s", 0, 1e6, "結束時間 (s)"))}
+    return {
+        "recording": step["recording"], **optional,
+        "start_s": _number(step, "start_s", 0, 1e6, 0, "開始時間 (s)"),
+        "gain_db": _integer(step, "gain_db", *transmit.GAIN_RANGE_DB, transmit.GAIN_RANGE_DB[0], "TX 增益 (dB)"),
+        "digital_gain_db": _number(step, "digital_gain_db", *transmit.DIGITAL_GAIN_RANGE_DB, 0, "數位增益 (dB)"),
+        "channel": _choice(step, "channel", (0, 1), 0, "TX 通道"),
+        "repeats": _integer(step, "repeats", 0, transmit.MAX_REPEATS, 1, "發射次數"),
+    }
+
+
+def validate_transmit(chain: object) -> dict:
+    """「IQ 發射」頁的任務：只有一個發射步驟、只跑一個循環。
+
+    一般的 ``validate_chain`` 不認得發射步驟，所以任務串與儲存的範本都不能發射，只能從發射頁確認後開始。
+
+    Raises:
+        ValueError: 訊息可直接顯示給使用者。
+    """
+    steps = chain.get("steps") if isinstance(chain, dict) else None
+    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict) or steps[0].get("type") != "transmit":
+        raise ValueError("發射任務的格式錯誤")
+    return {"loops": 1, "continue_on_error": False, "steps": [{"type": "transmit", "enabled": True, **_transmit_step(steps[0])}]}
 
 
 def _wait_step(step: dict) -> dict:

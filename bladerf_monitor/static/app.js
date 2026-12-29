@@ -16,7 +16,7 @@ const settings = Object.assign(
   readStorage("settings"));
 if (!["rainbow", "blue", "inferno", "gray"].includes(settings.colormap)) settings.colormap = "rainbow";
 
-const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "解碼實驗室錄製", iqrec: "IQ 錄製" };
+const SOURCE_NAMES = { chain: "任務串", sweep: "即時 Sweep", iq: "IQ 擷取", stft: "STFT 時頻圖", wifi: "WiFi 解碼", record: "解碼實驗室錄製", iqrec: "IQ 錄製", tx: "IQ 發射" };
 const PALETTE = ["#3fb6ff", "#ff8a3d", "#3ccf8e", "#7c5cff", "#ffb347", "#ff5d6c", "#e879f9", "#a3e635"];
 
 const state = {
@@ -40,6 +40,7 @@ const state = {
     channel: 0, bandwidth_mhz: 56, gain_db: 30, dwell_ms: 500, wifi_shift: WIFI_SHIFT, ofdm_shift: OFDM_SHIFT, loops: 0 }, readStorage("wifiForm")),
   recForm: null, labForm: null,   // lab.js
   iqrecForm: null,                // iqrec.js
+  txForm: txDefaults(),           // tx.js；不存起來，每次都從最低增益、發射一次開始
 };
 
 state.recForm = Object.assign(recDefaults(), readStorage("recForm"));
@@ -238,6 +239,7 @@ function renderHost() {
 function fpgaImageName() {
   const iwave = state.info?.iwave;
   if (!iwave) return "無法辨識（這版 libbladeRF 沒有 iWaveRx 介面）";
+  if (state.info.tx_problem === null) return "原廠功能（含 TX）";
   const names = (state.info.fpga_images || []).map((id) => state.fpga?.images.find((i) => i.id === id)?.name || id);
   return `${names.join(" 或 ") || "未知"}（能力位元 0x${iwave.caps.toString(16).toUpperCase()}）`;
 }
@@ -414,7 +416,7 @@ function renderDeviceInfo() {
     ["USB", `${info.usb_speed}${dev?.present ? ` · bus ${dev.usb_bus} addr ${dev.usb_addr}` : ""}`],
     ["FPGA 容量", `${info.fpga_size_kle} KLE`],
     ["Flash", `${info.flash_mbit} Mbit${info.flash_size_guessed ? "（推測值）" : ""}`],
-    ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}${iwave?.tx_removed ? "（影像內沒有 TX 電路）" : ""}`],
+    ["通道", `RX × ${info.rx_channels}，TX × ${info.tx_channels}${info.tx_problem === null ? "（可以發射）" : "（目前不能發射）"}`],
     ["iWaveRx", !iwave ? "libbladeRF 沒有這個介面" : iwave.supported ? `可用（${iwaveFeatures(iwave)}）`
       : iwave.mismatch || "目前的 FPGA 影像不支援", iwave?.supported ? "good" : "bad"],
     ["同時解 Wi-Fi 頻道", iwave?.decode ? `${iwave.wifi_channels}（影像 ${iwave.image_wifi}，libbladeRF ${iwave.library_wifi}）` : null],
@@ -535,6 +537,7 @@ function showPage(page) {
   if (page === "perf") refreshBench().catch((e) => toast(e.message));
   if (page === "lab") openLab().catch((e) => toast(e.message));
   if (page === "iqrec") refreshIqrec().catch((e) => toast(e.message));
+  if (page === "tx") refreshTx().catch((e) => toast(e.message));
   if (page === "cperf") openCperf();
   if (page === "frontend") loadFrontEnd(true).catch((e) => toast(e.message));
   if (page === "yolo" || page === "cperf") Yolo.loop();
@@ -549,6 +552,7 @@ function renderPage(full = false) {
   if (page === "wifi") renderWifiPage();
   if (page === "lab") { if (full) renderLab(); else renderRecordStatus(); }
   if (page === "iqrec") { if (full) renderIqrec(); else renderIqrecStatus(); }
+  if (page === "tx") { if (full) renderTx(); else renderTxStatus(); }
   if (page === "chain") renderChainPage();
   if (page === "versions") renderVersionPage();
   if (page === "frontend") renderFrontEnd();
@@ -763,6 +767,7 @@ function renderForms() {
   renderFields($("#wifi-form"), WIFI_SPECS, state.wifiForm, (s) => rerender("wifiForm", s), busy);
   renderRecordForm();
   renderIqrecForm();
+  renderTxForm();
   if (state.page === "lab") renderLabCalc();
   updateCalc();
   for (const [id, type] of [["#sweep-start", "sweep"], ["#iq-start", "iq"], ["#stft-start", "stft"], ["#wifi-start", "decode"], ["#chain-start", "chain"]])
@@ -816,9 +821,9 @@ function stftChain() {
   };
 }
 
-async function start(chain, source, label) {
+async function start(chain, source, label, more = {}) {
   if (!state.serial) throw new Error("請先在「版本管理」連接裝置");
-  const status = await device("start", { chain, source, label });
+  const status = await device("start", { chain, source, label, ...more });
   resetPlots();
   applyStatus(status);
 }
@@ -954,10 +959,11 @@ function bindEnvironment() {
   };
 }
 
-const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", decode: "解碼", record: "錄製", wait: "等待" };
+const STEP_NAMES = { iq: "IQ 擷取", stft: "STFT 時頻圖", sweep: "Sweep", decode: "解碼", record: "錄製", transmit: "發射", wait: "等待" };
 
 function stepSummary(s) {
   if (!s) return "";
+  if (s.type === "transmit") return `${s.centre_mhz ?? s.only_mhz ?? "錄製時的頻率"}${s.centre_mhz ?? s.only_mhz ? " MHz" : ""} · TX${s.channel + 1} · ${s.gain_db} dB · ${s.repeats ? `${s.repeats} 次` : "一直重複"}`;
   const antenna = s.type === "iq" && isIwave(s) ? iqAntennaName(s.antenna) : s.channel === 2 ? "RX1 + RX2" : `RX${s.channel + 1}`;
   if (s.type === "record") return `${s.entries.map((e) => `${e.centre_mhz} MHz (${e.gain_db} dB)`).join(" → ")} · ${s.sample_rate_msps ?? 76.8} MS/s · ${s.duration_s} s · ${antenna}`;
   if (s.type === "decode") {
@@ -1553,7 +1559,7 @@ const STAGE_HEADERS = ["步驟", "階段", ["次數", "num"], ["最近", "num"],
 
 /** 一個步驟（或一類步驟）的錯誤數；這種步驟沒有錯誤計數時是 null。 */
 function stepErrors(s) {
-  const keys = ["bad_sweeps", "stream_errors", "overruns", "lost", "ofdm_dropped", "ofdm_overflow", "ofdm_incomplete", "resync_words"]
+  const keys = ["bad_sweeps", "stream_errors", "overruns", "underruns", "lost", "ofdm_dropped", "ofdm_overflow", "ofdm_incomplete", "resync_words"]
     .filter((k) => s[k] != null);
   return keys.length ? keys.reduce((a, k) => a + s[k], 0) : null;
 }
@@ -1705,7 +1711,7 @@ function renderHeader() {
   } else if (s.running) {
     pill.className = "pill " + (s.stopping ? "warn" : "run");
     const p = s.progress;
-    const where = p.step < 0 ? "啟動準備" : `循環 ${p.cycle}${p.loops ? "/" + p.loops : ""}`;
+    const where = s.source === "tx" ? p.transmit?.on ? "TX 開啟中" : "TX 未開啟" : p.step < 0 ? "啟動準備" : `循環 ${p.cycle}${p.loops ? "/" + p.loops : ""}`;
     text.textContent = `${s.stopping ? "停止中 · " : ""}${SOURCE_NAMES[s.source]}${s.label ? " · " + s.label : ""} · ${where}`;
   } else if (s.error) {
     pill.className = "pill err";
@@ -1783,7 +1789,7 @@ function renderHistoryView() {
   const titled = (text, help, ...nodes) => [el("h3", { className: "mt" }, withHelp(el("span", {}, text), help)), ...nodes];
   const scrolled = (table) => el("div", { className: "tblwrap" }, table);
   const exportBtn = el("button", { className: "btn sm", onclick: () => download(`bladerf_run_${run.id}.json`, run) }, "⇩ 匯出 JSON");
-  const loadBtn = el("button", { className: "btn sm", disabled: !run.chain, onclick: guard(async () => {
+  const loadBtn = el("button", { className: "btn sm", disabled: !run.chain || run.source === "tx", onclick: guard(async () => {
     useChain(run.chain); showPage("chain"); toast("已載入到任務串", "ok");
   }) }, "載入此設定到任務串");
   view.replaceChildren(
@@ -2061,6 +2067,7 @@ function bind() {
   bindEnvironment();
   bindLab();
   bindIqrec();
+  bindTx();
   bindVersions();
   bindFrontEnd();
   bindDash();

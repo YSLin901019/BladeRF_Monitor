@@ -1,4 +1,4 @@
-"""單一 bladeRF 的操作層（只做接收；載入影像與寫 flash 在 program.py）。
+"""單一 bladeRF 的操作層（接收，以及發射錄製檔；載入影像與寫 flash 在 program.py）。
 
 呼叫端必須保證同一時間只有一個執行緒使用同一個 ``BladeDevice``（``cancel`` 除外）。
 同一片板子有兩種用法，不能同時進行，切換時要丟掉另一邊的狀態：
@@ -7,6 +7,9 @@
 - iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼。
   影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3，
   只有 IQ 與 FPGA 算好的 STFT）。版號大小分不出是哪一種，所以只看能力位元與模組內有哪些功能。
+
+發射（``transmit``）只有原廠功能的影像能用：iWaveRx 影像都拿掉了 TX 電路，呼叫不會失敗，但送出的樣本沒有人收。
+不論怎麼結束都要經過 ``stop_tx()`` 關掉 TX。
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from . import fpga, stft_stream
+from . import fpga, stft_stream, transmit
 from .decode import BOTH_ANTENNAS, DECODE_BANDS, LEGACY_BANDS
 from .receive import DEFAULT_STREAM
 
@@ -97,6 +100,8 @@ STFT_RF_CHANNEL = 0     # 兩支天線共用 LO 與濾波器；STFT 不論用哪
 STFT_SELECT_HZ = 2_440_000_000  # 選天線時順便擷取的那一個 frame 用的頻率，內容不使用
 STFT_IDLE_S = 0.02      # 超過這麼久沒讀，緩衝（約 42 ms）可能已滿，要多等一段才不會收到斷掉的資料
 STFT_RECEIVE_TIMEOUT_S = 1.0
+TX_OFF_ATTEMPTS = 3
+TX_TIMEOUT_MS = 1000    # 送樣本最多等這麼久；影像沒有 TX 時會逾時
 POWER_INTERVAL_S = 2.0  # 功耗要走 I2C 讀電源晶片，不必每個步驟都讀
 
 # sweep 的狀態旗標（bladeRF2.h 的 BLADERF_SWEEP_STATUS_*）。標 True 的代表資料不完整，
@@ -222,6 +227,22 @@ def quick_channel(step: dict) -> int | None:
     return STFT_RF_CHANNEL if step["type"] == "stft" else step["channel"]
 
 
+def no_sweep_circuit(iwave: dict | None) -> bool:
+    """影像確定沒有 sweep 電路（能力位元 0 是 0，例如原廠功能的影像）；讀不到能力位元時當作有。"""
+    return iwave is not None and not iwave["caps"] & 1
+
+
+def tx_problem(handle, iwave: dict | None) -> str | None:
+    """不能發射的原因；可以時是 None。"""
+    if not hasattr(handle, "sync_tx"):
+        return "目前的 libbladeRF 沒有發射功能"
+    if iwave is None:
+        return "目前的 libbladeRF 無法確認影像有沒有 TX 電路，請改用 iWaveRx 的 libbladeRF"
+    if iwave["tx_removed"] or iwave["supported"] or iwave["image_stft"] or not no_sweep_circuit(iwave):     # 有 sweep 電路的影像都拿掉了 TX
+        return "板子上的 FPGA 影像沒有 TX 電路，請載入「原廠功能（含 TX）」的影像"
+    return None
+
+
 def image_mismatch(iwave: dict) -> str | None:
     """影像與 libbladeRF 不是同一種時的說明；成對或無從判斷時是 None。"""
     if iwave["image_stft"] and not iwave["library_stft"]:
@@ -272,6 +293,8 @@ def list_devices() -> list[dict]:
 
 class BladeDevice:
     """一片已開啟的 bladeRF 2.0。"""
+
+    _tx_channel: int | None = None      # 可能正開著的 TX；確定關掉後才清除
 
     def __init__(self, serial: str):
         if _bladerf is None:
@@ -365,7 +388,8 @@ class BladeDevice:
         self.handle.close()
 
     def release_rx(self) -> None:
-        """停用 RX 通道（會 sync_deinit）並離開 iWaveRx，下次使用時重建。"""
+        """停用 RX 通道（會 sync_deinit）並離開 iWaveRx，下次使用時重建。上次沒能關掉的 TX 也在這裡再關一次。"""
+        self.stop_tx()
         self._close_receiver()
         if self._stream_channel is None:
             return
@@ -486,10 +510,17 @@ class BladeDevice:
             if not step["enabled"]:
                 continue
             where = f"步驟 {index + 1}："
+            if step["type"] == "transmit":
+                problem = tx_problem(self.handle, iwave)
+                if problem:
+                    raise ValueError(f"{where}{problem}")
+                continue
             if step["type"] == "sweep" and step["mode"] != "iwave" and not self._has_sweep_plan:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 sweep 功能（時頻圖版只有 IQ 與 STFT）")
             if step["type"] == "sweep" and iwave and iwave["image_stft"]:
                 raise ValueError(f"{where}板子上是 STFT 時頻圖影像，沒有 sweep 功能")
+            if step["type"] == "sweep" and no_sweep_circuit(iwave):
+                raise ValueError(f"{where}板子上的 FPGA 影像沒有 sweep 電路")
             if step["type"] == "sweep" and step["mode"] == "quick" and not self._has_profile_sweep:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 quick tune sweep（已改由 sweep_plan 自動重用"
                                  "槽位），請改用 iWaveRx 或一般 sweep")
@@ -586,6 +617,9 @@ class BladeDevice:
         info["quick_sweep"] = self._has_profile_sweep
         info["plan_sweep"] = self._has_sweep_plan
         info["iwave"] = self._iwave_info = self.iwave_info()
+        info["tx_problem"] = tx_problem(handle, self._iwave_info)
+        info["plan_sweep"] = info["plan_sweep"] and not no_sweep_circuit(self._iwave_info)
+        info["quick_sweep"] = info["quick_sweep"] and not no_sweep_circuit(self._iwave_info)
         info["fpga_images"] = fpga.candidates(fpga.load_table(), info["fpga_size_kle"], info["iwave"])
         return info
 
@@ -853,6 +887,113 @@ class BladeDevice:
             self.handle.sync_rx(buffer[:count], count, SYNC_TIMEOUT_MS, meta)
             put(buffer, meta.actual_count, meta.timestamp)
             left -= meta.actual_count
+
+    # ── 發射 ───────────────────────────────────────────────
+    def transmit(self, channel: int, sample_rate: int, bandwidth_mhz: float, gain: int, runs, should_stop, timer, on_sent) -> None:
+        """把樣本連續送到一個 TX 通道，直到送完或 should_stop()；返回或丟出例外之前一定先關掉 TX。
+
+        runs 逐一給出 (頻率, ``transmit.Reader``)，換到下一個之前會關掉 TX、重新設定。on_sent(count) 在每次送出後呼叫。
+
+        Raises:
+            DeviceError: TX 沒有在收樣本（影像沒有 TX），或關不掉 TX。
+        """
+        self.release_rx()
+        wide = sample_rate <= transmit.NORMAL_RATE_HZ
+        options = transmit.stream_options(sample_rate)
+        ch = _bladerf.CHANNEL_TX(channel)
+        try:
+            for frequency, reader in runs:
+                with timer("設定發射"):
+                    self._setup_tx(ch, frequency, sample_rate, int(round(bandwidth_mhz * 1e6)), gain)
+                    self.handle.sync_config(layout=_bladerf.ChannelLayout.TX_X1,
+                                            fmt=_bladerf.Format.SC16_Q11 if wide else _bladerf.Format.SC8_Q7,
+                                            stream_timeout=TX_TIMEOUT_MS, **options)
+                with timer("預先讀檔"):
+                    reader.wait_ready(should_stop)
+                if should_stop():
+                    return
+                with timer("發射"):
+                    self._tx_channel = channel      # 先記下：啟用到一半失敗也要關
+                    self.handle.enable_module(ch, True)
+                    if not self._send(reader, options, wide, should_stop, on_sent):
+                        return
+                with timer("關閉發射"):
+                    self.stop_tx()
+                if should_stop():
+                    return
+        except _bladerf.BladeRFError as exc:
+            if type(exc).__name__ == "TimeoutError":
+                raise DeviceError("TX 沒有收走樣本（逾時），已停止發射。板子上的影像可能沒有 TX 電路，或 USB 連線有問題") from exc
+            raise
+        finally:
+            try:
+                self.stop_tx()
+            finally:       # 關不掉時更要把增益降到最低
+                self._restore_after_tx(ch, wide)
+
+    def _setup_tx(self, ch: int, frequency: int, sample_rate: int, bandwidth: int, gain: int) -> None:
+        """TX 關閉時設定 RF。超取樣模式下不能校正濾波器，所以頻率與頻寬先在一般模式設好，再切換。"""
+        handle = self.handle
+        fast = sample_rate > transmit.NORMAL_RATE_HZ
+        handle.set_gain(ch, transmit.GAIN_RANGE_DB[0])
+        handle.enable_feature(_bladerf.Feature.Default, True)
+        handle.set_sample_rate(ch, transmit.NORMAL_RATE_HZ if fast else sample_rate)
+        handle.set_frequency(ch, frequency)
+        handle.set_bandwidth(ch, bandwidth)
+        if fast:
+            handle.enable_feature(_bladerf.Feature.Oversample, True)
+            handle.set_sample_rate(ch, sample_rate)
+        handle.set_gain(ch, gain)
+
+    def _send(self, reader, options: dict, wide: bool, should_stop, on_sent) -> bool:
+        """送完 reader 的樣本並等它們播完；中途停止時回傳 False。"""
+        for data, count in reader:
+            if should_stop():
+                return False
+            self.handle.sync_tx(data, len(data), TX_TIMEOUT_MS)
+            on_sent(count)
+        # sync_tx 只是放進佇列。再送一整圈的零：全部放得進去，表示前面的樣本都已經送到 FPGA
+        silence = np.zeros((options["buffer_size"], 2), np.int16 if wide else np.int8)
+        for _ in range(options["num_buffers"] + options["num_transfers"]):
+            if should_stop():
+                return False
+            self.handle.sync_tx(silence, len(silence), TX_TIMEOUT_MS)
+        return True
+
+    def stop_tx(self) -> None:
+        """立刻關掉 TX（還在佇列的樣本不會送出）；沒開過就不動作。
+
+        Raises:
+            DeviceError: 關不掉；下次 ``release_rx()`` 或 ``close()`` 會再試。
+        """
+        if self._tx_channel is None:
+            return
+        ch = _bladerf.CHANNEL_TX(self._tx_channel)
+        for attempt in range(TX_OFF_ATTEMPTS):
+            try:
+                self.handle.enable_module(ch, False)
+                self._tx_channel = None
+                return
+            except _bladerf.BladeRFError as exc:
+                logger.error("cannot disable TX (attempt %d): %s", attempt + 1, exc)
+                error = exc
+        raise DeviceError("無法確認 TX 已經關閉，請立刻拔掉板子的電源") from error
+
+    @property
+    def tx_open(self) -> bool:
+        """TX 正開著，或上次沒能確認關掉。"""
+        return self._tx_channel is not None
+
+    def _restore_after_tx(self, ch: int, wide: bool) -> None:
+        """發射之後：增益降到最低，離開超取樣模式。取樣率與 RX 共用，先前的 RF 設定都不能沿用。"""
+        self._forget_shared_state()
+        try:
+            self.handle.set_gain(ch, transmit.GAIN_RANGE_DB[0])
+            self.handle.enable_feature(_bladerf.Feature.Default, True)
+            if not wide:
+                self.handle.set_sample_rate(ch, transmit.NORMAL_RATE_HZ)
+        except _bladerf.BladeRFError as exc:
+            logger.warning("cannot restore the RF settings after transmitting: %s", exc)
 
     # ── STFT ───────────────────────────────────────────────
     def capture_stft(self, frequency: int, channel: int, bandwidth_mhz: float, gain: int, frames: int, timer,

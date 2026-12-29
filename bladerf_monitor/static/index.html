@@ -33,6 +33,7 @@
       <button data-page="iq"><span class="ico">∿</span>IQ 擷取</button>
       <button data-page="stft"><span class="ico">▦</span>STFT 時頻圖</button>
       <button data-page="wifi"><span class="ico">⌁</span>WiFi 解碼</button>
+      <button data-page="tx"><span class="ico">⇧</span>IQ 發射<span class="live" id="tx-live" hidden title="發射中"></span></button>
       <button data-page="perf"><span class="ico">◔</span>功能效能監控<span class="live" id="perf-live" hidden title="執行中"></span></button>
     </div>
     <div class="navgroup" role="group" aria-labelledby="nav-composite"><div class="navhead" id="nav-composite" data-help="nav/composite">複合任務測試</div>
@@ -54,7 +55,7 @@
     <!-- ======================= 總覽（內容在 dash.js） ======================= -->
     <section class="page active" id="page-dash">
       <div class="mb"><h2 style="margin-bottom:4px">BladeRF Monitor <span class="hint mono" id="dash-version"></span></h2>
-        <div class="hint">在瀏覽器上測試 bladeRF 2.0 micro 的接收功能：單獨測一項，或組合成完整的任務，並量出每個環節花了多少時間。</div></div>
+        <div class="hint">在瀏覽器上測試 bladeRF 2.0 micro：單獨測一項，或組合成完整的任務，並量出每個環節花了多少時間。</div></div>
       <div class="panel mb"><h3>開始使用</h3><ol class="guide" id="dash-guide"></ol><ul class="tips hint" id="dash-tips"></ul></div>
       <div class="grid dashcols">
         <div class="panel"><h3>主要功能</h3><div id="dash-features"></div></div>
@@ -297,7 +298,8 @@
               <input type="range" id="iqrec-cursor" min="0" max="1" step="any" value="0" aria-label="回放位置" disabled>
               <span class="mono" id="iqrec-time"></span>
               <button class="btn sm" id="iqrec-zoom" disabled>顯示整段</button>
-              <button class="btn sm" id="iqrec-decode" data-help="iqrec/decode" hidden>到解碼實驗室解碼</button></div>
+              <button class="btn sm" id="iqrec-decode" data-help="iqrec/decode" hidden>到解碼實驗室解碼</button>
+              <button class="btn sm" id="iqrec-tx" data-help="iqrec/tx" hidden>到 IQ 發射</button></div>
             <div class="hint mt" id="iqrec-coverage"></div></div>
           <div class="panel mt"><h3><span data-help="iqrec/frame">游標位置的頻譜與時頻圖</span> <span class="sp"></span>
               <select id="iqrec-span" style="width:auto" aria-label="一次顯示多長"><option value="1">1 ms</option><option value="5" selected>5 ms</option><option value="20">20 ms</option><option value="50">50 ms</option></select></h3>
@@ -307,6 +309,46 @@
               <div><div class="form" id="iqrec-edit"></div><div class="row mt"><button class="btn sm" id="iqrec-save">儲存修改</button></div></div></div></div>
         </div>
       </div>
+    </section>
+
+    <!-- ======================= IQ 發射 ======================= -->
+    <section class="page" id="page-tx">
+      <h2>IQ 發射</h2>
+      <div class="unsupported-note" data-note="tx" hidden></div>
+      <div class="grid side" data-needs="tx">
+        <div>
+          <div class="panel"><h3><span data-help="tx/settings">發射設定</span> <span class="hint" id="tx-title"></span></h3>
+            <div class="form" id="tx-form"></div>
+            <div class="calc mt" id="tx-calc"></div>
+            <div class="row mt">
+              <button class="btn danger" id="tx-start">▲ 開始發射…</button>
+              <button class="btn" data-stop>■ 停止</button></div>
+            <div class="hint mt">按下後會先列出設定，確認後才開啟 TX。停止、播完或出錯時 TX 都會自動關閉。</div>
+            <div class="hint warn mt need-device"></div></div>
+          <div class="panel mt txsafe"><h3>發射前</h3>
+            <ul class="hint">
+              <li>TX 接著天線就會對外發射。請改用同軸線加衰減器直接接到接收端，或在屏蔽環境內測試。</li>
+              <li>錄到的內容可能有真實的 DJI DroneID 與 Remote ID，附近的接收器會看到不存在的無人機，也可能違反電波法規。</li>
+              <li>RX 前面有 LNA 時，靠近的發射可能讓它飽和或損壞。先用最低增益，確認後再往上調。</li></ul></div>
+        </div>
+        <div>
+          <div class="panel"><h3><span data-help="tx/status">發射狀態</span> <span class="sp"></span><span class="txlamp" id="tx-lamp" role="status">TX 已關閉</span></h3>
+            <div class="progress" id="tx-progress" hidden><i></i></div>
+            <div class="tiles mt" id="tx-tiles"></div>
+            <div class="hint mt" id="tx-note" role="status"></div></div>
+          <div class="panel mt"><h3><span data-help="tx/files">錄製檔</span> <span class="hint">點一列選定</span></h3>
+            <div class="tblwrap" style="max-height:260px"><table id="tx-table"></table></div></div>
+          <div class="panel mt" id="tx-meta-panel" hidden><h3><span data-help="iqrec/meta">錄製資訊（meta info）</span> <span class="sp"></span><button class="btn sm" id="tx-view">看時頻圖並選片段</button></h3>
+            <dl class="kv" id="tx-meta"></dl></div>
+        </div>
+      </div>
+      <dialog id="tx-dialog" aria-labelledby="tx-dialog-title"><form method="dialog">
+        <h3 id="tx-dialog-title">確認開始發射</h3>
+        <dl class="kv" id="tx-dialog-info"></dl>
+        <p><b>確認 TX 已經以同軸線加衰減器連接，或在屏蔽環境內。</b></p>
+        <p class="hint">如果 TX 接著天線，錄到的 DJI DroneID 與 Remote ID 會對外發射：附近的接收器會看到不存在的無人機，也可能違反電波法規。</p>
+        <div class="row mt"><span class="sp"></span><button class="btn" value="" autofocus>取消</button><button class="btn danger" value="ok">已確認，開始發射</button></div>
+      </form></dialog>
     </section>
 
     <!-- ======================= 解碼實驗室 ======================= -->
@@ -695,7 +737,7 @@
       <div class="grid side">
         <div class="panel">
           <div class="row mb"><select id="hist-filter" aria-label="篩選來源" data-help="hist/filter" style="flex:1">
-            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option><option value="iqrec">IQ 錄製</option><option value="record">解碼實驗室錄製</option></select>
+            <option value="">全部</option><option value="chain">任務串</option><option value="sweep">即時 Sweep</option><option value="iq">IQ 擷取</option><option value="stft">STFT 時頻圖</option><option value="wifi">WiFi 解碼</option><option value="tx">IQ 發射</option><option value="iqrec">IQ 錄製</option><option value="record">解碼實驗室錄製</option></select>
             <button class="btn sm" id="hist-refresh">↻</button></div>
           <div class="tblwrap" style="max-height:65vh"><table id="hist-list"></table></div>
           <div class="row mt"><button class="btn" id="hist-compare" data-help="hist/compare">比較勾選的紀錄</button>
@@ -740,6 +782,7 @@
 <script src="wifi.js"></script>
 <script src="lab.js"></script>
 <script src="iqrec.js"></script>
+<script src="tx.js"></script>
 <script src="frontend.js"></script>
 <script src="versions.js"></script>
 <script src="perf.js"></script>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import sys
@@ -13,7 +14,7 @@ from functools import partial
 
 import numpy as np
 
-from . import __version__, dsp
+from . import __version__, dsp, transmit
 from .decode import BOTH_ANTENNAS, DecodeCollector, DecodeLog
 from .device import (STFT_BIN_HZ, STFT_BINS, STFT_HOP, STFT_RATE_HZ, BladeDevice, capture_samples, stft_frames,
                      sweep_flag_names)
@@ -28,8 +29,8 @@ MAX_CONSECUTIVE_ERRORS = 5
 MAX_ISSUES = 60                  # 同類的警告與錯誤合併成一筆，最多保留幾種
 LOG_SENT = 100                   # 每次更新送給瀏覽器的訊息數
 RUN_TELEMETRY_INTERVAL_S = 1.0   # 執行中讀取裝置狀態的最短間隔；讀一次約 5 ms，不必每個步驟都讀
-# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼、解碼實驗室的錄製，以及 IQ 錄製頁
-SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record", "iqrec")
+# 從哪裡啟動：任務串、即時 Sweep、IQ 擷取、STFT 時頻圖、WiFi 解碼、解碼實驗室的錄製、IQ 錄製頁，以及 IQ 發射頁
+SOURCES = ("chain", "sweep", "iq", "stft", "wifi", "record", "iqrec", "tx")
 
 
 class SpectrogramWorker:
@@ -159,6 +160,7 @@ class Session:
         self._ended_at: float | None = None
         self._cycles_done = 0
         self._recorded: str | None = None  # 最近一筆錄製檔的編號
+        self._transmitted: dict | None = None  # 最近一次發射的結果
         self.recordings = None  # 錄製檔的 RecordingStore（由 Monitor 設定）
         self.host_usage = None  # 給一段時間（起、迄）回傳主機資源用量（由 Monitor 設定）
         self.front_end = None  # 前端放大模組（由 Monitor 設定）；只用來記下任務當時的濾波與級數
@@ -209,6 +211,8 @@ class Session:
                 "cycles_done": self._cycles_done,
                 "lent_to": self.lent_to,
                 "recorded": self._recorded,
+                "transmitted": self._transmitted,
+                "tx_open": bool(getattr(self.device, "tx_open", False)),
             }
 
     def issues(self) -> list[dict]:
@@ -243,6 +247,11 @@ class Session:
         check = getattr(self.device, "check_steps", None)
         if check is not None:
             check(chain["steps"])
+        transmits = [s for s in chain["steps"] if s["type"] == "transmit"]
+        if bool(transmits) != (source == "tx"):
+            raise ValueError("發射只能從「IQ 發射」頁開始")
+        for step in transmits:
+            self._transmit_plan(step)       # 設定和錄製檔不合時現在就回報
         records = [s for s in chain["steps"] if s["enabled"] and s["type"] == "record"]
         if records:
             if self.recordings is None:
@@ -260,6 +269,7 @@ class Session:
             self._ended_at = None
             self._cycles_done = 0
             self._error = None
+            self._transmitted = None
             self._progress = {"cycle": 0, "step": -1, "loops": chain["loops"]}
             self._sweeps.clear()
             self._issues.clear()
@@ -380,7 +390,7 @@ class Session:
                 with self._device_lock:
                     self.device.release_rx()
             except Exception as exc:
-                self.log("error", f"停用 RX 失敗：{exc}")
+                self.log("error", f"釋放裝置失敗：{exc}")
             with self._lock:
                 self._progress["step"] = -1
                 self._ended_at = time.time()
@@ -472,6 +482,8 @@ class Session:
             amounts = self._run_decode(index, step, timer)
         elif step["type"] == "record":
             amounts = self._run_record(index, step, timer)
+        elif step["type"] == "transmit":
+            amounts = self._run_transmit(index, step, timer)
         else:
             with timer("等待"):
                 self._stop.wait(step["duration_ms"] / 1000.0)
@@ -618,6 +630,74 @@ class Session:
             self.log("info", f"錄製完成：{meta['name']}（{writer.samples / rate:.2f} s，{len(writer.segments)} 段）")
         return {"samples": writer.samples, "bytes": writer.samples * 4, "air_s": writer.samples / rate,
                 "overruns": writer.gaps}
+
+    def _transmit_plan(self, step: dict) -> transmit.Plan:
+        """
+        Raises:
+            ValueError: 沒有這筆錄製，或設定和它不合。
+        """
+        if self.recordings is None:
+            raise ValueError("沒有設定錄製檔的位置")
+        path = self.recordings.path(step["recording"])
+        if not path.is_file():
+            raise ValueError("這筆錄製的 IQ 檔不見了")
+        return transmit.plan(self.recordings.get(step["recording"]), step, path.stat().st_size)
+
+    def _run_transmit(self, index: int, step: dict, timer) -> dict:
+        """發射一筆錄製。TX 由 ``BladeDevice.transmit`` 保證關閉；這裡負責選段、讀檔與進度。"""
+        with self.recordings.hold(step["recording"]):
+            plan = self._transmit_plan(step)
+            path, meta = self.recordings.path(step["recording"]), self.recordings.get(step["recording"])
+            options = transmit.stream_options(plan.rate_hz)
+            playout = transmit.Playout(plan.rate_hz, options["num_buffers"] * options["buffer_size"])
+            reading = transmit.ReadStats()
+            now = {"on": False, "part": 0, "centre_mhz": plan.parts[0].frequency_hz / 1e6}
+
+            def report() -> dict:
+                return {**now, "parts": len(plan.parts),
+                        "played": playout.played, "pass_samples": plan.samples, "repeats": plan.repeats, "rate_hz": plan.rate_hz,
+                        "underruns": playout.underruns, "missing_ms": playout.missing_s * 1e3, "over_pct": reading.over_pct}
+
+            def show() -> None:
+                with self._lock:
+                    self._progress["transmit"] = report()
+
+            def on_sent(count: int) -> None:
+                playout.add(count)
+                now["on"] = True
+                show()
+
+            def runs():
+                """只有一段時由讀檔端重複，接續不中斷；要換頻率時每一遍都重新設定。"""
+                single = len(plan.parts) == 1
+                for _ in range(1) if single else range(plan.repeats) if plan.repeats else itertools.count():
+                    for number, part in enumerate(plan.parts):
+                        now.update(on=False, part=number, centre_mhz=part.frequency_hz / 1e6)
+                        with transmit.Reader(path, part.spans, plan.repeats if single else 1, plan.rate_hz, plan.wide,
+                                             step["digital_gain_db"], reading) as reader:
+                            show()
+                            yield part.frequency_hz, reader
+                        playout.pause()
+
+            source, finished = runs(), False
+            try:
+                self.device.transmit(step["channel"], plan.rate_hz, plan.bandwidth_mhz, step["gain_db"], source, self._stop.is_set,
+                                     timer, on_sent)
+                finished = not self._stop.is_set()
+            finally:
+                now["on"] = False
+                result = {**report(), "recording": step["recording"], "name": meta["name"], "finished": finished}
+                source.close()
+                with self._lock:
+                    self._progress.pop("transmit", None)
+                    self._transmitted = result
+        played = playout.played
+        if playout.underruns:
+            self.log("warning", f"步驟 {index + 1} 發射斷料約 {playout.underruns} 次，共約 {playout.missing_s * 1e3:.1f} ms（由主機時間推估）"
+                                + (f"，讀檔來不及 {reading.waits} 次" if reading.waits else ""))
+        self.log("info", f"發射{'完成' if finished else '停止'}，TX 已關閉：{meta['name']}（{played / plan.rate_hz:.2f} s）")
+        return {"samples": played, "bytes": played * (4 if plan.wide else 2), "air_s": played / plan.rate_hz,
+                "underruns": playout.underruns}
 
     def _run_decode(self, index: int, step: dict, timer) -> dict:
         amounts: dict[str, float] = {"dwells": 0, "dwell_s": 0.0, "cpu_s": 0.0}

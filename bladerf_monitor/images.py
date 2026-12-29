@@ -6,6 +6,9 @@
 - git 紀錄內各分支與標籤的 ``fpga/images/``。各版本分散在不同分支，不必切換分支，也不會更動那個 repo。
 
 只認發行的檔名 ``iwave_rx[_stft]-v<版本>-x<A4|A9>.rbf``，而且旁邊要有 ``.sha256``。實驗中的合成結果（``.build/fpga``）不列入。
+
+iWaveRx 影像都沒有 TX 電路，所以另外列出 ``hostedx<A4|A9>-<版本>.rbf`` 這種原廠功能的影像（bladeRF2_sweep_ext 的 ``results/``），給
+「IQ 發射」用。它沒有 ``.sha256``，只從 git 紀錄取得，由 git 保證內容和提交時相同。
 """
 
 from __future__ import annotations
@@ -26,13 +29,14 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD_SCRIPT = ROOT / "tools/build_libraries.sh"
 NAME = re.compile(r"^iwave_rx(?P<stft>_stft)?-v(?P<version>\d+\.\d+\.\d+)-x(?P<size>A4|A9)\.rbf$")
 FILES = ("fpga/images/*.rbf", "fpga/*.rbf", ".build/package/*/fpga/*.rbf")
-GIT_FOLDER = "fpga/images"
+HOSTED = re.compile(r"^hostedx(?P<size>A4|A9)-(?P<version>\d+\.\d+\.\d+-S\.\d+)\.rbf$")     # 原廠功能，含 TX
+GIT_FOLDERS = ("fpga/images/", "results/")
 GIT_TIMEOUT_S = 30
 KLE = {49: "A4", 301: "A9"}
 
 
 def version_key(version: str) -> tuple[int, ...]:
-    return tuple(int(n) for n in version.split("."))
+    return tuple(int(n) for n in re.findall(r"\d+", version))
 
 
 def _git(repo: Path, *args: str) -> bytes:
@@ -71,18 +75,21 @@ def _from_git(project: Path) -> list[dict]:
     for commit, ref in refs:
         if commit not in seen:
             seen[commit] = {}
-            for line in _git(project, "ls-tree", "-l", commit, f"{GIT_FOLDER}/").decode().splitlines():
+            for line in _git(project, "ls-tree", "-l", commit, *GIT_FOLDERS).decode().splitlines():
                 meta, _, path = line.partition("\t")
                 _, kind, blob, size = meta.split()
                 if kind == "blob":
                     seen[commit][path.rsplit("/", 1)[-1]] = (blob, int(size))
         for name, (blob, size) in seen[commit].items():
-            if not NAME.match(name):
+            hosted = HOSTED.match(name)
+            if not hosted and not NAME.match(name):
                 continue
             entry = out.get(blob + name)
             if entry is None:
                 side = seen[commit].get(name + ".sha256")
                 checksum = _sum(_git(project, "cat-file", "blob", side[0]).decode(errors="replace")) if side else None
+                if hosted and checksum is None:
+                    checksum = hashlib.sha256(_git(project, "cat-file", "blob", blob)).hexdigest()
                 entry = out[blob + name] = {"file": name, "sha256": checksum, "bytes": size, "repo": str(project), "blob": blob, "refs": []}
             entry["refs"].append(ref)
     for entry in out.values():
@@ -103,9 +110,17 @@ def build_env(project: Path) -> dict:
     return {**os.environ, "IWAVE_REPO": str(project)}
 
 
+def _hosted_version(version: str) -> str:
+    """板子回報的 FPGA 版本：0.16.0-S.2 是 0.16.102（修訂號加上 100 + n）。"""
+    major, minor, patch, build = version_key(version)
+    return f"{major}.{minor}.{patch + 100 + build}"
+
+
 def features(name: re.Match, table: dict) -> dict | None:
     """影像有哪些功能；表內沒有的新版本是 None（載入後由能力位元判斷）。"""
     version, size = name["version"], name["size"]
+    if name.re is HOSTED:
+        return {"iq": True, "stft": False, "sweep": False, "wifi": 0, "dji": False, "fft_points": None}
     row = next((i for i in table["images"] if i["id"] == f"v{version}-x{size}"), None)
     if name["stft"]:
         return {"iq": True, "stft": True, "sweep": False, "wifi": 0, "dji": False, "fft_points": None}
@@ -156,11 +171,13 @@ class Images:
             for version, commit in known.items():
                 releases.setdefault(version, {"commit": commit, "project": str(folder)})
             for item in found:
-                name = NAME.match(item["file"])
+                name = NAME.match(item["file"]) or HOSTED.match(item["file"])
+                hosted, stft = name.re is HOSTED, name.re is NAME and bool(name["stft"])
                 key = f"{item['file'].removesuffix('.rbf')}@{(item['sha256'] or 'unknown')[:12]}"
                 entry = images.setdefault(key, {
-                    "id": key, "file": item["file"], "version": name["version"], "size": name["size"], "stft": bool(name["stft"]),
-                    "name": f"iWaveRx v{name['version']}" + ("（時頻圖版）" if name["stft"] else ""), "sha256": item["sha256"],
+                    "id": key, "file": item["file"], "version": name["version"], "size": name["size"], "stft": stft, "tx": hosted,
+                    "name": f"原廠功能 v{name['version']}（含 TX）" if hosted else f"iWaveRx v{name['version']}" + ("（時頻圖版）" if stft else ""),
+                    "fpga": _hosted_version(name["version"]) if hosted else None, "sha256": item["sha256"],
                     "bytes": item["bytes"], "features": features(name, self._table), "places": [], "sources": [],
                     "problem": None if item["sha256"] else "沒有 .sha256 校驗檔，無法確認檔案完整"})
                 entry["places"].append(f"{folder.name}/{item['where']}" if "path" in item else f"{folder.name}（{item['where']}）")
@@ -223,7 +240,8 @@ def library_version(library: dict, releases: dict) -> str | None:
 def pair(image: dict, libraries: list[dict], releases: dict) -> dict | None:
     """這張影像要用哪一份 libbladeRF：同版本優先，其次是同一種類中最新的。沒有能用的是 None。
 
-    兩種類不能混用：時頻圖版影像只能配時頻圖版 libbladeRF，反過來也是。
+    兩種類不能混用：時頻圖版影像只能配時頻圖版 libbladeRF，反過來也是。含 TX 的原廠功能影像沒有自己的 libbladeRF，
+    任何一版 iWaveRx 的都能用，不算版本不同。
     """
     usable = []
     for library in libraries:
@@ -234,7 +252,7 @@ def pair(image: dict, libraries: list[dict], releases: dict) -> dict | None:
     if not usable:
         return None
     exact, _, library, version = max(usable, key=lambda u: u[:2])
-    return {"id": library["id"], "name": library["name"], "version": version or library["version"], "exact": exact}
+    return {"id": library["id"], "name": library["name"], "version": version or library["version"], "exact": exact or bool(image.get("tx"))}
 
 
 def docker_problem() -> str | None:

@@ -338,6 +338,7 @@ function renderIqrec() {
   const chosen = iqrec.recordings.find((r) => r.id === iqrec.selected);
   $("#iqrec-title").textContent = chosen?.name || "";
   $("#iqrec-decode").hidden = !chosen?.decodable;
+  $("#iqrec-tx").hidden = !chosen;
   $("#iqrec-meta-panel").hidden = !iqrec.meta;
   if (iqrec.meta) {
     fillKv("#iqrec-meta", iqrecMetaRows(iqrec.meta, iqrec.path));
@@ -356,6 +357,10 @@ function bindIqrec() {
   $("#iqrec-cursor").oninput = (e) => moveIqrecCursor(Number(e.target.value));
   $("#iqrec-zoom").onclick = guard(async () => { iqrec.zoom = null; await loadIqrecView(); });
   $("#iqrec-decode").onclick = guard(async () => { await refreshLab(); selectRecording(iqrec.selected, false); setLabView("replay"); showPage("lab"); });
+  $("#iqrec-tx").onclick = guard(async () => {      // 放大時只帶目前顯示的那一段
+    await selectTx(iqrec.selected, iqrec.zoom && iqrec.view && [iqrec.view.from_s, iqrec.view.to_s]);
+    showPage("tx");
+  });
   $("#iqrec-save").onclick = guard(async () => {
     const id = iqrec.selected;
     await api("/api/iq/update", { id, ...iqrec.edit });

@@ -415,6 +415,7 @@ nav button.dim::after { content: "不支援"; margin-left: auto; font-size: 10px
 .badge.no { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
 .badge.now { background: var(--ok); color: #06281b; margin-left: 6px; }
 #ver-table td { vertical-align: top; }
+#ver-table td:first-child .hint { white-space: normal; min-width: 200px; overflow-wrap: anywhere; }
 #ver-log { white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin: 6px 0 0; }
 .progress.wait i { width: 30% !important; animation: slide 1.4s infinite ease-in-out; }
 @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
@@ -463,3 +464,13 @@ nav button.dim::after { content: "不支援"; margin-left: auto; font-size: 10px
 .fe-cell:disabled { cursor: not-allowed; opacity: .55; }
 .fe-cell[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #04121d; opacity: 1; }
 .fe-cell[aria-pressed=true] small { color: inherit; }
+
+/* ---------- IQ 發射 ---------- */
+.txlamp { padding: 2px 10px; border: 1px solid var(--line); border-radius: 12px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.txlamp.on { background: var(--err); border-color: var(--err); color: #fff; }
+.txsafe { border-color: var(--warn); }
+.txsafe ul { margin: 0; padding-left: 18px; }
+.txsafe li + li { margin-top: 6px; }
+#tx-dialog { width: min(520px, calc(100vw - 32px)); padding: 18px; background: var(--panel); color: var(--text); border: 1px solid var(--err); border-radius: 10px; }
+#tx-dialog::backdrop { background: #000a; }
+#tx-dialog h3 { margin: 0 0 12px; }

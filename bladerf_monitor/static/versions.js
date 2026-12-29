@@ -7,13 +7,14 @@ const ver = { data: null, job: null, board: "", loading: false, polling: false }
 const KLE_SIZE = { 49: "A4", 301: "A9" };
 
 // ── 這片裝置做不到的功能 ────────────────────────────────
-const FEATURE_NAMES = { sweep: "Sweep", stft: "STFT 時頻圖", decode: "解碼（DSSS、OFDM、DJI）", record: "錄製原始訊號" };
+const FEATURE_NAMES = { sweep: "Sweep", stft: "STFT 時頻圖", decode: "解碼（DSSS、OFDM、DJI）", record: "錄製原始訊號", tx: "IQ 發射" };
 
 /** 功能不能用的原因；可以用、或還沒連接裝置時是空字串。type 是步驟或頁面名稱。 */
 function whyNot(type, info = state.info) {
   const iwave = info?.iwave;
   if (!info) return "";
   if (type === "wifi") type = "decode";
+  if (type === "tx") return info.tx_problem === null ? "" : info.tx_problem || "無法確認板子上的影像有沒有 TX 電路";
   if (type === "record") {
     if (iwave?.supported && iwave.iq_16bit && iwave.iq_antenna) return "";
     return !iwave ? "目前的 libbladeRF 沒有 iWaveRx 介面" : !iwave.supported ? iwave.mismatch || "板子上的 FPGA 影像不支援 iWaveRx"
@@ -29,6 +30,7 @@ function whyNot(type, info = state.info) {
     if (iwave?.library_stft) return `目前的 libbladeRF 是時頻圖版，只有 IQ 與 STFT`;
     if (type === "decode" && !iwave) return "目前的 libbladeRF 沒有 iWaveRx 介面";
     if (type === "decode" && !iwave.decode) return iwave.mismatch || "板子上的 FPGA 影像不支援 iWaveRx 解碼";
+    if (type === "sweep" && iwave && !(iwave.caps & 1) && !iwave.sweep) return "板子上的 FPGA 影像沒有 sweep 電路";
     if (type === "sweep" && !iwave?.sweep && !info.plan_sweep && !info.quick_sweep) return "目前的 libbladeRF 沒有 sweep 功能";
   }
   return "";
@@ -79,7 +81,7 @@ const verBusy = () => state.restarting ? "正在重新啟動" : ver.job?.running
 /** 板子正在執行哪張影像。能力位元分不出相近的版本時，用上次由這一頁載入的紀錄。 */
 function runningImage(info, images, records) {
   if (!info) return { id: "", how: "" };
-  const candidates = images.filter((i) => (info.fpga_images || []).includes(`v${i.version}-x${i.size}`));
+  const candidates = images.filter((i) => i.tx ? info.tx_problem === null && info.fpga === i.fpga : (info.fpga_images || []).includes(`v${i.version}-x${i.size}`));
   const flash = info.fpga_source === "SPI flash", record = records?.[flash ? "flash" : "ram"];
   const recorded = record && images.find((i) => i.id === record.image);
   if (recorded && (candidates.includes(recorded) || !candidates.length)) {
@@ -165,7 +167,7 @@ function renderVersionTable(images, runningId, busy) {
         el("div", { className: "hint", title: image.places.join("\n") }, image.places[0]),
         wrong || image.problem ? el("div", { className: "hint warn" }, wrong || image.problem) : null),
       `x${image.size}`, verMark(f?.iq), verMark(f && f.sweep), verMark(f && f.stft),
-      f ? { v: f.wifi || "✕", cls: f.wifi ? "good" : "muted" } : verMark(null), verMark(f && f.dji), f ? f.fft_points : "未知",
+      f ? { v: f.wifi || "✕", cls: f.wifi ? "good" : "muted" } : verMark(null), verMark(f && f.dji), verMark(image.tx), f ? f.fft_points : "未知",
       el("div", {}, lib ? el("div", { title: lib.name }, `${/^\d/.test(lib.version) ? "v" : ""}${lib.version}`, lib.id === ver.data.current_library ? el("span", { className: "hint" }, "（使用中）") : null)
         : el("div", { className: "hint warn" }, "沒有可搭配的"),
       lib && !lib.exact ? el("div", { className: "hint" }, "沒有同版本的，改用最新的") : null, build),
@@ -174,7 +176,7 @@ function renderVersionTable(images, runningId, busy) {
     row.rowClass = wrong || image.problem ? "unsupported" : "";
     return row;
   });
-  fillTable($("#ver-table"), ["版本", "FPGA", ["IQ", "num"], ["Sweep", "num"], ["STFT", "num"], ["Wi-Fi 頻道", "num"], ["DJI", "num"], ["FFT 點數", "num"],
+  fillTable($("#ver-table"), ["版本", "FPGA", ["IQ", "num"], ["Sweep", "num"], ["STFT", "num"], ["Wi-Fi 頻道", "num"], ["DJI", "num"], ["TX", "num"], ["FFT 點數", "num"],
     "libbladeRF", "操作"], rows, ver.data ? "找不到影像" : "掃描中…");
 }
 
