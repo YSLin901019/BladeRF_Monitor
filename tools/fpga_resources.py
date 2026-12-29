@@ -14,9 +14,10 @@ RULES = [
     (r"nios_system", "base", "Nios、AD9361 介面與時戳", "always"),
     (r"fx3_gpif", "base", "FX3 USB 介面", "always"),
     # 時頻圖版（STFT 影像）；main() 在 stft_top 底下的名稱前加 "stft_top/"，它的 FFT 才不會算成 sweep 的
-    (r"stft_top/fft_r2sdf", "stft", "STFT 的 FFT（512 點）", "stft"),
+    (r"stft_top/(?:fft_r2sdf|stft_fft:)", "stft", "STFT 的 FFT（512 點）", "stft"),
     (r"stft_top/stft_(?:input|framer)", "stft", "STFT 輸入、緩衝與乘窗", "stft"),
     (r"stft_top/stft_(?:power|log2|reorder|packer)", "stft", "STFT 功率、對數、重排與封裝", "stft"),
+    (r"zc_top", "dji", "DJI 偵測（隨 STFT 搜尋）", "zc"),     # v1.0.4 起的時頻圖版；Monitor 沒有開啟這個功能
     (r"fft_r2sdf", "sweep", "FFT", "sweep"),
     (r"fft_detector", "sweep", "FFT 累積與峰值", "sweep"),
     (r"rx_fifo|rx_meta_fifo|fifo_writer", "stream", "RX FIFO 與 writer", "stream"),

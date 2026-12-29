@@ -22,10 +22,12 @@ function whyNot(type, info = state.info) {
   }
   if (type === "stft") {
     if (iwave?.stft) return "";
+    if (iwave?.image_stft && iwave.library_stft && iwave.mismatch) return iwave.mismatch;
     return iwave?.image_stft ? "板子上是時頻圖版影像，但目前的 libbladeRF 不是時頻圖版"
       : iwave?.library_stft ? "目前的 libbladeRF 是時頻圖版，但板子上不是時頻圖版影像" : "板子上的影像沒有 FPGA 時頻圖功能";
   }
   if (type === "decode" || type === "sweep") {
+    if (info.sweep_circuit === false && !iwave?.image_stft) return `板子上是原廠功能的影像，沒有${type === "sweep" ? " sweep" : "解碼"}電路`;
     if (iwave?.image_stft) return `板子上是時頻圖版影像，只有 IQ 與 STFT`;
     if (iwave?.library_stft) return `目前的 libbladeRF 是時頻圖版，只有 IQ 與 STFT`;
     if (type === "decode" && !iwave) return "目前的 libbladeRF 沒有 iWaveRx 介面";
@@ -78,17 +80,28 @@ const verBusy = () => state.restarting ? "正在重新啟動" : ver.job?.running
   : state.running || state.devices.some((d) => d.running) ? "任務執行中，請先停止" : yoloActive() ? "YOLO 辨識執行中，請先停止"
   : state.bench?.running ? "速度測試執行中，請等它結束" : lab.running ? "回放或 SNR 測試執行中，請先停止" : "";
 
-/** 板子正在執行哪張影像。能力位元分不出相近的版本時，用上次由這一頁載入的紀錄。 */
+/** 這張影像和板子回報的版本、能力合不合。 */
+function imageFits(image, info) {
+  const size = KLE_SIZE[info.fpga_size_kle];
+  if (size && image.size !== size) return false;
+  if (image.reports && info.fpga && !image.reports.includes(info.fpga)) return false;
+  if (image.kind && info.image_kinds && !info.image_kinds.includes(image.kind)) return false;
+  if (["hosted", "sweep"].includes(image.kind) || info.iwave === null) return true;     // 沒有 iWaveRx 介面時讀不到能力位元，只能看版本
+  return (info.fpga_images || []).includes(image.table || `v${image.version}-x${image.size}`);
+}
+
+/** 板子正在執行哪張影像。版本與能力都分不出來時，用上次由這一頁載入的紀錄。 */
 function runningImage(info, images, records) {
   if (!info) return { id: "", how: "" };
-  const candidates = images.filter((i) => i.tx ? info.tx_problem === null && info.fpga === i.fpga : (info.fpga_images || []).includes(`v${i.version}-x${i.size}`));
+  const candidates = images.filter((i) => imageFits(i, info));
   const flash = info.fpga_source === "SPI flash", record = records?.[flash ? "flash" : "ram"];
   const recorded = record && images.find((i) => i.id === record.image);
   if (recorded && (candidates.includes(recorded) || !candidates.length)) {
     return { id: recorded.id, how: flash ? "依上次寫入 flash 的紀錄；寫入後要重新上電才會執行" : "上次由這一頁載入" };
   }
-  if (candidates.length === 1) return { id: candidates[0].id, how: "依影像的能力判斷" };
-  return { id: "", how: candidates.length ? `可能是 ${candidates.map((i) => `v${i.version}`).join(" 或 ")}，能力相同無法區分` : "無法判斷" };
+  if (candidates.length === 1) return { id: candidates[0].id, how: "依板子回報的版本與能力判斷" };
+  return { id: "", how: candidates.length ? `可能是 ${candidates.map((i) => i.name).join("、")}；回報的版本與能力都相同，無法區分`
+    : `不在清單內（板子回報 ${info.fpga || "未知"}）` };
 }
 
 async function refreshVersions(rescan = false) {
@@ -131,12 +144,14 @@ function renderImages() {
   const images = ver.data?.images || [], records = ver.data?.records[ver.board] || {};
   const running = runningImage(info, images, records);
   const past = (r) => r ? `${r.name}（${stamp(r.time)}）` : "沒有紀錄";
-  const runningName = images.find((i) => i.id === running.id)?.name;
+  const now = images.find((i) => i.id === running.id), runningName = now?.name;
+  const other = now?.library && now.library.id !== ver.data.current_library ? now.library : null;
   fillKv("#ver-board-info", !ver.board ? [["狀態", "未連接", "muted"]] : [
     ["FPGA", info ? `x${verSize()}（${info.fpga_size_kle} KLE）` : "連接後才知道"],
     ["執行中的影像", info ? [runningName, running.how && (runningName ? `（${running.how}）` : running.how)].filter(Boolean).join("") : "連接後才知道"],
+    ["板子回報的版本", info?.fpga || "連接後才知道"],
     ["FPGA 載入來源", info?.fpga_source || "連接後才知道"],
-    ["libbladeRF", state.lib?.libbladerf],
+    ["libbladeRF", `${state.lib?.libbladerf || "—"}${other ? `（這張影像對應的是 ${versionText(other.version)}，可在「裝置與 libbladeRF」切換）` : ""}`],
     ["上次載入 RAM", past(records.ram)], ["上次寫入 flash", past(records.flash)],
   ]);
   const busy = verBusy();
@@ -150,6 +165,7 @@ function renderImages() {
   ver.data ? `在 ${ver.data.root} 找不到 bladeRF 的專案或影像` : "掃描中…");
 }
 
+const versionText = (version) => `${/^\d/.test(version) ? "v" : ""}${version}`;
 const verMark = (on) => ({ v: on == null ? "未知" : on ? "✓" : "✕", cls: on == null ? "muted" : on ? "good" : "muted" });
 
 function renderVersionTable(images, runningId, busy) {
@@ -160,17 +176,18 @@ function renderVersionTable(images, runningId, busy) {
     const why = !ver.board ? "沒有偵測到 bladeRF" : wrong || image.problem || busy;
     const button = (text, target, cls) => el("button", { className: `btn sm ${cls}`, disabled: Boolean(why), title: why || "",
       onclick: guard(() => loadImage(image, target)) }, text);
-    const build = image.buildable && !lib?.exact && !wrong ? el("button", { className: "btn sm", disabled: Boolean(busy || ver.data.build_problem),
-      title: ver.data.build_problem || busy || "用 docker 建置，放在 libbladeRF/ 內", onclick: guard(() => buildLibrary(image.version)) }, `建置 v${image.version}`) : null;
+    const build = image.build && !wrong ? el("button", { className: "btn sm", disabled: Boolean(busy || ver.data.build_problem),
+      title: ver.data.build_problem || busy || "用 docker 建置，放在 libbladeRF/ 內", onclick: guard(() => buildLibrary(image.build)) }, `建置 v${image.build}`) : null;
     const row = [
       el("div", {}, el("b", {}, image.name), image.id === runningId ? el("span", { className: "badge now" }, "執行中") : null,
         el("div", { className: "hint", title: image.places.join("\n") }, image.places[0]),
+        image.note ? el("div", { className: "hint" }, image.note) : null,
         wrong || image.problem ? el("div", { className: "hint warn" }, wrong || image.problem) : null),
       `x${image.size}`, verMark(f?.iq), verMark(f && f.sweep), verMark(f && f.stft),
       f ? { v: f.wifi || "✕", cls: f.wifi ? "good" : "muted" } : verMark(null), verMark(f && f.dji), verMark(image.tx), f ? f.fft_points : "未知",
-      el("div", {}, lib ? el("div", { title: lib.name }, `${/^\d/.test(lib.version) ? "v" : ""}${lib.version}`, lib.id === ver.data.current_library ? el("span", { className: "hint" }, "（使用中）") : null)
+      el("div", {}, lib ? el("div", { title: lib.name }, versionText(lib.version), lib.id === ver.data.current_library ? el("span", { className: "hint" }, "（使用中）") : null)
         : el("div", { className: "hint warn" }, "沒有可搭配的"),
-      lib && !lib.exact ? el("div", { className: "hint" }, "沒有同版本的，改用最新的") : null, build),
+      lib && !lib.exact ? el("div", { className: "hint" }, image.kind === "hosted" || image.kind === "sweep" ? "沒有對應的版本，這一份也能用" : "沒有同版本的，改用最新的") : null, build),
       el("div", { className: "row" }, button("載入 RAM", "ram", "primary"), button("寫入 flash", "flash", "danger")),
     ];
     row.rowClass = wrong || image.problem ? "unsupported" : "";

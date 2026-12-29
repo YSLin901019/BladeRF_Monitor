@@ -593,7 +593,28 @@ class FpgaTableTest(unittest.TestCase):
         self.assertEqual(fpga.candidates(table, 49, None), [])
         stft = {"image_stft": True, "image_wifi": 0, "fft_points": None}
         self.assertEqual(fpga.candidates(table, 49, stft), ["v1.0.3-xA4"])
+        self.assertEqual(fpga.candidates(table, 49, {**stft, "caps": 0x50128}), ["v1.0.4-xA4"])
         self.assertEqual(fpga.candidates(table, 301, stft), [])
+
+
+    def test_reported_product_version_is_exact(self):
+        """v1.5.0 起（與換檔後的 v1.1.0 到 v1.4.0）直接回報產品版本；沒看過的版本不猜。"""
+        table = fpga.load_table()
+        three = {"image_wifi": 3, "fft_points": 1024, "image_stft": False, "caps": 0xA611F}
+        self.assertEqual(fpga.candidates(table, 49, three, "1.3.0"), ["v1.3.0-xA4"])
+        self.assertEqual(fpga.candidates(table, 49, None, "1.6.1"), ["v1.6.1-xA4"])
+        self.assertEqual(fpga.candidates(table, 49, three, "1.9.0"), [])
+        for platform in ("0.16.0-S.2", "0.16.102"):
+            self.assertEqual(fpga.candidates(table, 49, three, platform), ["v1.4.0-xA4", "v1.3.0-xA4"])
+
+    def test_kinds(self):
+        def iwave(caps):
+            return {"caps": caps, "image_stft": caps & 9 == 8}
+        for args, expected in (((iwave(0), "0.16.0-S.2", False), ["hosted"]), ((None, "0.16.0-S.2", False), ["hosted"]),
+                               ((None, "0.16.0-S.2", None), []), ((iwave(0x50108), "0.16.0-S.2", False), ["stft"]),
+                               ((iwave(0xA611F), "0.16.0-S.2", True), ["iwave"]), ((iwave(0x6107), "0.16.0-S.1", True), ["sweep"]),
+                               ((iwave(0x6107), "0.16.0-S.2", True), ["iwave", "sweep"]), ((None, "1.6.1", True), ["iwave"])):
+            self.assertEqual(fpga.kinds(*args), expected, args)
 
 
 class BenchTest(unittest.TestCase):
@@ -1046,6 +1067,22 @@ class StftDeviceTest(unittest.TestCase):
         self.assertIn("板子上不是 STFT 時頻圖影像", info["mismatch"])
         with self.assertRaisesRegex(ValueError, "板子上不是 STFT"):
             self.check({"type": "stft", "freqs_mhz": [2440]})
+
+    def test_hosted_image_works_with_any_library(self):
+        self.found = types.SimpleNamespace(caps=0, supported=False, tx_removed=False)
+        self.assertIsNone(self.dev.iwave_info()["mismatch"])
+
+    def test_newer_stft_image_needs_the_newer_library(self):
+        """v1.0.4 的影像換了 frame 格式，v1.0.3 的 libbladeRF 讀不懂。"""
+        self.found = types.SimpleNamespace(caps=0x50128, supported=True, tx_removed=True)
+        info = self.dev.iwave_info()
+        self.assertFalse(info["stft"])
+        self.assertIn("改用同版本的 libbladeRF", info["mismatch"])
+        self.rx.CAP_ZC = 0x20
+        info = self.dev.iwave_info()
+        self.assertEqual((info["stft"], info["mismatch"]), (True, None))
+        self.found = types.SimpleNamespace(caps=0x50108, supported=True, tx_removed=True)
+        self.assertTrue(self.dev.iwave_info()["stft"])        # 新的 libbladeRF 可以用舊影像
 
     def test_sweep_library_on_the_stft_image(self):
         del self.rx.STFT_BINS

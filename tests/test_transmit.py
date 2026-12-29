@@ -380,6 +380,21 @@ class DeviceTest(FakeRadioTest):
                 blade_.check_steps([step()])
         self.assertIsNotNone(device.tx_problem(object(), HOSTED))
 
+    def test_library_without_iwave_asks_whether_there_is_a_sweep_circuit(self):
+        """bladeRF2_sweep_ext 的 libbladeRF 讀不到能力位元，改看規劃 sweep 時的錯誤；只問一次，不影響之後的 plan。"""
+        def error(name):
+            return type(name, (device._bladerf.BladeRFError,), {})
+        for raised, sweep, allowed in ((error("UnsupportedError"), False, True), (error("InvalError"), True, False), (error("IOError"), None, False)):
+            blade_ = blade(self.radio, None)
+            blade_._has_profile_sweep, blade_._sweep_circuit = True, None
+            plan = mock.Mock(side_effect=raised)
+            with mock.patch.object(device, "iwave_rx", None), mock.patch.object(blade_, "handle", mock.Mock(sweep_plan_profiles=plan)), \
+                    mock.patch.object(device, "_bladerf", mock.Mock(BladeRFError=device._bladerf.BladeRFError)) as api:
+                self.assertEqual([blade_._find_sweep_circuit(), blade_._find_sweep_circuit()], [sweep, sweep])
+                self.assertEqual(plan.call_count, 1 if sweep is not None else 2)
+                self.assertIs(api.set_verbosity.call_args.args[0], api.libbladeRF.BLADERF_LOG_LEVEL_INFO)      # 紀錄等級有還原
+                self.assertEqual(device.tx_problem(blade_.handle, None, sweep) is None, allowed)
+
     def test_hosted_image_has_no_sweep(self):
         self.assertTrue(device.no_sweep_circuit(HOSTED))
         self.assertFalse(device.no_sweep_circuit({**HOSTED, "caps": 1}))

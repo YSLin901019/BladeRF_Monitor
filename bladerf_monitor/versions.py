@@ -48,9 +48,12 @@ class Versions:
     def status(self, refresh: bool = False) -> dict:
         found = self.images.scan(refresh)
         libraries = self._libraries.status()
-        listed = [{k: v for k, v in image.items() if k != "sources"}
-                  | {"library": images.pair(image, libraries["libraries"], found["releases"]),
-                     "buildable": image["version"] in found["releases"]} for image in found["images"]]
+        # build：還沒有對應的 libbladeRF、可以建置的版本
+        listed = []
+        for image in found["images"]:
+            library = images.pair(image, libraries["libraries"], found["releases"])
+            build = None if library and library["exact"] else images.release_for(image, found["releases"])
+            listed.append({k: v for k, v in image.items() if k != "sources"} | {"library": library, "build": build})
         return {"root": found["root"], "projects": found["projects"], "images": listed, "current_library": libraries["current"],
                 "instance": libraries["instance"], "records": self.records.all(), "build_problem": images.docker_problem(), "job": self.job()}
 

@@ -225,6 +225,24 @@ class SourceTest(unittest.TestCase):
             self.assertAlmostEqual(frame.info["clip_ratio"], 0.01, places=3)
         self.assertEqual(source.describe()["counts"]["lost"], 0)
 
+    def test_newer_image_needs_the_newer_library_and_frame_format(self):
+        """v1.0.4 的影像每個 frame 是 216 個字；v1.0.3 的 libbladeRF 不能用。"""
+        self.board.iwave.check_fpga = lambda dev: SimpleNamespace(supported=True, version=(0, 16, 0), caps=0x50128)
+        with self.assertRaisesRegex(fpga.SourceError, "同版本的 libbladeRF"):
+            self.open()
+        self.board.iwave.CAP_ZC = 0x20
+
+        old = make_frame
+
+        def newer(*args, **kwargs):
+            words = np.append(old(*args, **kwargs)[:-1], np.array([0x5, 0x1234], np.uint32))
+            words[0] += 0x00010000
+            return np.append(words, np.bitwise_xor.reduce(words))
+        with mock.patch.dict(globals(), {"make_frame": newer}):
+            frame = self.open().read()
+        self.assertEqual(frame.spectrogram_db.shape, (3514, 416))
+        self.assertEqual(set(frame.spectrogram_db.argmax(axis=1).tolist()), {tone_bin(int(frame.center_freq_hz))})
+
     def test_stream_stays_open(self):
         source = self.open(gain_db=-5)
         for _ in range(3):
@@ -271,7 +289,7 @@ class SourceTest(unittest.TestCase):
 
     def test_other_image_is_refused_and_released(self):
         self.board.supported = False
-        with self.assertRaisesRegex(SourceError, "iwave_rx_stft-v1.0.3"):
+        with self.assertRaisesRegex(SourceError, "載入時頻圖版的影像"):
             fpga.BladeRFStftSource(rf_settings()).open()
         self.assertEqual(self.board.log, ["open", "close"])
 

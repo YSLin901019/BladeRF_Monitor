@@ -235,12 +235,14 @@ function renderHost() {
   ]);
 }
 
-/** 依能力位元辨識出的影像名稱（分不出來時列出全部）。 */
+/** 依回報的版本與能力位元辨識出的影像名稱（分不出來時列出全部）。 */
 function fpgaImageName() {
   const iwave = state.info?.iwave;
-  if (!iwave) return "無法辨識（這版 libbladeRF 沒有 iWaveRx 介面）";
-  if (state.info.tx_problem === null) return "原廠功能（含 TX）";
+  const kinds = state.info.image_kinds || [];
   const names = (state.info.fpga_images || []).map((id) => state.fpga?.images.find((i) => i.id === id)?.name || id);
+  if (kinds.includes("hosted")) names.push("原廠功能（含 TX）");
+  if (kinds.includes("sweep")) names.push("Sweep 專用");
+  if (!iwave) return names.join(" 或 ") || "無法辨識（這版 libbladeRF 沒有 iWaveRx 介面）";
   return `${names.join(" 或 ") || "未知"}（能力位元 0x${iwave.caps.toString(16).toUpperCase()}）`;
 }
 
@@ -250,7 +252,7 @@ function renderVersions() {
   const need = (v) => info ? v : "（未連接裝置）";
   fillKv("#ver-info", [
     ["FX3 韌體", need(info?.firmware)], ["FPGA", need(info?.fpga)],
-    ["iWaveRx 影像", need(fpgaImageName())], ["FPGA 載入來源", need(info?.fpga_source)],
+    ["FPGA 影像", need(fpgaImageName())], ["FPGA 載入來源", need(info?.fpga_source)],
     ["libbladeRF", sw.libbladerf || state.lib?.libbladerf],
     ["libbladeRF 檔案", sw.libbladerf_path || state.lib?.libbladerf_path || "未載入"],
     ["Python binding", sw.bladerf_binding ? `bladerf ${sw.bladerf_binding}` : null],
@@ -278,7 +280,8 @@ async function refreshLibraries() {
   const { current, selected, libraries } = state.libraries;
   $("#lib-select").replaceChildren(...libraries.map((lib) => el("option", { value: lib.id, disabled: !!lib.error },
     `${lib.error ? "不能用" : lib.version}${lib.id === current ? "（使用中）" : ""} · ` +
-    `${lib.error ? "" : lib.stft ? "時頻圖版（IQ、STFT） · " : lib.wifi_channels ? `Wi-Fi 最多 ${lib.wifi_channels} 頻道 · ` : "不支援 iWaveRx 解碼 · "}${lib.name}`)));
+    `${lib.error ? "" : lib.stft ? "時頻圖版（IQ、STFT） · " : lib.wifi_channels ? `Wi-Fi 最多 ${lib.wifi_channels} 頻道 · `
+      : /-S\.\d+$/.test(lib.version) ? "原廠功能與 Sweep 專用影像（沒有 iWaveRx） · " : "不支援 iWaveRx 解碼 · "}${lib.name}`)));
   $("#lib-select").value = current;
   const failed = !current && selected && libraries.find((lib) => lib.id === selected)?.error;
   if (failed) toast(`上次選的 libbladeRF 不能用，已改用系統安裝的。${failed}`);
@@ -300,7 +303,8 @@ function renderLibrary() {
   else {
     if (lib?.file) notes.push(lib.file);
     if (!lib?.stft && board > lib?.wifi_channels) notes.push(`▲ 板子上的影像支援 ${board} 個 Wi-Fi 頻道，這一版只能用 ${lib.wifi_channels} 個`);
-    if (iwave && lib && !lib.error && iwave.image_stft !== lib.stft) {
+    if (iwave && lib && !lib.error && state.info.sweep_circuit !== false && iwave.image_stft !== lib.stft
+      || iwave?.image_stft && lib && !lib.error && !lib.stft) {
       notes.push(lib.stft ? "▲ 這一版只能搭配 STFT 時頻圖影像，板子上不是" : "▲ 板子上是 STFT 時頻圖影像，這一版不支援");
     }
     if (!same && busy) notes.push("▲ 任務、YOLO 辨識或速度測試執行中，請先停止再切換");

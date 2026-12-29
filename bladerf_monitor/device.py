@@ -5,7 +5,7 @@
 
 - 一般 libbladeRF 呼叫：SC16_Q11 串流、``sweep_plan``、quick tune，以及自己開著串流接收的 STFT。
 - iWaveRx（``bladerf.iwave_rx.Receiver``）：雙天線 IQ、sweep、DJI / Wi-Fi 解碼。
-  影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3，
+  影像與 libbladeRF 有兩種，要成對使用：sweep 與解碼版（v1.0.2 以前與 v1.1.0 以後）、時頻圖版（v1.0.3、v1.0.4，
   只有 IQ 與 FPGA 算好的 STFT）。版號大小分不出是哪一種，所以只看能力位元與模組內有哪些功能。
 
 發射（``transmit``）只有原廠功能的影像能用：iWaveRx 影像都拿掉了 TX 電路，呼叫不會失敗，但送出的樣本沒有人收。
@@ -141,6 +141,11 @@ def library_stft() -> bool:
     return hasattr(iwave_rx, "STFT_BINS")
 
 
+def library_zc() -> bool:
+    """這版時頻圖版的 libbladeRF 認不認得 v1.0.4 起的影像（frame 格式不同，另有 DJI 偵測）。"""
+    return hasattr(iwave_rx, "CAP_ZC")
+
+
 def library_sets_iwave_bandwidth() -> bool:
     """這版 libbladeRF 能不能改 iWaveRx 的頻寬；不能時固定 56 MHz。"""
     return hasattr(getattr(iwave_rx, "Receiver", None), "set_bandwidth")
@@ -232,13 +237,18 @@ def no_sweep_circuit(iwave: dict | None) -> bool:
     return iwave is not None and not iwave["caps"] & 1
 
 
-def tx_problem(handle, iwave: dict | None) -> str | None:
-    """不能發射的原因；可以時是 None。"""
+def tx_problem(handle, iwave: dict | None, sweep: bool | None = None) -> str | None:
+    """不能發射的原因；可以時是 None。
+
+    sweep 是影像有沒有 sweep 電路，只在 libbladeRF 沒有 iWaveRx 介面（讀不到能力位元）時用到，不知道時是 None。
+    """
     if not hasattr(handle, "sync_tx"):
         return "目前的 libbladeRF 沒有發射功能"
-    if iwave is None:
+    if iwave is None and sweep is False:
+        return None
+    if iwave is None and sweep is None:
         return "目前的 libbladeRF 無法確認影像有沒有 TX 電路，請改用 iWaveRx 的 libbladeRF"
-    if iwave["tx_removed"] or iwave["supported"] or iwave["image_stft"] or not no_sweep_circuit(iwave):     # 有 sweep 電路的影像都拿掉了 TX
+    if iwave is None or iwave["tx_removed"] or iwave["supported"] or iwave["image_stft"] or not no_sweep_circuit(iwave):     # 有 sweep 電路的影像都拿掉了 TX
         return "板子上的 FPGA 影像沒有 TX 電路，請載入「原廠功能（含 TX）」的影像"
     return None
 
@@ -247,7 +257,10 @@ def image_mismatch(iwave: dict) -> str | None:
     """影像與 libbladeRF 不是同一種時的說明；成對或無從判斷時是 None。"""
     if iwave["image_stft"] and not iwave["library_stft"]:
         return "板子上是 STFT 時頻圖影像，目前的 libbladeRF 不支援；請到「版本管理」改用時頻圖版的 libbladeRF，或載入其他影像"
-    if not iwave["image_stft"] and iwave["library_stft"] and not iwave["library_wifi"]:
+    if iwave["image_stft"] and iwave["caps"] & fpga.CAP_ZC and not library_zc():
+        return "板子上是 v1.0.4 以後的時頻圖版影像，目前的 libbladeRF 是較早的時頻圖版，不能搭配；請到「版本管理」改用同版本的 libbladeRF"
+    # 沒有 sweep 電路的（原廠功能）影像不屬於任何一種，用哪一份 libbladeRF 都可以
+    if not no_sweep_circuit(iwave) and not iwave["image_stft"] and iwave["library_stft"] and not iwave["library_wifi"]:
         return "目前的 libbladeRF 是時頻圖版，板子上不是 STFT 時頻圖影像；請到「版本管理」載入該影像，或改用其他 libbladeRF"
     return None
 
@@ -343,6 +356,7 @@ class BladeDevice:
         self._has_profile_sweep = hasattr(self.handle, "sweep_plan_profiles")
         self._has_sweep_plan = hasattr(self.handle, "sweep_plan")  # 時頻圖版的 libbladeRF 沒有任何 sweep
         self._iwave_info: dict | None = None
+        self._sweep_circuit: bool | None = None   # 影像有沒有 sweep 電路；static_info() 才會查
         self._power: dict = {}
         self._power_at = -math.inf
 
@@ -483,7 +497,7 @@ class BladeDevice:
             "iq": supported,
             "sweep": supported and has_sweep and hasattr(iwave_rx, "sweep_config"),
             "decode": decode,
-            "stft": supported and image_stft and library_stft(),
+            "stft": supported and image_stft and library_stft() and not (caps & fpga.CAP_ZC and not library_zc()),
             "fft_points": (1 << log2_points if log2_points else 1024) if has_sweep else None,
             "image_wifi": image,
             "library_wifi": library,
@@ -511,7 +525,7 @@ class BladeDevice:
                 continue
             where = f"步驟 {index + 1}："
             if step["type"] == "transmit":
-                problem = tx_problem(self.handle, iwave)
+                problem = tx_problem(self.handle, iwave, self._sweep_circuit)
                 if problem:
                     raise ValueError(f"{where}{problem}")
                 continue
@@ -519,7 +533,7 @@ class BladeDevice:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 sweep 功能（時頻圖版只有 IQ 與 STFT）")
             if step["type"] == "sweep" and iwave and iwave["image_stft"]:
                 raise ValueError(f"{where}板子上是 STFT 時頻圖影像，沒有 sweep 功能")
-            if step["type"] == "sweep" and no_sweep_circuit(iwave):
+            if step["type"] == "sweep" and (no_sweep_circuit(iwave) or self._sweep_circuit is False):
                 raise ValueError(f"{where}板子上的 FPGA 影像沒有 sweep 電路")
             if step["type"] == "sweep" and step["mode"] == "quick" and not self._has_profile_sweep:
                 raise ValueError(f"{where}這版 libbladeRF 沒有 quick tune sweep（已改由 sweep_plan 自動重用"
@@ -617,11 +631,34 @@ class BladeDevice:
         info["quick_sweep"] = self._has_profile_sweep
         info["plan_sweep"] = self._has_sweep_plan
         info["iwave"] = self._iwave_info = self.iwave_info()
-        info["tx_problem"] = tx_problem(handle, self._iwave_info)
-        info["plan_sweep"] = info["plan_sweep"] and not no_sweep_circuit(self._iwave_info)
-        info["quick_sweep"] = info["quick_sweep"] and not no_sweep_circuit(self._iwave_info)
-        info["fpga_images"] = fpga.candidates(fpga.load_table(), info["fpga_size_kle"], info["iwave"])
+        sweep = info["sweep_circuit"] = self._find_sweep_circuit()
+        info["tx_problem"] = tx_problem(handle, self._iwave_info, sweep)
+        info["plan_sweep"] = info["plan_sweep"] and sweep is not False
+        info["quick_sweep"] = info["quick_sweep"] and sweep is not False
+        info["fpga_images"] = fpga.candidates(fpga.load_table(), info["fpga_size_kle"], info["iwave"], info["fpga"])
+        info["image_kinds"] = fpga.kinds(self._iwave_info, info["fpga"], sweep)
         return info
+
+    def _find_sweep_circuit(self) -> bool | None:
+        """影像有沒有 sweep 電路；無法得知時是 None。FPGA 在裝置開著的期間不會換，所以只查一次。
+
+        bladeRF2_sweep_ext 的 libbladeRF 沒有讀能力位元的函式，但規劃 sweep 時會先檢查它，再檢查取樣率。故意要求和目前
+        不同的取樣率，就只會得到「不支援」（沒有電路）或「參數錯誤」（有電路），不會改動任何設定。
+        """
+        if self._iwave_info is not None:
+            self._sweep_circuit = not no_sweep_circuit(self._iwave_info)
+        elif iwave_rx is None and self._has_profile_sweep and self._sweep_circuit is None:
+            ch = _bladerf.CHANNEL_RX(0)
+            rate = 20_000_000 if self.handle.get_sample_rate(ch) != 20_000_000 else 30_000_000
+            _bladerf.set_verbosity(_bladerf.libbladeRF.BLADERF_LOG_LEVEL_SILENT)     # 這裡的錯誤是預期的，不要印出來
+            try:
+                self.handle.sweep_plan_profiles(ch, [2_440_000_000], [_bladerf.ffi.new("struct bladerf_quick_tune *")],
+                                                2_435_000_000, 2_445_000_000, sample_rate_hz=rate, usable_bandwidth_hz=10_000_000)
+            except _bladerf.BladeRFError as exc:
+                self._sweep_circuit = {"UnsupportedError": False, "InvalError": True}.get(type(exc).__name__)
+            finally:
+                _bladerf.set_verbosity(_bladerf.libbladeRF.BLADERF_LOG_LEVEL_INFO)
+        return self._sweep_circuit
 
     def _range(self, getter: str) -> list[float] | None:
         out = _bladerf.ffi.new("struct bladerf_range **")
@@ -1052,7 +1089,7 @@ class BladeDevice:
             return meta.actual_count
 
         self._stream_channel = channel   # 先記下，途中失敗時 release_rx() 才會還原
-        self._stft_reader = stft_stream.FrameReader(read_words)
+        self._stft_reader = stft_stream.FrameReader(read_words, stft_stream.frame_format((self._iwave_info or {}).get("caps", 0)))
         self.handle.set_rx_mux(stft_stream.RX_MUX_STFT)
         # RX2 要兩個接收通道都啟用；雙通道的串流啟用 RX1 就會兩個一起啟動
         layouts = _bladerf.ChannelLayout
@@ -1084,7 +1121,7 @@ class BladeDevice:
             settle_ms = self._settle_ms if self._needs_drain else 0.0
             start = self._timestamp() + math.ceil(STFT_RATE_HZ * settle_ms / 1000.0)
             deadline = time.perf_counter() + settle_ms / 1000.0 + STFT_RECEIVE_TIMEOUT_S
-            part = np.empty((0, stft_stream.FRAME_WORDS), np.uint32)
+            part = np.empty((0, reader.frame_words), np.uint32)
             while not len(part):
                 if time.perf_counter() > deadline:
                     raise DeviceError(f"{STFT_RECEIVE_TIMEOUT_S:g} 秒內收不到完整的 STFT frame")

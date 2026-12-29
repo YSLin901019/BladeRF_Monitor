@@ -9,10 +9,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-# 一個 frame 是 5 個檔頭字、208 個資料字、1 個 XOR
-FRAME_WORDS = 214
-HEADER_WORDS = 5
-HEAD = 0x00015354            # magic 與版本
+from .fpga import CAP_ZC
+
+# 一個 frame 是 5 個檔頭字、208 個資料字、（格式 2 才有）2 個 DJI 偵測的字、1 個 XOR
+FRAME_WORDS = {1: 214, 2: 216}   # 格式 1 是 v1.0.3 的影像，格式 2 是 v1.0.4 起
+HEADER_WORDS, DATA_WORDS = 5, 208
+MAGIC = 0x5354               # 檔頭第一個字的低 16 位元，接著是 8 位元的格式版本
 HEAD_MASK = 0xE1FFFFFF       # 含必須為 0 的保留旗標
 CHUNK_FRAMES = 256           # 一次處理約 1.1 ms
 
@@ -31,13 +33,18 @@ class StftFrames:
     db_offset: float
 
 
+def frame_format(caps: int) -> int:
+    """影像的能力位元 → frame 的格式版本。"""
+    return 2 if caps & CAP_ZC else 1
+
+
 def timestamps(frames: np.ndarray) -> np.ndarray:
     return frames[:, 2] | frames[:, 3].astype(np.uint64) << np.uint64(32)
 
 
 def codes(frames: np.ndarray) -> np.ndarray:
     """每個 frame 的 416 個 uint16 對數功率（view）。"""
-    return frames[:, HEADER_WORDS:-1].view(np.uint16)
+    return frames.view(np.uint16)[:, 2 * HEADER_WORDS:2 * (HEADER_WORDS + DATA_WORDS)]
 
 
 def clip_counts(frames: np.ndarray) -> np.ndarray:
@@ -45,27 +52,29 @@ def clip_counts(frames: np.ndarray) -> np.ndarray:
 
 
 class FrameReader:
-    """把連續的字流切成 STFT frame。``read_words(buffer)`` 填入 uint32 並回傳實際字數。"""
+    """把連續的字流切成 STFT frame。``read_words(buffer)`` 填入 uint32 並回傳實際字數；version 是 frame 的格式版本。"""
 
-    def __init__(self, read_words):
+    def __init__(self, read_words, version: int = 1):
         self._read_words = read_words
-        self._words = np.empty(CHUNK_FRAMES * FRAME_WORDS, dtype=np.uint32)
+        self.frame_words = FRAME_WORDS[version]
+        self._head = MAGIC | version << 16
+        self._words = np.empty(CHUNK_FRAMES * self.frame_words, dtype=np.uint32)
         self._have = 0
 
     def read(self, count: int) -> np.ndarray:
-        """回傳序號連續的 frame (k, FRAME_WORDS)，下次呼叫前有效。遇到遺失或損壞時 k 小於 count，可能是 0。"""
-        words, need = self._words, count * FRAME_WORDS
+        """回傳序號連續的 frame (k, frame_words)，下次呼叫前有效。遇到遺失或損壞時 k 小於 count，可能是 0。"""
+        words, need = self._words, count * self.frame_words
         while self._have < need:
             self._have += self._read_words(words[self._have:need])
-        frames = words[:need].reshape(count, FRAME_WORDS)
-        intact = ((frames[:, 0] & HEAD_MASK) == HEAD) & (np.bitwise_xor.reduce(frames, axis=1) == 0)
+        frames = words[:need].reshape(count, self.frame_words)
+        intact = ((frames[:, 0] & HEAD_MASK) == self._head) & (np.bitwise_xor.reduce(frames, axis=1) == 0)
         usable = intact.copy()
         usable[1:] &= np.diff(frames[:, 1]) == 1
         good = count if usable.all() else int(usable.argmin())
-        start = good * FRAME_WORDS
+        start = good * self.frame_words
         if good < count and not intact[good]:      # 對齊跑掉：找下一個 frame 開頭
             start += 1
-            heads = np.flatnonzero((words[start:self._have] & HEAD_MASK) == HEAD)
+            heads = np.flatnonzero((words[start:self._have] & HEAD_MASK) == self._head)
             start = start + int(heads[0]) if heads.size else self._have
         frames = frames[:good]
         if start < self._have:

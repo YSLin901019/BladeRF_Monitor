@@ -1,6 +1,6 @@
-"""bladeRF FPGA 時頻圖來源：直接收 v1.0.3 影像在 FPGA 內算好的 STFT。
+"""bladeRF FPGA 時頻圖來源：直接收時頻圖版影像在 FPGA 內算好的 STFT。
 
-需要成對的時頻圖版：FPGA 影像 ``iwave_rx_stft-v1.0.3-xA4.rbf`` 與同版的 libbladeRF／Python binding。
+需要成對的時頻圖版：FPGA 影像 ``iwave_rx_stft-v<版本>-xA4.rbf``（v1.0.3 起）與同版的 libbladeRF／Python binding。
 FPGA 固定為 61.44 MS/s、384 點 Kaiser β5、hop 268，與 IQ 來源的預設相同；差別是補零到 512 點，
 每張 416 個 120 kHz 的 bin。前處理的模糊與縮放以 bin 為單位，頻點變密會改變 YOLO 的偵測結果
 （iWave_bladeRF2_rx_FPGA doc/memo/memo_stft_offload.md 第 11 節），所以預設內插回 312 個 160 kHz 的 bin。
@@ -14,7 +14,7 @@ import time
 import numpy as np
 
 from ...stft_stream import (CHUNK_FRAMES, META_FLAG_RX_NOW, RX_MUX_BASEBAND, RX_MUX_STFT, STREAM_CONFIG, FrameReader,
-                            clip_counts, codes, timestamps)
+                            clip_counts, codes, frame_format, timestamps)
 from .. import rf_profile as rp
 from ..dsp.stft import StftParams, geometry
 from ..dsp.windows import make_window, window_metrics
@@ -32,10 +32,10 @@ DB_PER_CODE = 10 * math.log10(2) / 1024
 
 RECEIVE_TIMEOUT_S = 1.0
 
-LIBRARY_HINT = ("目前載入的 libbladeRF／Python binding 不是時頻圖版（v1.0.3）。請到「版本管理」的"
+LIBRARY_HINT = ("目前載入的 libbladeRF／Python binding 不是時頻圖版。請到「版本管理」的"
                 "「改用其他 libbladeRF」切換到標示「時頻圖版」的那一份，"
                 "或以 ./run.sh --lib <安裝前綴> 啟動")
-IMAGE_HINT = "請載入 iwave_rx_stft-v1.0.3-xA4.rbf（bladeRF-cli -l <檔案>）"
+IMAGE_HINT = "請到「版本管理」的「影像與燒錄」載入時頻圖版的影像"
 
 
 def frame_count(capture_s: float) -> int:
@@ -121,7 +121,7 @@ class BladeRFStftSource(BladeRFSource):
     """
 
     name = "bladerf_stft"
-    label = "bladeRF FPGA 時頻圖（v1.0.3 影像）"
+    label = "bladeRF FPGA 時頻圖（時頻圖版影像）"
     provides = KIND_SPECTROGRAM
 
     def __init__(self, settings: dict, open_guard=None):
@@ -143,6 +143,9 @@ class BladeRFStftSource(BladeRFSource):
         if not image.supported:
             version = ".".join(map(str, image.version))
             raise SourceError(f"板子上的 FPGA（{version}）不是時頻圖影像。{IMAGE_HINT}")
+        caps = getattr(image, "caps", 0)
+        if frame_format(caps) > 1 and not hasattr(self._iwave, "CAP_ZC"):
+            raise SourceError("板子上是 v1.0.4 以後的時頻圖版影像，目前的 libbladeRF 是較早的時頻圖版，不能搭配。請到「版本管理」改用同版本的 libbladeRF")
         # 這一次擷取提供影像的 dB 換算常數，並選好 STFT 用哪支天線
         receiver = self._iwave.Receiver(device=self._dev)
         try:
@@ -151,7 +154,7 @@ class BladeRFStftSource(BladeRFSource):
         finally:
             receiver.close()
         self._meta = self._bl.ffi.new("struct bladerf_metadata *")
-        self._reader = FrameReader(self._read_words)
+        self._reader = FrameReader(self._read_words, frame_format(caps))
         super()._setup()
 
     def _configure_stream(self) -> None:

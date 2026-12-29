@@ -26,6 +26,7 @@ class Handle:
         self.freq, self.ready_at = 0, 0
         self.drop = set()
         self.fail_reads = False
+        self.version = 1        # frame 的格式；v1.0.4 起的影像是 2
 
     def __getattr__(self, name):            # 沒有特別行為的呼叫只記錄
         if name.startswith("_") or name in ("sweep_plan", "sweep_plan_profiles"):   # 時頻圖版沒有 sweep
@@ -68,8 +69,8 @@ class Handle:
         number, self.number = self.number, self.number + 1
         stamp = number * HOP
         value = self.freq // 1_000_000 if stamp >= self.ready_at else 0
-        words = np.concatenate((np.array([0x00015354, number, stamp & 0xFFFFFFFF, stamp >> 32, 3], np.uint32),
-                                np.full(416, value, np.uint16).view(np.uint32)))
+        words = np.concatenate((np.array([0x5354 | self.version << 16, number, stamp & 0xFFFFFFFF, stamp >> 32, 3], np.uint32),
+                                np.full(416, value, np.uint16).view(np.uint32), np.arange(7, 7 + 2 * (self.version - 1), dtype=np.uint32)))
         return np.append(words, np.bitwise_xor.reduce(words))
 
 
@@ -130,6 +131,14 @@ class StreamTest(unittest.TestCase):
             hops = [name for name in self.handle.names() if name in ("schedule_retune", "set_frequency")]
             self.assertEqual(hops[-1], call)
             self.assertNotIn("attach", self.handle.names())
+
+    def test_image_with_the_newer_frame_format(self):
+        """v1.0.4 的影像每個 frame 多兩個 DJI 偵測的字，頻譜不受影響。"""
+        self.handle.version = 2
+        self.dev._iwave_info = {"caps": 0x50128}
+        for tune in ("quick", "normal"):
+            got = self.capture(5800, tune)
+            self.assertEqual((got.bins.shape, set(np.unique(got.bins)), set(got.clip_count)), ((1000, 416), {5800}, {3}))
 
     def test_stream_and_settings_are_reused(self):
         for _ in range(3):

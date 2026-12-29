@@ -32,10 +32,11 @@ tools/build_libraries.sh
 ```
 
 它從旁邊 `iWave_bladeRF2_rx_FPGA` 的 git 紀錄找出各版本，建置到 `libbladeRF/v<版本>`；後面加版本號（例如 `1.2.0`）只建置那一版。
-出新版本後在該 repo `git fetch`，再執行一次即可。那個 repo 裡沒有的版本（例如 v1.0.3 在另一份 clone），以 `IWAVE_REPO` 指定位置：
+出新版本後在該 repo `git fetch`，再執行一次即可。其他 repo 以 `IWAVE_REPO` 指定位置，例如原廠功能與 Sweep 專用影像對應的
+`bladeRF2_sweep_ext`（該 repo 沒有收進 AD9361 驅動程式的原始檔，腳本會用 `iWave_bladeRF2_rx_FPGA` 內相同的檔案補上）：
 
 ```bash
-IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.3
+IWAVE_REPO=../bladeRF2_sweep_ext-0.16.0-S.2 tools/build_libraries.sh
 ```
 
 `--lib` 必須是第一個參數，可以是 iWaveRx 的安裝前綴（`lib/` 與 `python/` 會一起使用），
@@ -47,9 +48,9 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 
 | 功能 | FPGA 影像 | libbladeRF |
 |---|---|---|
-| STFT 時頻圖、YOLO 的 FPGA 時頻圖來源 | 時頻圖版 v1.0.3（`iwave_rx_stft-v1.0.3-xA4.rbf`） | 時頻圖版 v1.0.3 |
+| STFT 時頻圖、YOLO 的 FPGA 時頻圖來源 | 時頻圖版 v1.0.3、v1.0.4（`iwave_rx_stft-v<版本>-xA4.rbf`） | 時頻圖版，不能比影像舊：v1.0.4 影像要用 v1.0.4 的，v1.0.3 影像兩版都可以 |
 | iWaveRx 的 IQ | 任一 iWaveRx 影像 | 與影像同一種（見下） |
-| iWaveRx 的 Sweep、解碼（一個 Wi-Fi 頻道） | iWaveRx v1.0.0 以後，v1.0.3 除外 | 含 `bladerf.iwave_rx`，v1.0.3 除外 |
+| iWaveRx 的 Sweep、解碼（一個 Wi-Fi 頻道） | iWaveRx v1.0.0 以後，時頻圖版（v1.0.3、v1.0.4）除外 | 含 `bladerf.iwave_rx`，時頻圖版除外 |
 | 同時解 2 個／3 個 Wi-Fi 頻道 | v1.1.0／v1.3.0 以後 | 同左 |
 | 2.4all、5.8all（雙天線解碼） | xA9 影像，需 5 V DC 供電 | 同上 |
 | Wi-Fi ch 161–165、ch 36–48 與 DJI 5836.5 MHz | 同 iWaveRx 的解碼 | 同 iWaveRx 的解碼（見「解碼頻段」） |
@@ -57,14 +58,14 @@ IWAVE_REPO=<有 v1.0.3 的 iWave_bladeRF2_rx_FPGA> tools/build_libraries.sh 1.0.
 | iWaveRx 的 IQ 選 61.44 MS/s | 同 iWaveRx 的 IQ | `capture_iq()` 有 `sample_rate_hz` 參數的版本；舊版只有 76.8 MS/s |
 | iWaveRx 的 IQ 只收一支時用 16 位元 | 同 iWaveRx 的 IQ | `IqInfo` 有 `sample_bits` 欄位的版本；舊版只收一支時也是 8 位元 |
 | IQ 錄製 | 任一影像（一般接收方式，最高 61.44 MS/s）；iWaveRx 方式同「錄製原始訊號」 | 任一版本；iWaveRx 方式同「錄製原始訊號」 |
-| IQ 發射 | 原廠功能的影像（`hostedxA4-0.16.0-S.1`／`S.2`）；所有 iWaveRx 影像都沒有 TX 電路 | 任一份含 `bladerf.iwave_rx` 的 |
+| IQ 發射 | 原廠功能的影像（`hostedxA4-0.16.0-S.1`／`S.2`）；所有 iWaveRx 影像都沒有 TX 電路 | `bladeRF2_sweep_ext` 的 v0.16.0-S.2，或任一份含 `bladerf.iwave_rx` 的 |
 | 解碼實驗室的「錄製原始訊號」 | 同 iWaveRx 的 IQ | 同 iWaveRx 的 IQ，並支援 16 位元 |
 | 解碼實驗室的回放與 SNR 測試 | 不需要裝置 | 任一份有解碼功能的（建議 v1.4.0），可以和目前載入的不同 |
 | 前端放大模組 | 不需要裝置；要接 Arduino R4（燒好 `r4_lna_fw`）與前端載板 | 不需要 |
-| quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的舊版；iWaveRx 的版本已移除 |
+| quick tune sweep | 有 sweep 的影像 | 只有含 `bladerf_sweep_plan_profiles` 的版本（`bladeRF2_sweep_ext` 的 v0.16.0-S.2）；iWaveRx 的版本已移除 |
 
-iWaveRx 有兩種版本，影像與 libbladeRF 要用同一種：v1.0.3 是時頻圖版，只有 IQ 與 STFT；v1.0.2 以前與 v1.1.0 以後有
-IQ、Sweep 與解碼。Monitor 兩種都支援，不看版號，由影像的能力位元與 libbladeRF 提供的功能判斷；兩邊不是同一種時會說明要換哪一邊。
+iWaveRx 有兩種版本，影像與 libbladeRF 要用同一種：v1.0.3 與 v1.0.4 是時頻圖版，只有 IQ 與 STFT；v1.0.2 以前與 v1.1.0 以後有
+IQ、Sweep 與解碼。Monitor 兩種都支援，由影像的能力位元與 libbladeRF 提供的功能判斷；兩邊不能搭配時會說明要換哪一邊。
 時頻圖版的 iWaveRx IQ 頻寬固定 56 MHz；v1.0.3 還固定兩支天線、8 位元、76.8 MS/s，之後的版本可以選天線與取樣率。
 
 目前的影像或 libbladeRF 做不到的功能仍會留在畫面上：頁面、按鈕與選項變暗、不能操作，並寫明原因；
@@ -82,7 +83,7 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 | 頁面 | 內容 |
 |---|---|
 | 總覽 | 基本操作、主要功能（目前版本不支援的變暗並說明原因）、更新資訊與好用連結。不顯示即時數字；內容在 `static/dash.js`，新增功能時一起更新 |
-| 版本管理 | **裝置與 libbladeRF**：連接／釋放裝置，型號、序號、USB、FPGA 容量、iWaveRx 能力、溫度與供電，FX3 韌體、FPGA 與各軟體版本，切換 libbladeRF，目前 RX 狀態、能力範圍、spur 校正與主機；**影像與燒錄**：掃描到的所有 iWaveRx 影像與含 TX 的原廠功能影像、各版的功能與配對的 libbladeRF，載入 RAM 或寫入 flash、建置缺少的 libbladeRF；**FPGA 資源**：ALM／M10K／DSP 用量、各區塊、各版影像比較 |
+| 版本管理 | **裝置與 libbladeRF**：連接／釋放裝置，型號、序號、USB、FPGA 容量、iWaveRx 能力、溫度與供電，FX3 韌體、FPGA 與各軟體版本，切換 libbladeRF，目前 RX 狀態、能力範圍、spur 校正與主機；**影像與燒錄**：掃描到的所有影像（iWaveRx、時頻圖版、含 TX 的原廠功能、Sweep 專用）、各版的功能與配對的 libbladeRF，載入 RAM 或寫入 flash、建置缺少的 libbladeRF；**FPGA 資源**：ALM／M10K／DSP 用量、各區塊、各版影像比較 |
 | 前端放大模組 | 切換天線與 bladeRF 之間那片載板的濾波頻段與 LNA 級數，顯示讀回的狀態並可診斷接線（見「前端放大模組」） |
 
 **單一功能測試：一次只測 bladeRF 的一項功能**
@@ -168,8 +169,19 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 - 各專案 git 紀錄中**所有分支與標籤**的 `fpga/images/`。不必切換分支，也不會更動那個專案。
 
 只列發行檔名 `iwave_rx[_stft]-v<版本>-x<A4|A9>.rbf`，而且旁邊要有 `.sha256`；合成的中間結果不列。
-含 TX 的原廠功能影像 `hostedx<A4|A9>-<版本>.rbf`（`bladeRF2_sweep_ext` 專案的 `results/`）沒有 `.sha256`，只從 git 紀錄取得，由 git 保證內容。
-它給「IQ 發射」用，沒有 Sweep、STFT 與解碼；用完再載入原本的影像即可。
+`bladeRF2_sweep_ext` 專案 `results/` 的 `hostedx<A4|A9>-<版本>.rbf` 與 `sweepx<A4|A9>-<版本>.rbf` 沒有 `.sha256`，只從 git 紀錄取得，由 git 保證內容。
+
+| 種類 | 版本 | 功能 | 對應的 libbladeRF |
+|---|---|---|---|
+| iWaveRx | v1.0.0–v1.0.2 | IQ、Sweep、DJI、1 個 Wi-Fi 頻道（xA9 的 v1.0.0 是 3 個） | 同版本（xA9 用 v1.0.1） |
+| iWaveRx | v1.1.0、v1.2.0 | 同上，2 個 Wi-Fi 頻道；v1.1.0 的 Sweep 是 256 點 | 同版本 |
+| iWaveRx | v1.3.0–v1.6.1 | 同上，3 個 Wi-Fi 頻道 | 同版本 |
+| 時頻圖版 | v1.0.3、v1.0.4 | IQ、STFT | 同版本。v1.0.4 影像內的 DJI 偵測 Monitor 還沒有支援 |
+| 原廠功能 | v0.16.0-S.1、S.2 | IQ、**TX**，沒有 Sweep、STFT 與解碼；給「IQ 發射」用 | v0.16.0-S.2（S.1 沒有原始碼） |
+| Sweep 專用 | v0.16.0-S.1、S.2 | IQ、Sweep | v0.16.0-S.2 |
+
+v1.1.0 到 v1.4.0 各有兩個檔案：2026-12-22 換成會回報產品版本的檔案，接收功能相同。清單上舊的那個標示「換檔前」。
+時頻圖版 v1.0.3 在開發期間的檔名是 v1.0.2，是同一個檔案，一律列為 v1.0.3。
 
 出新版本後在該專案 `git fetch`，再按「重新掃描」。
 
@@ -180,10 +192,11 @@ Monitor 是獨立的測試工具，自己控制 bladeRF，不依賴其他專案�
 
 - 載入 RAM 後會重新開啟板子確認 FPGA 有回應，沒有就換一種方式再載入，最多 3 次。
 - 載入前核對 SHA-256 與板子的 FPGA 型號（A4／A9），不符就不動作。裝置任務、YOLO 辨識、回放或速度測試執行中不能載入。
-- 影像要搭配同一種 libbladeRF。預設載入後自動切換到配對的那一份：同版本優先，沒有就用同一種中最新的，也可以先按「建置」。切換時 Monitor 會重新啟動幾秒並接回裝置。
+- 影像要搭配同一種 libbladeRF。預設載入後自動切換到配對的那一份：對應的版本優先，沒有就用能搭配的之中最新的，也可以先按「建置」。切換時 Monitor 會重新啟動幾秒並接回裝置。
   libbladeRF 只有 Monitor 自己使用，**不會安裝到系統，也不影響其他程式**；其他程式要用新影像時，請另外更新它們的 libbladeRF。
 - 寫入 flash 時不要拔掉板子。FX3 韌體與 spur 校正不會被更動；萬一中斷，板子只是上電後沒有影像，回到這一頁重新寫入即可。寫入中關閉 Monitor，會等寫完才結束。
-- 「執行中」由 FPGA 的能力位元判斷。v1.3.0 與 v1.4.0 的能力相同，只有由這一頁載入過（紀錄在 `data/images.json`）才分得出來。
+- 「執行中」由板子回報的版本與能力位元判斷。v1.5.0 以後與換檔後的 v1.1.0–v1.4.0 會回報自己的版本；其他影像都回報 `0.16.0-S.2`（0.16.102），
+  能力也相同時（v1.0.0–v1.0.2 與 Sweep 專用；換檔前的 v1.3.0 與 v1.4.0），只有由這一頁載入過（紀錄在 `data/images.json`）才分得出來。
 
 ### 解碼頻段
 
@@ -351,8 +364,8 @@ python3 -m venv --system-site-packages .venv && .venv/bin/pip install -r require
 ### FPGA 資源
 
 在「版本管理」的「FPGA 資源」。FPGA 不會回報用量。顯示的是影像編譯時固定的配置，取自 Quartus 報告（`bladerf_monitor/fpga_images.json`），
-依裝置的能力位元辨識影像，也可以手動指定；不在表內的影像顯示未知。
-v1.3.0 與 v1.4.0 的能力位元相同，會同時列出並顯示 v1.4.0 的用量。有新影像時，用
+依裝置回報的版本與能力位元辨識影像，也可以手動指定；不在表內的影像（例如原廠功能與 Sweep 專用）顯示未知。
+換檔前的 v1.3.0 與 v1.4.0 分不出來，會同時列出並顯示 v1.4.0 的用量。有新影像時，用
 `tools/fpga_resources.py <xxx.fit.rpt>` 產生分區資料加進表內。
 
 ### Sweep 的方式

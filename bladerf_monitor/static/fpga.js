@@ -12,7 +12,7 @@ const FPGA_GROUPS = [
 /** 區塊在這個步驟會不會運作；when 的意義見 tools/fpga_resources.py。 */
 function fpgaBlockUsed(when, step) {
   if (when === "always") return true;
-  if (!step || step.type === "wait") return false;
+  if (!step || step.type === "wait" || when === "zc") return false;     // Monitor 沒有開啟時頻圖版的 DJI 偵測
   if (when === "stream") return true;
   if (when === "sweep" || when === "stft") return step.type === when;
   if (step.type !== "decode") return false;
@@ -92,7 +92,7 @@ function renderFpga() {
   const size = Object.keys(table.devices).find((k) => table.devices[k].kle === state.info?.fpga_size_kle);
   const notes = [];
   if (image && size && image.size !== size) notes.push(`選的影像是 x${image.size} 用的，這片是 x${size}`);
-  if (!image && state.serial) notes.push("裝置讀到的能力位元不在已知影像內，用量未知；可從選單指定影像");
+  if (!image && state.serial) notes.push("板子上的影像沒有資源資料（例如原廠功能的影像），用量未知；可從選單指定影像");
   if (image?.note) notes.push(image.note);
   $("#fpga-warn").textContent = notes.join("；");
   $("#fpga-source").textContent = image ? `${how} · ${image.source}` : "";

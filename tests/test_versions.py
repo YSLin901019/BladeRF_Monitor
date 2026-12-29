@@ -87,10 +87,47 @@ class ScanTest(unittest.TestCase):
         git(self.repo, "commit", "-qm", "a")
         (self.repo / "results" / name).write_bytes(b"changed later")
         (image,) = self.images.scan(refresh=True)["images"]
-        self.assertEqual((image["tx"], image["stft"], image["fpga"], image["features"]["sweep"], image["problem"]), (True, False, "0.16.102", False, None))
+        self.assertEqual((image["kind"], image["tx"], image["features"]["sweep"], image["problem"]), ("hosted", True, False, None))
+        self.assertEqual(image["reports"], ["0.16.0-S.2", "0.16.102"])      # 各版 libbladeRF 的寫法不同
         self.assertEqual(self.images.fetch(image["id"]).read_bytes(), b"hosted")
-        old = library("v1.0.0", "1.0.0", 1)
-        self.assertTrue(images.pair(image, [old], {})["exact"])
+        iwave, own, stft = library("a", "2.6.1-iWaveRx.1.6.1", 3), library("b", "2.6.1-S.2"), library("c", "2.6.1-iWaveRx.1.0.4", stft=True)
+        for libraries, expected in (([iwave, own, stft], ("b", True)), ([iwave, stft], ("a", False)), ([stft], None)):
+            found = images.pair(image, libraries, {})
+            self.assertEqual(found and (found["id"], found["exact"]), expected)
+
+    def test_ext_images_and_their_library(self):
+        """bladeRF2_sweep_ext：S.1 沒有原始碼，用 S.2 的 libbladeRF；iWaveRx 影像不能用它。"""
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "results").mkdir()
+        for name in ("hostedxA4-0.16.0-S.1.rbf", "sweepxA4-0.16.0-S.2.rbf"):
+            (self.repo / "results" / name).write_bytes(name.encode())
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "a")
+        hosted, sweep = self.images.scan(refresh=True)["images"]
+        self.assertEqual((hosted["kind"], sweep["kind"], sweep["tx"], sweep["features"]["sweep"]), ("hosted", "sweep", False, True))
+        releases = {"0.16.0-S.2": {"commit": "x"}, "1.6.1": {"commit": "y"}}
+        self.assertEqual([images.release_for(i, releases) for i in (hosted, sweep)], ["0.16.0-S.2"] * 2)
+        self.assertTrue(images.pair(hosted, [library("b", "2.6.1-S.2")], releases)["exact"])
+        self.assertIsNone(images.pair({"version": "1.6.1", "stft": False}, [library("b", "2.6.1-S.2")], releases))
+        self.assertIsNone(images.release_for({"version": "9.9.9"}, releases))
+
+    def test_renamed_stft_image_is_the_released_version(self):
+        """時頻圖版 v1.0.3 在開發期間的檔名是 v1.0.2，是同一個檔案，不能去建置 v1.0.2（那不是時頻圖版）。"""
+        write_image(self.repo / "fpga/images", "iwave_rx_stft-v1.0.2-xA4.rbf", b"same")
+        write_image(self.root / "other/fpga/images", STFT, b"same")
+        (image,) = self.images.scan(refresh=True)["images"]
+        self.assertEqual((image["version"], image["file"], len(image["places"])), ("1.0.3", STFT, 2))
+
+    def test_reported_versions(self):
+        old = ["0.16.0-S.2", "0.16.102"]
+        for args, expected in ((("iwave", "1.6.1", None), ["1.6.1"]), (("iwave", "1.4.0", "61ead329"), ["1.4.0"]), (("iwave", "1.4.0", "021d747ee3"), old),
+                               (("iwave", "1.0.2", None), old), (("stft", "1.0.4", None), old), (("hosted", "0.16.0-S.1", None), ["0.16.0-S.1", "0.16.101"])):
+            self.assertEqual(images.reports(*args), expected, args)
+
+    def test_dual_antenna_image_needs_the_next_release(self):
+        """xA9 的影像檔名是 v1.0.0，但主機程式從 v1.0.1 才有雙天線解碼。"""
+        releases = {"1.0.0": {"commit": "a"}, "1.0.1": {"commit": "b"}}
+        self.assertEqual([images.release_for({"version": "1.0.0", "size": size}, releases) for size in ("A4", "A9")], ["1.0.0", "1.0.1"])
 
     def test_damaged_or_unverifiable_image_is_refused(self):
         write_image(self.repo / "fpga/images", V14, b"broken", checksum="0" * 64)
@@ -116,6 +153,8 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(of("iwave_rx-v1.0.1-xA4.rbf")["wifi"], 1)
         self.assertEqual((of(STFT)["stft"], of(STFT)["sweep"]), (True, False))
         self.assertIsNone(of("iwave_rx-v9.0.0-xA4.rbf"))
+        for version in ("1.0.0", "1.0.1", "1.0.2", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0", "1.6.1"):
+            self.assertIsNotNone(of(f"iwave_rx-v{version}-xA4.rbf"), version)       # 已發行的都要認得
 
     def test_pairing_prefers_same_version_and_never_mixes_kinds(self):
         image = {"version": "1.2.0", "stft": False}
@@ -129,6 +168,9 @@ class ScanTest(unittest.TestCase):
         self.assertEqual((found["id"], found["exact"], found["version"]), ("git", True, "1.2.0"))
         self.assertEqual(images.pair({"version": "1.0.3", "stft": True}, [new, stft], {})["id"], "stft")
         self.assertIsNone(images.pair({"version": "1.0.3", "stft": True}, [new, old], {}))
+        newer = library("newer", "2.6.1-iWaveRx.1.0.4", stft=True)
+        self.assertIsNone(images.pair({"version": "1.0.4", "stft": True}, [stft], {}))       # 舊的時頻圖版讀不懂新影像
+        self.assertEqual(images.pair({"version": "1.0.3", "stft": True}, [newer], {})["id"], "newer")
 
 
 class OperateTest(unittest.TestCase):
@@ -328,6 +370,15 @@ class JobTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "找不到這個版本"):
                 self.versions.build(bad)
 
+    def test_missing_library_can_be_built(self):
+        """已有對應版本的不必建置；沒有的列出該建置哪一版，找不到原始碼就不列。"""
+        def builds(releases):
+            self.versions.images.scan()["releases"] = releases
+            return {i["file"]: i["build"] for i in self.versions.status()["images"]}
+        self.libraries.status.return_value["libraries"].pop()        # 拿掉時頻圖版的
+        self.assertEqual(builds({"1.4.0": {"commit": "a"}, "1.0.3": {"commit": "b"}}), {V14: None, STFT: "1.0.3"})
+        self.assertEqual(builds({}), {V14: None, STFT: None})
+
     def test_http(self):
         server = make_server("127.0.0.1", 0, self.monitor)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -402,6 +453,27 @@ class PageTest(unittest.TestCase):
             [{json.dumps(one)}, {{ ram: {{ image: "i1.3.0" }} }}], [{json.dumps(both)}, {{ flash: {{ image: "i1.3.0" }} }}]]
             .map(([info, records]) => runningImage(info, {json.dumps(listed)}, records).id)""")
         self.assertEqual(got, ["", "i1.3.0", "i1.2.0", ""])
+
+    def test_running_image_by_reported_version(self):
+        old = ["0.16.0-S.2", "0.16.102"]
+        listed = [{"id": "new", "name": "新", "version": "1.4.0", "size": "A4", "kind": "iwave", "table": "v1.4.0-xA4", "reports": ["1.4.0"]},
+                  {"id": "old", "name": "舊", "version": "1.4.0", "size": "A4", "kind": "iwave", "table": "v1.4.0-xA4", "reports": old},
+                  {"id": "a", "name": "甲", "version": "1.0.1", "size": "A4", "kind": "iwave", "table": "v1.0.2-xA4", "reports": old},
+                  {"id": "hosted", "name": "原廠", "version": "0.16.0-S.2", "size": "A4", "kind": "hosted", "reports": old},
+                  {"id": "sweep", "name": "掃頻", "version": "0.16.0-S.2", "size": "A4", "kind": "sweep", "reports": old}]
+        board = {"fpga_size_kle": 49, "fpga_source": "USB host (RAM)", "iwave": {}}
+        cases = [({"fpga": "1.4.0", "image_kinds": ["iwave"], "fpga_images": ["v1.4.0-xA4"]}, {}, "new"),
+                 ({"fpga": "1.4.0", "image_kinds": ["iwave"], "fpga_images": ["v1.4.0-xA4"], "iwave": None}, {}, "new"),
+                 ({"fpga": "0.16.0-S.2", "image_kinds": ["hosted"], "fpga_images": []}, {}, "hosted"),
+                 ({"fpga": "0.16.102", "image_kinds": ["hosted"], "fpga_images": [], "iwave": None}, {"ram": {"image": "new"}}, "hosted"),
+                 ({"fpga": "0.16.0-S.2", "image_kinds": ["iwave", "sweep"], "fpga_images": ["v1.0.2-xA4"]}, {}, ""),
+                 ({"fpga": "0.16.0-S.2", "image_kinds": ["iwave", "sweep"], "fpga_images": ["v1.0.2-xA4"]}, {"ram": {"image": "sweep"}}, "sweep"),
+                 ({"fpga": "1.9.0", "image_kinds": ["iwave"], "fpga_images": []}, {}, "")]
+        got = self.run_js(f"""{json.dumps([[{**board, **info}, records] for info, records, _ in cases])}
+            .map(([info, records]) => runningImage(info, {json.dumps(listed)}, records))""")
+        self.assertEqual([g["id"] for g in got], [expected for *_, expected in cases])
+        self.assertIn("甲、掃頻", got[4]["how"])
+        self.assertIn("1.9.0", got[6]["how"])
 
 
 if __name__ == "__main__":
