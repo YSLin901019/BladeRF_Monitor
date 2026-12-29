@@ -172,14 +172,14 @@ function pollLab() {
 }
 
 // ── 表單 ────────────────────────────────────────────────
-const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], ofdm_shift: OFDM_SHIFT, library: "auto", mode: "distance", background: "",
+const labDefaults = () => ({ dji: true, dsss: true, ofdm: true, wifi_channels: [6], wifi_shift: WIFI_SHIFT, ofdm_shift: OFDM_SHIFT, library: "auto", mode: "distance", background: "",
   drop_db: 0, seed: 1, by: "drop", from: 0, to: 30, step: 3, snr_from: 20, snr_to: -6, reference: "auto", repeats: 1, scope: "packets", name: "" });
 const LAB_DECODE_SPECS = [
   { key: "dji", label: "DJI", kind: "check", help: "lab_dji" },
   { key: "dsss", label: "DSSS", kind: "check" }, { key: "ofdm", label: "OFDM", kind: "check" },
   { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", options: labChannels, max: () => labChannels().length, help: "lab_channels", cls: "full" },
-  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", cls: "full",
-    options: () => ofdmShiftOptions() },
+  { key: "wifi_shift", label: "DSSS 縮放", kind: "select", cls: "full", options: () => shiftOptions(WIFI_SHIFT) },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", cls: "full", options: () => shiftOptions(OFDM_SHIFT) },
   { key: "library", label: "解碼用的 libbladeRF", kind: "select", help: "lab_library", cls: "full",
     options: () => [["auto", `自動${lab.decoders?.[0] ? `（${lab.decoders[0].version}）` : ""}`], ...(lab.decoders || []).map((d) => [d.id, `${d.name} · ${d.version}`])] },
 ];
@@ -205,7 +205,7 @@ const LAB_META_SPECS = [
   { key: "note", label: "備註", kind: "text", help: "rec_note", cls: "full" }];
 
 const labRecipe = (f) => ({ mode: f.mode, background: f.background || null, drop_db: f.drop_db, seed: f.seed });
-const labDecode = (f) => ({ dji: f.dji, dsss: f.dsss, ofdm: f.ofdm, wifi_channels: f.wifi_channels, ofdm_shift: f.ofdm_shift });
+const labDecode = (f) => ({ dji: f.dji, dsss: f.dsss, ofdm: f.ofdm, wifi_channels: f.wifi_channels, wifi_shift: f.wifi_shift, ofdm_shift: f.ofdm_shift });
 
 /** 測試點：從起點到終點，每隔 step 一個，含兩端。 */
 function levelValues(from, to, step) {
@@ -712,10 +712,10 @@ function renderCompareLab() {
 
 /** 勾選的結果匯出成 CSV：每個訊號、每個測試點一列。 */
 function labCsv() {
-  const rows = [["result", "recording", "distance_m", "mode", "library", "ofdm_shift", "signal", "target", "drop_db", "snr_db", "level_dbfs", "detected", "decoded", "valid", "total", "rate", "ci_low", "ci_high"]];
+  const rows = [["result", "recording", "distance_m", "mode", "library", "wifi_shift", "ofdm_shift", "signal", "target", "drop_db", "snr_db", "level_dbfs", "detected", "decoded", "valid", "total", "rate", "ci_low", "ci_high"]];
   for (const id of lab.checked) {
     const r = lab.cache.get(id);
-    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version, shiftOf(r.decode)];
+    const about = [r.name, r.recording.name, r.recording.distance_m, r.recipe.mode, r.library.version, wifiShiftOf(r.decode), ofdmShiftOf(r.decode)];
     for (const g of r.groups) {
       if (!r.levels) { rows.push([...about, g.phy, g.target, r.recipe.drop_db, g.snr_db, g.level_dbfs, "", g.count, "", "", "", "", ""]); continue; }
       for (const level of r.levels) {

@@ -31,9 +31,9 @@ _CHUNK = PHASE_MOD * 5 * 2  # 降頻一次算多少樣本；要能留在 L2 快�
 
 # iwave_rx_decode_config_init() 的預設縮放；OFDM 在較早的 libbladeRF 是 12，5 GHz 的弱訊號幾乎偵測不到，Monitor 一律用 10
 DJI_SHIFT = {True: 10, False: 9}   # 2.4 GHz、5.8 GHz
-WIFI_SHIFT = 15
+WIFI_SHIFT = 12                    # DSSS；libbladeRF v1.5.0 以前是 15，遠處的 RID 縮到不足 1 LSB，Monitor 一律用 12
 OFDM_SHIFT = 10
-OFDM_SHIFTS = range(8, 16)         # ofdm_shift 可以設的範圍（iWaveRx.h）
+SHIFTS = range(8, 16)              # wifi_shift、ofdm_shift 可以設的範圍（iWaveRx.h）
 
 # DJI
 _SYM = 1024
@@ -66,11 +66,19 @@ _RUN_MIN, _RUN_MAX = 80, 220
 _OFDM_PRE, OFDM_WINDOW = 80, 15360
 
 
-def check_ofdm_shift(value) -> int:
-    """Raises: ValueError: 不是 8 到 15 的整數；訊息可直接顯示給使用者。"""
-    if isinstance(value, bool) or value not in OFDM_SHIFTS:
-        raise ValueError(f"OFDM 縮放需為 {OFDM_SHIFTS[0]} 到 {OFDM_SHIFTS[-1]} 的整數")
-    return int(value)
+def check_shifts(settings: dict) -> dict:
+    """settings 的 wifi_shift 與 ofdm_shift，沒有的用預設值。
+
+    Raises:
+        ValueError: 不是 8 到 15 的整數；訊息可直接顯示給使用者。
+    """
+    out = {}
+    for key, name, default in (("wifi_shift", "DSSS", WIFI_SHIFT), ("ofdm_shift", "OFDM", OFDM_SHIFT)):
+        value = settings.get(key, default)
+        if isinstance(value, bool) or value not in SHIFTS:
+            raise ValueError(f"{name} 縮放需為 {SHIFTS[0]} 到 {SHIFTS[-1]} 的整數")
+        out[key] = int(value)
+    return out
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,7 @@ class Receiver:
     dsss: bool = False
     ofdm: bool = False
     ofdm_shift: int = OFDM_SHIFT     # 每減 1，OFDM 偵測器的輸入加倍（v1.4.0 可設 8 到 15）
+    wifi_shift: int = WIFI_SHIFT     # DSSS 接收器的縮放，意義相同
 
     @property
     def step(self) -> int:
@@ -407,7 +416,7 @@ def scan_block(raw: np.ndarray, first: int, own: tuple[int, int], receivers: lis
             items, counts[f"dji:{rx.channel}"] = detect_dji(*x, rx.channel, first // 5, narrow)
             found += items
             continue
-        outputs = [(5, WIFI_SHIFT)] * rx.dsss + [(3, rx.ofdm_shift)] * rx.ofdm
+        outputs = [(5, rx.wifi_shift)] * rx.dsss + [(3, rx.ofdm_shift)] * rx.ofdm
         results = downconvert(raw, rx.step, outputs)
         if rx.dsss:
             found += detect_dsss(*results.pop(0), rx.channel, first // 5, narrow)

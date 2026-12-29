@@ -41,7 +41,7 @@ RECEIVERS = {
 
 
 def receivers(centre_mhz: float, decode: dict) -> list[detector.Receiver]:
-    """這個中心頻率要開的接收器。decode 有 dji、dsss、ofdm、wifi_channels 與 ofdm_shift；不在頻段內的頻道略過。"""
+    """這個中心頻率要開的接收器。decode 有 dji、dsss、ofdm、wifi_channels、wifi_shift 與 ofdm_shift；不在頻段內的頻道略過。"""
     plan = RECEIVERS.get(centre_mhz)
     if plan is None:
         return []
@@ -49,7 +49,7 @@ def receivers(centre_mhz: float, decode: dict) -> list[detector.Receiver]:
     dsss = decode["dsss"] and plan["dsss"]
     if dsss or decode["ofdm"]:
         out += [detector.Receiver("wifi", c, plan["wifi"][c], centre_mhz, dsss=dsss, ofdm=decode["ofdm"],
-                                  ofdm_shift=decode.get("ofdm_shift", detector.OFDM_SHIFT))
+                                  **detector.check_shifts(decode))
                 for c in decode["wifi_channels"] if c in plan["wifi"]]
     return out
 

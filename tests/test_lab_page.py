@@ -69,7 +69,7 @@ class LabPageTest(unittest.TestCase):
         text = self.run_js("""(lab.checked.add("a"), lab.cache.set("a", { name: '=1+1', recording: { name: 'x,"y"', distance_m: 5 },
             recipe: { mode: "add" }, library: { version: "v" }, groups: [{ phy: "dji", target: "dji:1", snr_db: 9, level_dbfs: -20 }], levels: [{ drop_db: 3,
             groups: [{ key: undefined, snr_db: -6, detected: 1, decoded: 1, valid: 1, total: 2, rate: .5, low: .1, high: .9 }] }] }), labCsv())""")
-        self.assertEqual(text.splitlines()[1], '\'=1+1,"x,""y""",5,add,v,12,dji,dji:1,3,-6,-20,1,1,1,2,0.5,0.1,0.9')
+        self.assertEqual(text.splitlines()[1], '\'=1+1,"x,""y""",5,add,v,15,12,dji,dji:1,3,-6,-20,1,1,1,2,0.5,0.1,0.9')
 
     def test_level_follows_the_simulated_distance(self):
         self.assertEqual(self.run_js("""[["distance", -20], ["add", -20], ["add", undefined]].map(([mode, level_dbfs]) =>
@@ -84,10 +84,13 @@ class LabPageTest(unittest.TestCase):
         lines = self.run_js(f"(lab.play = {json.dumps(play)}, strengthCsv())").splitlines()
         self.assertEqual(lines[1:], ["r,1,0,distance,1.5,ofdm,153,5765,odid:a,'=S1,15,-12,-27,-5,0,46"])
 
-    def test_ofdm_shift_defaults_and_choices_match_the_server(self):
-        field = 'DECODE_FIELDS.find((f) => f.key === "ofdm_shift")'
-        self.assertEqual(self.run_js(f"[OFDM_SHIFT, ofdmShiftOptions().map((o) => o[0]), updateDecodeStep({{ wifi_channels: [] }}).ofdm_shift, {field}.disabled({{ ofdm: false }})]"),
-                         [detector.OFDM_SHIFT, list(detector.OFDM_SHIFTS), detector.OFDM_SHIFT, True])      # 較早存的步驟沒有這一項
+    def test_shift_defaults_and_choices_match_the_server(self):
+        for key, kind, default in (("wifi_shift", "dsss", detector.WIFI_SHIFT), ("ofdm_shift", "ofdm", detector.OFDM_SHIFT)):
+            field = f'DECODE_FIELDS.find((f) => f.key === "{key}")'
+            self.assertEqual(self.run_js(f"[{key.upper()}, {field}.options().map((o) => o[0]), updateDecodeStep({{ wifi_channels: [] }}).{key}, {field}.disabled({{ {kind}: false }})]"),
+                             [default, list(detector.SHIFTS), default, True])      # 較早存的步驟沒有這一項
+        self.assertEqual(self.run_js("[{ dsss: true }, { dsss: true, wifi_shift: 12 }, { dsss: false, wifi_shift: 8 }, { dsss: true, wifi_shift: 13, ofdm: true, ofdm_shift: 8 }].map(shiftNote)"),
+                         [" · DSSS 縮放 15", "", "", " · DSSS 縮放 13 · OFDM 縮放 8"])   # 沒有存的舊紀錄是用 15
         self.assertEqual(self.run_js("[{}, { ofdm: true }, { ofdm: true, ofdm_shift: 10 }, { ofdm: false, ofdm_shift: 8 }, { ofdm: true, ofdm_shift: 8 }].map(shiftNote)"),
                          ["", " · OFDM 縮放 12", "", "", " · OFDM 縮放 8"])              # 沒有存的舊紀錄是用 12
 

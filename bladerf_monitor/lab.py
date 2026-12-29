@@ -72,7 +72,7 @@ def validate_decode(body) -> dict:
     out["wifi_channels"] = sorted(set(channels))
     if not channels:
         out["dsss"] = out["ofdm"] = False
-    out["ofdm_shift"] = detector.check_ofdm_shift(body.get("ofdm_shift", detector.OFDM_SHIFT))
+    out |= detector.check_shifts(body)
     if not (out["dji"] or out["dsss"] or out["ofdm"]):
         raise ValueError("DJI、DSSS、OFDM 至少要開一個；DSSS 與 OFDM 要選 Wi-Fi 頻道")
     return out

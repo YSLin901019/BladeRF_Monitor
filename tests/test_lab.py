@@ -401,13 +401,24 @@ class LabTest(Temporary):
         noisier, _ = play(drop_db=6, mode="add")
         self.assertAlmostEqual(noisier["level_dbfs"], group["level_dbfs"], delta=0.2)
 
-    def test_ofdm_shift_reaches_the_detector(self):
-        self.assertEqual(lab.validate_decode({"wifi_channels": [6]})["ofdm_shift"], d.OFDM_SHIFT)
-        decode = lab.validate_decode({"wifi_channels": [6], "ofdm_shift": 9})
-        self.assertEqual([r.ofdm_shift for r in replay.receivers(2437.0, decode) if r.kind == "wifi"], [9])
-        for bad in (7, 16, "9", True, 9.5):
-            with self.assertRaisesRegex(ValueError, "OFDM 縮放"):
-                lab.validate_decode({"wifi_channels": [6], "ofdm_shift": bad})
+    def test_shifts_reach_the_detector(self):
+        for key, name, default in (("wifi_shift", "DSSS", 12), ("ofdm_shift", "OFDM", 10)):
+            self.assertEqual(lab.validate_decode({"wifi_channels": [6]})[key], default)
+            decode = lab.validate_decode({"wifi_channels": [6], key: 9})
+            self.assertEqual([getattr(r, key) for r in replay.receivers(2437.0, decode) if r.kind == "wifi"], [9])
+            for bad in (7, 16, "9", True, 9.5):
+                with self.assertRaisesRegex(ValueError, f"{name} 縮放"):
+                    lab.validate_decode({"wifi_channels": [6], key: bad})
+
+    def test_wifi_shift_scales_the_dsss_input(self):
+        raw = np.zeros((d.ALIGN, 2), np.int16)
+        used = []
+        for shift in (12, 15):
+            rx = d.Receiver("wifi", 6, 2437.0, 2437.0, dsss=True, wifi_shift=shift)
+            with mock.patch.object(d, "downconvert", side_effect=lambda x, step, outputs: used.append(outputs) or [(None, None)]), \
+                    mock.patch.object(d, "detect_dsss", return_value=[]):
+                d.scan_block(raw, 0, (0, d.ALIGN), [rx])
+        self.assertEqual(used, [[(5, 12)], [(5, 15)]])
 
     def test_clipped_packets_are_marked(self):
         raw = np.clip(self.raw.astype(np.int32) * 60, -2048, 2047).astype(np.int16)

@@ -85,7 +85,7 @@ class RtlVectorTest(unittest.TestCase):
 
     def test_dsss_matches_the_rtl(self):
         raw, model, words = vector("f76_dsss")
-        ((xi, xq),) = d.downconvert(raw, d.Receiver("wifi", 6, 2437.0, 2437.0).step, [(5, d.WIFI_SHIFT)])
+        ((xi, xq),) = d.downconvert(raw, d.Receiver("wifi", 6, 2437.0, 2437.0).step, [(5, 15)])   # 模擬檔是用 15 產生的
         found = d.Sequencer().accept(d.detect_dsss(xi, xq, 6, 0, WHOLE))
         self.assertEqual(len(found), model["dsss"]["sfd_hits"] - model["dsss"]["busy_skipped"])
         frames = [c.psdu for c in found if c.info.get("odid")]

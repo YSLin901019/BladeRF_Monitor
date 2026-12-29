@@ -950,16 +950,19 @@ class IwaveDeviceTest(unittest.TestCase):
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual((options["wifi_channel"], options["wifi_channel2"]), (6, 11))
         self.assertNotIn("wifi_channel3", options)   # 舊版 binding 沒有這個欄位
-        self.assertEqual((options["dji_mask"], options["ofdm_shift"]), (0, 10))
+        self.assertEqual((options["dji_mask"], options["wifi_shift"], options["ofdm_shift"]), (0, 12, 10))
         self.dev.decode(decode_step(band="2.4all", wifi_channels=[1, 11], dji=True), None, self.timer)
         options = self.rx.decode_config.call_args.kwargs
         self.assertEqual(options["wifi_mask"], 0b101)
         self.assertNotIn("dji_mask", options)
-        self.dev.decode(decode_step(ofdm_shift=8), None, self.timer)
-        self.assertEqual(self.rx.decode_config.call_args.kwargs["ofdm_shift"], 8)
+        self.dev.decode(decode_step(wifi_shift=13, ofdm_shift=8), None, self.timer)
+        options = self.rx.decode_config.call_args.kwargs
+        self.assertEqual((options["wifi_shift"], options["ofdm_shift"]), (13, 8))
         for bad in (7, 16, "8", True, None):
             with self.assertRaisesRegex(ValueError, "OFDM 縮放"):
                 decode_step(ofdm_shift=bad)
+            with self.assertRaisesRegex(ValueError, "DSSS 縮放"):
+                decode_step(wifi_shift=bad)
 
     def test_channels_above_161_and_at_5g1(self):
         cases = (("5.8v", [165, 157], True, 3, [161, 153], 5_806_500_000), ("5.1", [36, 44], False, 2, [149, 157], 5_200_000_000),

@@ -39,8 +39,9 @@ function setBand(o, band) {
   if (!plan.dual && o.channel > 1) o.channel = 0;
 }
 
-/** 補齊之前存的設定：沒有 OFDM 縮放的用預設值；這個頻段已經沒有的頻道（5.8v 以前是 153–161）拿掉，否則畫面上取消不掉。 */
+/** 補齊之前存的設定：沒有縮放的用預設值；這個頻段已經沒有的頻道（5.8v 以前是 153–161）拿掉，否則畫面上取消不掉。 */
 function updateDecodeStep(o) {
+  o.wifi_shift ??= WIFI_SHIFT;
   o.ofdm_shift ??= OFDM_SHIFT;
   const plan = bandPlan(o.band);
   if (!plan) return o;
@@ -49,13 +50,15 @@ function updateDecodeStep(o) {
   return o;
 }
 
-const OFDM_SHIFT = 10;             // 預設值，與 detector.py 相同
-const OLD_OFDM_SHIFT = 12;         // 以前的預設值
-const ofdmShiftOptions = () => [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, n === OFDM_SHIFT ? `${n}（預設）`
-  : n < OFDM_SHIFT ? `${n}（靈敏度 +${6 * (OFDM_SHIFT - n)} dB）` : `${n}（靈敏度 −${6 * (n - OFDM_SHIFT)} dB）`]);
-/** 紀錄與結果當時用的值；較早的沒有存這一項，都是 12。 */
-const shiftOf = (o) => o?.ofdm_shift ?? OLD_OFDM_SHIFT;
-const shiftNote = (o) => o?.ofdm && shiftOf(o) !== OFDM_SHIFT ? ` · OFDM 縮放 ${shiftOf(o)}` : "";
+const WIFI_SHIFT = 12, OFDM_SHIFT = 10;           // 預設值，與 detector.py 相同；wifi_shift 是 DSSS
+const OLD_WIFI_SHIFT = 15, OLD_OFDM_SHIFT = 12;   // 以前的預設值
+const shiftOptions = (base) => [8, 9, 10, 11, 12, 13, 14, 15].map((n) => [n, n === base ? `${n}（預設）`
+  : n < base ? `${n}（靈敏度 +${6 * (base - n)} dB）` : `${n}（靈敏度 −${6 * (n - base)} dB）`]);
+/** 紀錄與結果當時用的值；較早的沒有存，都是以前的預設值。 */
+const wifiShiftOf = (o) => o?.wifi_shift ?? OLD_WIFI_SHIFT;
+const ofdmShiftOf = (o) => o?.ofdm_shift ?? OLD_OFDM_SHIFT;
+const shiftNote = (o) => (o?.dsss && wifiShiftOf(o) !== WIFI_SHIFT ? ` · DSSS 縮放 ${wifiShiftOf(o)}` : "")
+  + (o?.ofdm && ofdmShiftOf(o) !== OFDM_SHIFT ? ` · OFDM 縮放 ${ofdmShiftOf(o)}` : "");
 
 /** 預設值由 12 改成 10 時，瀏覽器存著的 12 多半只是當時的預設，換一次；之後自己選的 12 會保留。 */
 function moveOldShift(storage) {
@@ -75,13 +78,14 @@ const DECODE_FIELDS = [
   { key: "band", label: "頻段", kind: "select", options: bandOptions, set: setBand, rerender: true, cls: "wide full" },
   { key: "wifi_channels", label: "Wi-Fi 頻道", kind: "chips", cls: "wide full", rerender: true,
     options: (o) => bandPlan(o.band)?.wifi || o.wifi_channels, max: (o) => wifiLimit(o.band) },
-  { key: "dsss", label: "DSSS", kind: "check", disabled: (o) => bandPlan(o.band)?.dsss === false },
+  { key: "dsss", label: "DSSS", kind: "check", rerender: true, disabled: (o) => bandPlan(o.band)?.dsss === false },
   { key: "ofdm", label: "OFDM", kind: "check", rerender: true },
   { key: "dji", label: "同時收 DJI", kind: "check", disabled: (o) => !bandHasDji(o.band) },
   { key: "channel", label: "天線", kind: "select", options: antennaOptions, help: "antenna" },
   { key: "bandwidth_mhz", label: "頻寬 (MHz)", help: "decode_bandwidth" },
   { key: "gain_db", label: "增益 (dB)", help: "decode_gain" }, { key: "dwell_ms", label: "停留時間 (ms)" },
-  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", options: ofdmShiftOptions, disabled: (o) => !o.ofdm },
+  { key: "wifi_shift", label: "DSSS 縮放", kind: "select", options: () => shiftOptions(WIFI_SHIFT), disabled: (o) => !o.dsss },
+  { key: "ofdm_shift", label: "OFDM 縮放", kind: "select", options: () => shiftOptions(OFDM_SHIFT), disabled: (o) => !o.ofdm },
 ];
 const WIFI_SPECS = [...DECODE_FIELDS, { key: "loops", label: "停留次數 (0 = 持續)", help: "dwells" }];
 
